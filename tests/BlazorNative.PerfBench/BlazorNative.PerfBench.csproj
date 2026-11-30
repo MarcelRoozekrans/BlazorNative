@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ─────────────────────────────────────────────────────────────────────
+       BlazorNative.PerfBench — Phase 19.3 Task 6.
+
+       The cost harness for three standing costs: #12 (RemoveComponent's bucket
+       scan), #13 (the host insert-index translation behind one insert patch) and
+       #575 (host-call completion to continuation on a render-thread stand-in,
+       with an idle pool and with every pool worker held). Run it in Release with
+       the out option naming a directory; Program.cs's header gives the exact
+       command, which an XML comment cannot hold.
+       Not a test project, never packed, never shipped. CI builds it with the
+       solution and never runs it. Renderer and Runtime grant it internals, so
+       it drives NativeWidgetTree and NativeShellBridge directly.
+
+       TieredCompilation is off: the product ships NativeAOT, which compiles
+       every method fully optimised up front with no tier-0 code and no
+       dynamic PGO, and a 200-repetition warm-up does not reliably promote
+       every method out of tier 0.
+       ───────────────────────────────────────────────────────────────────── -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>BlazorNative.PerfBench</RootNamespace>
+    <AssemblyName>BlazorNative.PerfBench</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PublishAot>false</PublishAot>
+    <UseAppHost>false</UseAppHost>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TieredCompilation>false</TieredCompilation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BlazorNative.Renderer\BlazorNative.Renderer.csproj" />
+    <ProjectReference Include="..\..\src\BlazorNative.Runtime\BlazorNative.Runtime.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -63,6 +63,9 @@
          slot-list model (Slot / InsertSlotAt / RemoveSlot / TranslateToViewIndex)
          directly — the renderer-driven coverage lives in DiffCursorTests. -->
     <InternalsVisibleTo Include="BlazorNative.Renderer.Tests" />
+    <!-- 19.3 Task 6: the non-shipping cost harness (tests/BlazorNative.PerfBench) builds
+         NativeWidgetTree slot lists directly, so it times the #12 and #13 scans alone. -->
+    <InternalsVisibleTo Include="BlazorNative.PerfBench" />
   </ItemGroup>
 
   <ItemGroup>
