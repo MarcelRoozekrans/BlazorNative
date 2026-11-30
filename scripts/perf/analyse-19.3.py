@@ -69,6 +69,10 @@ MIN_N = 30                      # PerfReport --min-runs, and the plan's runs=30.
 # --min-runs 20 there. CI stays at MIN_N.
 PHONE_MIN_N = 20
 SHORT_COMMIT_MIN = 7            # a short commit must have at least this many hex digits
+# The phone directories the plan and the owner's deviation provide: exactly these two passes.
+# Fewer would let a single pass confirm an Android regression; more, or an alias such as
+# pass-01, would be data no one reviewed.
+PHONE_PASSES = ("pass-1", "pass-2")
 # Accepted build equivalences, per side: a phone commit and the CI commit it stands for.
 # 3872b662 is the merge-base of perf/19.3-head with main. phone/README.md records that
 # `git diff --stat 3872b662 8e015ffd -- src/ samples/` shows only src/BlazorNative.Jni/build.gradle.kts,
@@ -215,8 +219,8 @@ def verdict(lane, runs, phone):
         return "provisional until 19.7", f"{candidate} in both CI runs; iOS waits on the iPhone"
     if phone is ABSENT:
         return "not confirmed", f"{candidate} in both CI runs; waits on the phone"
-    if not phone:
-        return "setup check failed", f"{candidate} in both CI runs; the phone directory holds no pass"
+    if len(phone) != len(PHONE_PASSES):
+        return "setup check failed", f"{candidate} in both CI runs; the phone needs {len(PHONE_PASSES)} passes, has {len(phone)}"
     for label, p in phone:
         if p is MISSING:
             return "setup check failed", f"{candidate} in both CI runs; {label} has no samples on one side for this row"
@@ -287,6 +291,9 @@ def read_meta(path):
         m = json.load(f)
     if not isinstance(m, dict) or "sdk" not in m or "commit" not in m:
         raise SetupError(f"{path}: needs sdk and commit")
+    for key in ("sdk", "commit"):
+        if not isinstance(m[key], str):
+            raise SetupError(f"{path}: {key} must be a string, not {type(m[key]).__name__}")
     return m
 
 
@@ -400,14 +407,13 @@ def load_ci(root, run, lane):
 
 
 def load_phone(root):
-    """One RunData per phone/pass-<n>/, in pass order. The pass's load.txt is deliberately not read."""
+    """One RunData per phone pass, exactly PHONE_PASSES. The pass's load.txt is deliberately not read."""
     d = os.path.join(root, "phone")
-    passes = sorted((int(m.group(1)), name) for name in os.listdir(d)
-                    for m in [re.fullmatch(r"pass-(\d+)", name)] if m and os.path.isdir(os.path.join(d, name)))
-    if not passes:
-        raise SetupError(f"{d}: no pass-<n> directory")
+    dirs = sorted(name for name in os.listdir(d) if os.path.isdir(os.path.join(d, name)))
+    if tuple(dirs) != PHONE_PASSES:
+        raise SetupError(f"{d}: needs exactly the directories {', '.join(PHONE_PASSES)}; found {', '.join(dirs) or 'none'}")
     out = []
-    for _, name in passes:
+    for name in PHONE_PASSES:
         pd = os.path.join(d, name)
         metas = {s: read_meta(os.path.join(pd, f"meta-{s}.json")) for s in SIDES}
         files = [os.path.join(pd, n) for n in ("samples.csv", "summary.md", "meta-head.json", "meta-v015.json")]
@@ -542,7 +548,8 @@ def check_same_builds(inputs, phone_inputs=None):
             except SetupError as e:
                 problems.append(f"{side} {label}: {e}")
                 continue
-            canon = equiv.get(full, full)
+            # An exact match with CI's commit wins before any equivalence is applied.
+            canon = full if full == ref_commit else equiv.get(full, full)
             if canon != ref_commit:
                 problems.append(f"{side} {label}: commit {commit} resolves to {canon}, not CI's {ref_commit}")
                 continue
@@ -824,7 +831,8 @@ def self_test():
     eq("phone passes disagree on regression", st("android", worse, worse, ph_split), "not confirmed")
     eq("phone passes disagree on improvement", st("android", better, better, ph_split), "not confirmed")
     eq("phone passes disagree basis", "phone passes disagree" in verdict("android", [worse, worse], ph_split)[1], True)
-    eq("phone one pass agreeing is enough alone", st("android", worse, worse, [("phone/pass-1", up1)]), "regression")
+    eq("phone one pass is not enough", st("android", worse, worse, [("phone/pass-1", up1)]), "setup check failed")
+    eq("phone three passes", st("android", worse, worse, ph_up + [("phone/pass-3", up1)]), "setup check failed")
     eq("phone no pass", st("android", worse, worse, []), "setup check failed")
     eq("phone n exactly 20 counts", st("android", worse, worse, [("phone/pass-1", c(11, 1, 10, 1, nh=20, nv=20)), ("phone/pass-2", up1)]), "regression")
     eq("phone absent", st("android", worse, worse, ABSENT), "not confirmed")
@@ -943,6 +951,20 @@ def self_test():
         eq("analyse phone v015 sdk differs", phone("psdkv", metas(vs="10.0.401"))[0].startswith(mixed), True)
         eq("analyse phone pass-2 differs only", phone("pp2", same, other)[0].startswith(mixed), True)
         eq("analyse phone commit differs", phone("pdiff", other)[0].startswith(mixed), True)
+        eq("analyse equivalence not for v015", phone("pv015eq", metas(vc="3872b662"))[0].startswith(mixed), True)
+        E = "3872b662626b937ef6ec655a6aa20d260f5a1a92"
+        eq("analyse equivalence not between CI runs", run(tree("cieq", ci(same, metas(hc=E))))[0].startswith(mixed), True)
+        eq("analyse CI on the equivalence commit, phone exact",
+           run(tree("ciexact", dict(ci(metas(hc=E), metas(hc=E)), **{"phone/pass-1": metas(hc="3872b662"), "phone/pass-2": metas(hc=E)})))[0], "ok")
+        passes = "SetupError: " + os.path.join(tmp, "{}", "phone") + ": needs exactly the directories"
+        eq("analyse one phone pass", run(tree("p1", dict(ci(same, same), **{"phone/pass-1": same})))[0].startswith(passes.format("p1")), True)
+        eq("analyse three phone passes", run(tree("p3", dict(ci(same, same), **{"phone/pass-1": same, "phone/pass-2": same, "phone/pass-3": same})))[0].startswith(passes.format("p3")), True)
+        eq("analyse phone pass alias", run(tree("palias", dict(ci(same, same), **{"phone/pass-1": same, "phone/pass-01": same, "phone/pass-2": same})))[0].startswith(passes.format("palias")), True)
+        eq("analyse phone alias instead of pass-1", run(tree("palias2", dict(ci(same, same), **{"phone/pass-01": same, "phone/pass-2": same})))[0].startswith(passes.format("palias2")), True)
+        bad_meta = {"head": {"sdk": "11.0.100", "commit": 3872}, "v015": same["v015"]}
+        eq("analyse non-string commit", run(tree("pint", dict(ci(same, same), **{"phone/pass-1": bad_meta, "phone/pass-2": same})))[0].endswith("commit must be a string, not int"), True)
+        bad_sdk = {"head": {"sdk": 11.0, "commit": H}, "v015": same["v015"]}
+        eq("analyse non-string sdk", run(tree("pflt", ci(bad_sdk, same)))[0].endswith("sdk must be a string, not float"), True)
         unav = run(tree("unav", ci(same, same), unavailable=("head", 3)))
         eq("analyse unavailable load needed by H1", unav[2], [("android", "setup check failed"), ("ios", "holds")])
         unav_q1 = run(tree("unavq1", ci(same, same), unavailable=("head", None)))
