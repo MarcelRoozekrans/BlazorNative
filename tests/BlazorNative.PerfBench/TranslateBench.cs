@@ -35,7 +35,7 @@ namespace BlazorNative.PerfBench;
 //   tail (depth-tail-*): the insert goes at the END of the bottom bucket, slot 2,
 //         and the anchor gets one more node slot after the chain head. No view
 //         follows the insert in any chain bucket, so HasHostViewsAfter recurses up
-//         all DEPTH levels and finds the anchor's trailing node, then HostBaseOffset
+//         all DEPTH chain buckets and finds the anchor's trailing node, then HostBaseOffset
 //         walks the chain again. Expected index WIDTH + DEPTH. Depth series only:
 //         at depth 1 the recursion is a single level. Each level of that recursion
 //         calls TranslateToViewIndex over its whole bucket, which expands the whole
@@ -45,8 +45,10 @@ namespace BlazorNative.PerfBench;
 // SETUP CHECK, before timing: the anchor holds WIDTH slots (WIDTH + 1 for tail); the
 // parent records from the bottom reach the anchor in exactly DEPTH levels; the
 // anchor's full view count, TranslateToViewIndex of its last slot, is WIDTH + DEPTH
-// (one more for tail); for mid, a view follows the insert in the bottom bucket, and
-// for tail none does; and the insert translates to the expected index, which is
+// (one more for tail); a replay of HasHostViewsAfter's walk, through the tree's
+// public reads, returns at the bottom bucket after 1 bucket for mid, and for tail
+// finds no view in any of the DEPTH chain buckets and returns at the anchor's
+// element bucket after DEPTH + 1; and the insert translates to the expected index, which is
 // never -1, the append shortcut. Every timed call's result is compared with that
 // figure too.
 //
@@ -107,7 +109,7 @@ internal static class TranslateBench
 
     private static string Describe(Insert insert) => insert == Insert.Mid
         ? "mid insert, HasHostViewsAfter returns at the bottom bucket"
-        : "tail insert, HasHostViewsAfter recurses up every level";
+        : "tail insert, HasHostViewsAfter climbs every chain bucket to the anchor, replayed by the setup check";
 
     /// <summary>"depth-patch" for the depth series, "width-patch" for the width series,
     /// "depth-tail-patch" for the tail shape. Depth 1 at width 1 is not a case, so the
@@ -199,18 +201,66 @@ internal static class TranslateBench
         if (views != width + depth + tail)
             throw new BenchSetupException($"#13 setup: the anchor's last slot translates to view index {views}, expected {width + depth + tail}");
 
-        // Which branch HasHostViewsAfter takes at the bottom: a view after the insert in
-        // its own bucket returns there; none sends it up the chain.
-        int bottomViews = tree.TranslateToViewIndex(shape.Bottom, null, int.MaxValue);
-        int beforeInsert = tree.TranslateToViewIndex(shape.Bottom, null, shape.Slot);
-        bool returnsAtBottom = bottomViews > beforeInsert;
-        if (returnsAtBottom != (insert == Insert.Mid))
+        // Which branch HasHostViewsAfter takes at every bucket it visits, replayed with the
+        // same public reads it makes: at each bucket, a view after the position returns
+        // true there; none, in a root-level bucket, moves up to the slot after the
+        // component in its parent. The mid shape must return at the bottom bucket after
+        // 1 bucket; the tail shape must find no view in all DEPTH chain buckets and return
+        // at the anchor's element bucket, after DEPTH + 1 buckets.
+        int visited = ReplayHasHostViewsAfter(tree, shape.Bottom, shape.Slot, out int returnedAt);
+        int expectedVisited = insert == Insert.Mid ? 1 : depth + 1;
+        int expectedReturnedAt = insert == Insert.Mid ? shape.Bottom : AnchorComponent;
+        if (visited != expectedVisited || returnedAt != expectedReturnedAt)
             throw new BenchSetupException(
-                $"#13 setup: the bottom bucket has {bottomViews} views and {beforeInsert} before the insert, so HasHostViewsAfter "
-                + (returnsAtBottom ? "returns there, but the tail shape must recurse" : "recurses, but the mid shape must return there"));
+                $"#13 setup: HasHostViewsAfter visits {visited} buckets and returns true at component {returnedAt}; "
+                + $"the {(insert == Insert.Mid ? "mid" : "tail")} shape must visit {expectedVisited} and return at component {expectedReturnedAt}");
 
         int index = tree.TranslateToHostInsertIndex(shape.Bottom, null, shape.Slot);
         if (index != shape.Expected)
             throw new BenchSetupException($"#13 setup: the insert translates to {index}, expected {shape.Expected}");
+    }
+
+    /// <summary>Replays NativeWidgetTree.HasHostViewsAfter's walk through public reads and
+    /// returns how many buckets it visits; <paramref name="returnedAt"/> is the component
+    /// whose bucket has a view after the position, or -1 when the walk ends without one.</summary>
+    private static int ReplayHasHostViewsAfter(NativeWidgetTree tree, int componentId, int slotIndex, out int returnedAt)
+    {
+        int? nodeId = null;
+        int visited = 0;
+        while (true)
+        {
+            visited++;
+            int total = tree.TranslateToViewIndex(componentId, nodeId, int.MaxValue);
+            int before = tree.TranslateToViewIndex(componentId, nodeId, slotIndex);
+            if (total > before)
+            {
+                returnedAt = componentId;
+                return visited;
+            }
+            if (nodeId is not null || !tree.TryGetComponentParent(componentId, out var parent))
+            {
+                returnedAt = -1;
+                return visited;
+            }
+            int count = tree.GetSlotCount(parent.ParentComponentId, parent.ParentNodeId);
+            int pos = -1;
+            for (int i = 0; i < count; i++)
+            {
+                Slot slot = tree.GetSlotAt(parent.ParentComponentId, parent.ParentNodeId, i);
+                if (slot.IsComponent && slot.ComponentId == componentId)
+                {
+                    pos = i;
+                    break;
+                }
+            }
+            if (pos < 0)
+            {
+                returnedAt = -1;
+                return visited;
+            }
+            componentId = parent.ParentComponentId;
+            nodeId = parent.ParentNodeId;
+            slotIndex = pos + 1;
+        }
     }
 }
