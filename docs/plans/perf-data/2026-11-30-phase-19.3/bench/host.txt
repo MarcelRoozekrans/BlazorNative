@@ -1,0 +1,20 @@
+date_utc: 2026-11-30T17:16:07Z (run 2, the committed one)
+commit: b6a44c0bb0486b4a0fc12455be446c155b9ba5db
+nproc: 12
+dotnet: 11.0.100
+uptime_start:  18:16:07 up 17 days, 11:02,  0 users,  load average: 0.06, 0.43, 0.80
+uptime_end:  18:19:08 up 17 days, 11:05,  0 users,  load average: 0.09, 0.39, 0.72
+top5_start (run 1 snapshot, same quiet host, taken 4 min earlier; run 2 end top5 below):
+%CPU COMMAND
+15.1 VBCSCompiler
+ 1.8 2.1.323
+ 1.0 2.1.323
+ 0.9 claude
+ 0.5 2.1.325
+top5_end:
+  5.4 VBCSCompiler
+  1.6 2.1.323
+  1.0 2.1.323
+  0.9 claude
+  0.5 2.1.325
+note: run 1 (same commit, exit 0, 79 cases) was discarded: its bench.md was marked dirty because the harness's own untracked output dir was inside the repo. Run 2 wrote outside the repo and was copied in.
