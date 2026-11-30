@@ -31,7 +31,17 @@ them: run 0 excluded, decimal arithmetic, type-7 linear interpolation, printed t
 rounding half away from zero. Every row is checked against each run's summary.md before
 anything is written, and a mismatch stops the script.
 
-Standard library only. Exit codes: 0 written, 1 a self-check or setup check failed, 2 bad usage.
+Every input's head and v015 commit and sdk must agree across ci-1, ci-2 and the phone; any
+difference stops the script, because no verdict holds across different builds.
+
+Standard library only. Exit codes:
+  0  analysis.md written, every row and H1 cell has a verdict or a waiting state.
+  1  a hard failure: bad input layout or file, a summary.md mismatch, or the inputs measured
+     different builds. Nothing is written. --self-test also exits 1 when a check fails.
+  2  bad usage. Nothing is written.
+  3  analysis.md written, but at least one verdict row or H1 cell reads `setup check failed`
+     (n under 30, a row missing from a run or the phone, an H1 join that dropped a process, an
+     undefined correlation or load range). The file is written so the failure is visible.
 """
 
 import csv
@@ -40,8 +50,10 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from decimal import ROUND_HALF_UP, Decimal, getcontext
 
 getcontext().prec = 28  # System.Decimal carries 28 to 29 significant digits.
@@ -208,22 +220,26 @@ def h1_result(head_pairs, v015_pairs, expected_n, runs_pooled, total_runs):
         out["rho_head"] = spearman([p[0] for p in head_pairs], [p[1] for p in head_pairs])
         lo = min(p[0] for p in head_pairs)
         hi = max(p[0] for p in head_pairs)
-        out["range"] = (hi / lo) if lo > 0 else (Decimal("Infinity") if hi > 0 else Decimal(1))
+        out["range"] = (hi / lo) if lo > 0 else None
     if v015_pairs:
         out["rho_v015"] = spearman([p[0] for p in v015_pairs], [p[1] for p in v015_pairs])
     if len(head_pairs) < expected_n or len(v015_pairs) < expected_n:
         out["result"] = "setup check failed"
         out["why"] = f"pooled n under the expected {expected_n}: head {len(head_pairs)}, v015 {len(v015_pairs)}"
         return out
-    if out["range"] < H1_RANGE:
+    if out["range"] is None:
+        out["result"] = "setup check failed"
+        out["why"] = "a HEAD load of zero or less leaves the load range undefined"
+    elif out["rho_head"] is None or out["rho_v015"] is None:
+        out["result"] = "setup check failed"
+        out["why"] = "a correlation is undefined, no rank variance: " + ", ".join(
+            s for s, r in (("HEAD", out["rho_head"]), ("v015", out["rho_v015"])) if r is None)
+    elif out["range"] < H1_RANGE:
         out["result"] = "untested"
         out["why"] = f"HEAD's pooled load range is under {H1_RANGE}x"
-    elif out["rho_head"] is None:
-        out["result"] = "setup check failed"
-        out["why"] = "HEAD's correlation is undefined: no rank variance"
     else:
         head_ok = out["rho_head"] >= H1_RHO
-        v015_ok = out["rho_v015"] is not None and out["rho_v015"] >= H1_RHO
+        v015_ok = out["rho_v015"] >= H1_RHO
         if head_ok and not v015_ok:
             out["result"], out["why"] = "holds", f"HEAD rho at least {H1_RHO} and v015's is not"
         elif not head_ok:
@@ -271,11 +287,13 @@ def read_samples(path, metas):
     return data
 
 
-LOAD_RE = re.compile(r"^\S+ (head|v015) (q1|boot|click)(?: run (\d+))? load=\{?\s*([0-9.]+)")
+# interleave.ps1 writes `load=unavailable: <reason>` on purpose when it cannot sample; that is
+# stored as None and only fails the H1 cell whose join needs it.
+LOAD_RE = re.compile(r"^\S+ (head|v015) (q1|boot|click)(?: run (\d+))? load=(?:unavailable: .*|\{?\s*([0-9.]+))")
 
 
 def read_load(path):
-    """Return {(side, kind, run): Decimal 1-minute load}; q1 lines carry run None."""
+    """Return {(side, kind, run): Decimal 1-minute load, or None when unavailable}; q1 lines carry run None."""
     out = {}
     with open(need(path), encoding="utf-8") as f:
         for i, line in enumerate(f, start=1):
@@ -284,7 +302,8 @@ def read_load(path):
             m = LOAD_RE.match(line)
             if not m:
                 raise SetupError(f"{path}:{i}: unrecognised load line: {line.rstrip()}")
-            side, kind, run, load = m.group(1), m.group(2), m.group(3), Decimal(m.group(4))
+            side, kind, run = m.group(1), m.group(2), m.group(3)
+            load = Decimal(m.group(4)) if m.group(4) is not None else None
             key = (side, kind, int(run) if run is not None else None)
             if key in out:
                 raise SetupError(f"{path}:{i}: duplicate load line for {key}")
@@ -310,7 +329,7 @@ def check_against_summary(path, data, label):
             if m:
                 per_proc[(m.group(1), m.group(2), m.group(3), int(m.group(4)))] = m.groups()[4:]
     mismatches, checked = [], 0
-    computed = set()
+    computed, computed_proc = set(), set()
     for (side, metric, part), by_run in data.items():
         vals = [v for r, vs in by_run.items() if r > 0 for v in vs]
         if not vals:
@@ -326,6 +345,7 @@ def check_against_summary(path, data, label):
             for r, vs in by_run.items():
                 if r <= 0:
                     continue
+                computed_proc.add((side, metric, part, r))
                 mine_p = (str(len(vs)), fixed(quartiles(vs)[0]))
                 theirs_p = per_proc.get((side, metric, part, r))
                 checked += 1
@@ -333,14 +353,17 @@ def check_against_summary(path, data, label):
                     mismatches.append(f"{label} {side} {metric} {part} run {r}: summary.md {theirs_p}, recomputed {mine_p}")
     for key in sorted(set(pooled) - computed):
         mismatches.append(f"{label} {' '.join(key)}: in summary.md but not in samples.csv")
+    for side, metric, part, r in sorted(set(per_proc) - computed_proc):
+        mismatches.append(f"{label} {side} {metric} {part} run {r}: per-process row in summary.md but not in samples.csv")
     if mismatches:
         raise SetupError("summary.md self-check failed:\n  " + "\n  ".join(mismatches))
     return checked
 
 
 class RunData:
-    def __init__(self, label, directory, samples, summary, metas, load, layout):
+    def __init__(self, label, directory, samples, summary, metas, load, layout, files=()):
         self.label, self.directory, self.layout = label, directory, layout
+        self.files = list(files)
         self.metas = metas
         self.data = read_samples(samples, metas)
         self.checked = check_against_summary(summary, self.data, label)
@@ -376,7 +399,11 @@ def load_phone(root):
     layout = f"samples.csv and summary.md at {'phone/' if flat else 'phone/report/'}, meta at {meta_where}"
     device = os.path.join(d, "device.txt")
     layout += ", device.txt present" if os.path.isfile(device) else ", no device.txt"
-    return RunData("phone", d, os.path.join(rep, "samples.csv"), os.path.join(rep, "summary.md"), metas, None, layout)
+    meta_files = [os.path.join(d, f"meta-{s}.json") if meta_flat else os.path.join(d, "apk", s, "meta.json") for s in SIDES]
+    files = [os.path.join(rep, "samples.csv"), os.path.join(rep, "summary.md")] + meta_files
+    if os.path.isfile(device):
+        files.append(device)
+    return RunData("phone", d, os.path.join(rep, "samples.csv"), os.path.join(rep, "summary.md"), metas, None, layout, files)
 
 
 # ---------------------------------------------------------------- analysis
@@ -426,8 +453,9 @@ def h1_pairs(rd, side):
     by_run = rd.data.get((side, "dispatch", "dotnet"), {})
     procs = {r: quartiles(vs)[0] for r, vs in by_run.items() if r > 0}
     loads = {k[2]: v for k, v in rd.load.items() if k[0] == side and k[1] == "click" and k[2] is not None and k[2] > 0}
-    pairs = [(loads[r], procs[r]) for r in sorted(procs) if r in loads]
+    pairs = [(loads[r], procs[r]) for r in sorted(procs) if loads.get(r) is not None]
     drops = [f"process {r} has no load line" for r in sorted(set(procs) - set(loads))]
+    drops += [f"process {r}'s load line is unavailable" for r in sorted(procs) if r in loads and loads[r] is None]
     drops += [f"load line for run {r} has no process" for r in sorted(set(loads) - set(procs))]
     return pairs, drops
 
@@ -439,7 +467,7 @@ def fmt_rho(r):
 def fmt_range(x):
     if x is None:
         return "n/a"
-    return "inf" if x.is_infinite() else f"{x.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}x"
+    return f"{x.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}x"
 
 
 def git(*args):
@@ -462,7 +490,27 @@ def script_identity():
     return f"`scripts/perf/analyse-19.3.py` blob `{blob}`, last committed in `{commit or 'none'}`, working copy {state}"
 
 
-def analyse(root):
+def check_same_builds(inputs):
+    """inputs: {label: {side: meta}}. Raise SetupError unless each side has one commit and one sdk across all inputs."""
+    problems = []
+    for side in SIDES:
+        ids = {}
+        for label, metas in inputs.items():
+            ids.setdefault((metas[side]["commit"], metas[side]["sdk"]), []).append(label)
+        if len(ids) > 1:
+            seen = "; ".join(f"commit {c} sdk {s} in {', '.join(labels)}" for (c, s), labels in sorted(ids.items()))
+            problems.append(f"{side} differs across inputs: {seen}")
+    if problems:
+        raise SetupError("the inputs measured different builds, so no verdict can be drawn:\n  " + "\n  ".join(problems))
+
+
+def sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def analyse(root, shown_root=None):
+    shown_root = shown_root or root
     root = os.path.abspath(root)
     runs = {}
     for run in CI_RUNS:
@@ -474,20 +522,17 @@ def analyse(root):
     phone = load_phone(root) if os.path.isdir(os.path.join(root, "phone")) else None
     present_runs = [r for r in CI_RUNS if (r, "android") in runs]
 
-    # Setup: both CI runs must measure the same commits on the same SDKs.
-    setup_notes = []
-    for side in SIDES:
-        ids = {(rd.metas[side]["commit"], rd.metas[side]["sdk"]) for rd in runs.values()}
-        if len(ids) > 1:
-            setup_notes.append(f"{side}: the CI runs disagree on commit or sdk: {sorted(ids)}")
-        if phone is not None and (phone.metas[side]["commit"], phone.metas[side]["sdk"]) not in ids:
-            setup_notes.append(f"{side}: the phone's commit or sdk differs from CI's")
+    # Setup: every CI run and the phone must measure the same build per side, or no verdict holds.
+    inputs = {f"{run}/{lane}": rd.metas for (run, lane), rd in sorted(runs.items())}
+    if phone is not None:
+        inputs["phone"] = phone.metas
+    check_same_builds(inputs)
 
     out = []
     w = out.append
     w("# Phase 19.3 analysis: verdicts and the H1 test")
     w("")
-    w("Generated by `python3 -I scripts/perf/analyse-19.3.py docs/plans/perf-data/2026-11-30-phase-19.3`. Do not edit by hand.")
+    w(f"Generated by `python3 -I scripts/perf/analyse-19.3.py {shown_root}`. Do not edit by hand.")
     w("")
     w("## Inputs")
     w("")
@@ -511,14 +556,19 @@ def analyse(root):
         for s in SIDES:
             w(f"| phone | {s} | {phone.metas[s]['sdk']} | {phone.metas[s]['commit']} |")
     w("")
+    w("| input file | SHA-256 |")
+    w("|---|---|")
+    files = []
+    for (run, lane), rd in sorted(runs.items()):
+        files += [(f"{run}/{lane}/{n}", os.path.join(rd.directory, n)) for n in ("samples.csv", "summary.md", "load.txt", "meta-head.json", "meta-v015.json")]
+    if phone is not None:
+        files += [(os.path.relpath(f, root), f) for f in phone.files]
+    for label, path in files:
+        w(f"| {label} | `{sha256(path)}` |")
+    w("")
     checked = sum(rd.checked for rd in runs.values()) + (phone.checked if phone else 0)
     w(f"Self-check: {checked} figures (every pooled row's n, median, Q1, Q3 and IQR, and every per-process click median) "
       "were recomputed from `samples.csv` and match each input's `summary.md` to its printed precision.")
-    if setup_notes:
-        w("")
-        w("**Setup check:**")
-        for n in setup_notes:
-            w(f"- {n}")
     w("")
 
     # Verdict table.
@@ -526,7 +576,10 @@ def analyse(root):
     w("")
     w(f"Each cell is `median [IQR] n` in ms, run 0 excluded. A call per run is `worse` when HEAD's median exceeds v015's by more "
       f"than the larger IQR, `better` under the mirror rule, else `noise`. n under {MIN_N} on any side gives no call and no verdict. "
-      "The phone counts only on Android, and only for direction.")
+      "The phone counts only on Android, and only for direction. Calls use the unrounded values; the table prints 3 decimals.")
+    w("")
+    w(f"n counts samples, as PerfReport's --min-runs does. Click rows have n 35 from {CLICK_PROCESSES_PER_RUN} processes of 5 clicks "
+      "each; the independent processes are listed in the H1 table below.")
     w("")
     w("| lane | metric | part | ci-1 head | ci-1 v015 | ci-1 call | ci-2 head | ci-2 v015 | ci-2 call | phone head | phone v015 | verdict | basis |")
     w("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -569,6 +622,7 @@ def analyse(root):
     w("| lane | pooled over | n head | n v015 | HEAD rho | v015 rho | HEAD load range | v015 load range | H1 | why |")
     w("|---|---|---|---|---|---|---|---|---|---|")
     h1_detail = []
+    h1_states = []
     for lane in LANES:
         pooled = {s: [] for s in SIDES}
         drops = []
@@ -585,7 +639,8 @@ def analyse(root):
             res["why"] = "the join dropped processes: " + "; ".join(drops)
         v_lo = min((p[0] for p in pooled["v015"]), default=None)
         v_hi = max((p[0] for p in pooled["v015"]), default=None)
-        v_range = None if v_lo is None else (v_hi / v_lo if v_lo > 0 else Decimal("Infinity"))
+        v_range = v_hi / v_lo if v_lo is not None and v_lo > 0 else None
+        h1_states.append((lane, res["result"]))
         label = f"{len(lane_runs)} run" + ("" if len(lane_runs) == 1 else "s") + ": " + ", ".join(lane_runs)
         w(f"| {lane} | {label} | {res['n_head']} | {res['n_v015']} | {fmt_rho(res['rho_head'])} | {fmt_rho(res['rho_v015'])} | "
           f"{fmt_range(res['range'])} | {fmt_range(v_range)} | **{res['result']}** | {res['why']} |")
@@ -598,14 +653,57 @@ def analyse(root):
         procs = {r: quartiles(vs)[0] for r, vs in runs[(run, lane)].data.get((s, "dispatch", "dotnet"), {}).items() if r > 0}
         loads = {k[2]: v for k, v in runs[(run, lane)].load.items() if k[0] == s and k[1] == "click" and k[2]}
         for r in sorted(set(procs) | set(loads)):
-            ld = str(loads[r]) if r in loads else "**none**"
+            ld = ("**unavailable**" if loads[r] is None else str(loads[r])) if r in loads else "**none**"
             md = fixed(procs[r]) if r in procs else "**none**"
             w(f"| {lane} | {run} | {s} | {r} | {ld} | {md} |")
     w("")
-    return "\n".join(out), verdict_rows
+    return "\n".join(out), verdict_rows, h1_states
 
 
 # ---------------------------------------------------------------- self-test
+
+
+def write_fixture(d, metas, with_load, unavailable=None, extra_proc_row=False):
+    """A small input directory in PerfReport's layout: boot runs 0..30, dispatch dotnet runs 0..7 of 5 clicks."""
+    os.makedirs(d)
+    samples = {}
+    for si, s in enumerate(SIDES):
+        samples[(s, "boot", "total")] = {r: [Decimal(1000 + r)] for r in range(31)}
+        # HEAD's dotnet median rises with run, so with loads rising with run H1 holds; v015's zigzags.
+        level = (lambda r: r) if s == "head" else (lambda r: (3, 5, 1, 7, 2, 6, 4, 0)[r])
+        samples[(s, "dispatch", "dotnet")] = {r: [Decimal(level(r)) + Decimal(k) / 100 for k in range(5)] for r in range(8)}
+    with open(os.path.join(d, "samples.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(",".join(CSV_HEADER) + "\n")
+        for (s, metric, part), by_run in samples.items():
+            for r, vs in by_run.items():
+                for v in vs:
+                    f.write(f"{s},{metas[s]['sdk']},{metas[s]['commit']},{metric},{part},{r},{v}\n")
+    lines = ["# Perf summary", ""]
+    for (s, metric, part), by_run in samples.items():
+        vals = [v for r, vs in by_run.items() if r > 0 for v in vs]
+        med, q1, q3, iqr = quartiles(vals)
+        lines.append(f"| {s} | {metric} | {part} | {len(vals)} | {fixed(med)} | {fixed(q1)} | {fixed(q3)} | {fixed(iqr)} |")
+    for (s, metric, part), by_run in samples.items():
+        if metric in BOOT_METRICS:
+            continue
+        for r, vs in by_run.items():
+            if r > 0:
+                lines.append(f"| {s} | {metric} | {part} | {r} | {len(vs)} | {fixed(quartiles(vs)[0])} |")
+    if extra_proc_row:
+        lines.append("| head | dispatch | dotnet | 9 | 5 | 1.000 |")
+    with open(os.path.join(d, "summary.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    for s in SIDES:
+        with open(os.path.join(d, f"meta-{s}.json"), "w", encoding="utf-8") as f:
+            json.dump(metas[s], f)
+    if with_load:
+        with open(os.path.join(d, "load.txt"), "w", encoding="utf-8") as f:
+            for s in SIDES:
+                q1 = "unavailable: test" if unavailable == (s, None) else "1.00 1.00 1.00"
+                f.write(f"t {s} q1 load={q1}\n")
+                for r in range(8):
+                    load = "unavailable: test" if unavailable == (s, r) else f"{r + 1}.00 1.00 1.00"
+                    f.write(f"t {s} click run {r} load={load}\n")
 
 
 def self_test():
@@ -698,6 +796,61 @@ def self_test():
     just_below = list(zip([D(1), D(2), D(3), D(4), D(5)], [D(2), D(4), D(1), D(5), D(3)]))  # 0.3
     eq("h1 rho under 0.5 does not hold", h1_result(just_below, flat_[:5], 5, 2, 2)["result"], "does not hold")
 
+    # H1 setup failures: a zero load, an undefined v015 correlation.
+    zero = [(D(0) if i == 0 else D(i), D(i)) for i in range(14)]
+    eq("h1 zero load", h(zero, flat_), "setup check failed")
+    v_flat = [(l, D(1)) for l, _ in flat_]
+    eq("h1 v015 rho undefined", h(up, v_flat), "setup check failed")
+    eq("h1 head rho undefined", h([(l, D(1)) for l, _ in up], flat_), "setup check failed")
+
+    # Load lines: both formats, and the deliberate `unavailable` line.
+    eq("load linux", LOAD_RE.match("t head click run 3 load=2.00 1.15 0.55 7/439 4774").group(4), "2.00")
+    eq("load macos", LOAD_RE.match("t v015 click run 3 load={ 139.33 247.60 230.46 }").group(4), "139.33")
+    m = LOAD_RE.match("t head click run 3 load=unavailable: sysctl exit 1")
+    eq("load unavailable parses", (m is not None, m and m.group(4)), (True, None))
+
+    # The analyse() path on fixture trees.
+    tmp = tempfile.mkdtemp(prefix="analyse-19.3-selftest-")
+    try:
+        def tree(name, metas_by_input, unavailable=None, extra_proc_row=False):
+            root = os.path.join(tmp, name)
+            for label, metas in metas_by_input.items():
+                d = os.path.join(root, label) if label == "phone" else os.path.join(root, *label.split("/"))
+                write_fixture(d, metas, with_load=label != "phone",
+                              unavailable=unavailable if label == "ci-1/android" else None,
+                              extra_proc_row=extra_proc_row and label == "ci-1/android")
+            return root
+
+        same = {"head": {"sdk": "11.0.100", "commit": "aaa"}, "v015": {"sdk": "10.0.404", "commit": "bbb"}}
+        other = {"head": {"sdk": "11.0.100", "commit": "ccc"}, "v015": {"sdk": "10.0.404", "commit": "bbb"}}
+        other_sdk = {"head": {"sdk": "11.0.100", "commit": "aaa"}, "v015": {"sdk": "10.0.401", "commit": "bbb"}}
+        ci = lambda m1, m2: {"ci-1/android": m1, "ci-1/ios": m1, "ci-2/android": m2, "ci-2/ios": m2}
+
+        def run(root):
+            try:
+                text, rows, h1 = analyse(root)
+                return "ok", rows, h1
+            except SetupError as e:
+                return "SetupError: " + str(e).splitlines()[0], None, None
+
+        ok = run(tree("same", ci(same, same)))
+        eq("analyse matching builds runs", ok[0], "ok")
+        eq("analyse matching builds gives verdicts", sorted({r[3] for r in ok[1]}), ["no measurable change"])
+        eq("analyse matching builds H1", ok[2], [("android", "holds"), ("ios", "holds")])
+        eq("analyse ci-2 head commit differs", run(tree("ci2", ci(same, other)))[0].startswith("SetupError: the inputs measured different builds"), True)
+        eq("analyse ci-2 v015 sdk differs", run(tree("ci2sdk", ci(same, other_sdk)))[0].startswith("SetupError: the inputs measured different builds"), True)
+        with_phone = dict(ci(same, same), phone=other)
+        eq("analyse phone commit differs", run(tree("phone", with_phone))[0].startswith("SetupError: the inputs measured different builds"), True)
+        eq("analyse phone matching", run(tree("phoneok", dict(ci(same, same), phone=same)))[0], "ok")
+        unav = run(tree("unav", ci(same, same), unavailable=("head", 3)))
+        eq("analyse unavailable load needed by H1", unav[2], [("android", "setup check failed"), ("ios", "holds")])
+        unav_q1 = run(tree("unavq1", ci(same, same), unavailable=("head", None)))
+        eq("analyse unavailable q1 load is ignored", unav_q1[2], [("android", "holds"), ("ios", "holds")])
+        extra = run(tree("extra", ci(same, same), extra_proc_row=True))
+        eq("analyse extra per-process summary row", extra[0].startswith("SetupError: summary.md self-check failed"), True)
+    finally:
+        shutil.rmtree(tmp)
+
     if failures:
         print(f"SELF-TEST FAILED: {len(failures)} check(s)")
         for f in failures:
@@ -728,7 +881,7 @@ def main(argv):
         return 2
     root = args[0]
     try:
-        text, rows = analyse(root)
+        text, rows, h1_states = analyse(root)
     except SetupError as e:
         print(f"ANALYSIS FAILED: {e}", file=sys.stderr)
         return 1
@@ -738,7 +891,13 @@ def main(argv):
     counts = {}
     for *_, s in rows:
         counts[s] = counts.get(s, 0) + 1
-    print(f"wrote {out}: " + ", ".join(f"{k} {counts[k]}" for k in sorted(counts)))
+    print(f"wrote {out}: " + ", ".join(f"{k} {counts[k]}" for k in sorted(counts))
+          + "; H1 " + ", ".join(f"{lane} {s}" for lane, s in h1_states))
+    failed = [f"{r[0]} {r[1]} {r[2]}" for r in rows if r[3] == "setup check failed"]
+    failed += [f"H1 {lane}" for lane, s in h1_states if s == "setup check failed"]
+    if failed:
+        print("SETUP CHECK FAILED in the written file: " + "; ".join(failed), file=sys.stderr)
+        return 3
     return 0
 
 
