@@ -177,9 +177,12 @@ def verdict(lane, runs, phone):
         return "not confirmed", f"runs disagree: {seen}"
     kind = kinds.pop()
     if kind == "noise":
+        # Spec section 5: runs that "disagree in sign or in verdict" are not confirmed, so two
+        # runs inside the noise with HEAD's median on opposite sides of v015's do not agree.
         signs = {(r.med_head > r.med_v015) - (r.med_head < r.med_v015) for _, r in present}
-        note = ", HEAD's median is on different sides of v015's in the two runs" if len(signs) > 1 else ""
-        return "no measurable change", f"inside the larger IQR in both runs{note}"
+        if len(signs) > 1:
+            return "not confirmed", "runs disagree in sign: inside the larger IQR in both, HEAD's median on different sides of v015's"
+        return "no measurable change", "inside the larger IQR in both runs, same sign"
     candidate = "regression" if kind == "worse" else "improvement"
     if lane == "ios":
         return "provisional until 19.7", f"{candidate} in both CI runs; iOS waits on the iPhone"
@@ -645,7 +648,9 @@ def self_test():
     eq("android regression", st("android", worse, worse, ph_up), "regression")
     eq("android improvement", st("android", better, better, ph_down), "improvement")
     eq("android no change", st("android", noise, noise, ph_up), "no measurable change")
-    eq("no change, opposite signs", st("android", c(12, 4, 10, 5), c(8, 4, 10, 5), ABSENT), "no measurable change")
+    eq("noise, opposite signs", st("android", c(12, 4, 10, 5), c(8, 4, 10, 5), ABSENT), "not confirmed")
+    eq("noise, one run equal", st("android", c(12, 4, 10, 5), c(10, 4, 10, 5), ABSENT), "not confirmed")
+    eq("ios noise, opposite signs", st("ios", c(12, 4, 10, 5), c(8, 4, 10, 5), ABSENT), "not confirmed")
     eq("phone disagrees on regression", st("android", worse, worse, ph_down), "not confirmed")
     eq("phone disagrees on improvement", st("android", better, better, ph_up), "not confirmed")
     eq("phone equal is not the same way", st("android", worse, worse, c(10, 1, 10, 1)), "not confirmed")
