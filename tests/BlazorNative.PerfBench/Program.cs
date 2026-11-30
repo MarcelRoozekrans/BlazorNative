@@ -155,7 +155,8 @@ internal static class Program
         foreach (int depth in depths)
         {
             Run(results, "#13", "depth-tail-patch", depth, () => [TranslateBench.RunPerPatch(depth, 1, TranslateBench.Insert.Tail)]);
-            Run(results, "#13", "depth-tail-frame", depth, () => [TranslateBench.RunPerFrame(depth, 1, TranslateBench.Insert.Tail)]);
+            if (depth <= TranslateBench.TailFrameMaxDepth)
+                Run(results, "#13", "depth-tail-frame", depth, () => [TranslateBench.RunPerFrame(depth, 1, TranslateBench.Insert.Tail)]);
         }
         foreach (int width in widths)
         {
@@ -247,7 +248,8 @@ internal static class Program
         sb.Append("- **#13** times one `TranslateToHostInsertIndex`, the translation behind one mid-list insert patch, which recomputes the component-slot chain's base offset every call. ");
         sb.Append("`depth-*` rows are a chain of N components at width 1, `width-*` rows N component slots in the anchor bucket at depth 1. ");
         sb.Append("`depth-patch`, `depth-frame` and the `width-*` rows insert mid-list in the bottom bucket, so `HasHostViewsAfter` returns there without recursing and the depth cost is `HostBaseOffset`'s chain walk. ");
-        sb.Append("`depth-tail-*` rows insert at the end of the bottom bucket with the only later view in the anchor, so `HasHostViewsAfter` also recurses up every level. ");
+        sb.Append("`depth-tail-*` rows insert at the end of the bottom bucket with the only later view in the anchor, so `HasHostViewsAfter` also recurses up every level, and at each level counts the whole subtree below it, which makes the call quadratic in depth. ");
+        sb.Append(CultureInfo.InvariantCulture, $"`depth-tail-frame` runs only up to depth {TranslateBench.TailFrameMaxDepth}: beyond it, {Reps.WarmUp + Reps.Scan} repetitions of {TranslateBench.FrameSize} quadratic calls would not fit the 10-minute deadline. ");
         sb.Append(CultureInfo.InvariantCulture, $"`*-frame` rows time {TranslateBench.FrameSize} identical warm translations against an unchanged tree in one region: a hypothetical insert-heavy frame of PerfProbe's patch count, not the click's cost, since the click's patches are all ReplaceText, and not a bound in either direction, since a real frame of inserts lengthens the lists as it goes and runs on colder caches.\n");
         sb.Append("- **#575** times `NativeShellBridge.CompleteHostCall` to the awaiting method's continuation on a single-threaded SynchronizationContext standing in for the render thread, through `CheckGeolocationPermissionAsync`. ");
         sb.Append(CultureInfo.InvariantCulture, $"`idle` has a free pool and completes {HostCallHopBench.ProbeWindow.TotalMilliseconds:F0} ms after the call parks, so the threads involved have gone idle. `held` holds every pool worker from before the completion and releases them {HostCallHopBench.ReleaseAfter.TotalMilliseconds:F0} ms after it; `held-after-release` is the release-to-continuation part of the same repetitions. `control-no-pool-hop` awaits a bare TaskCompletionSource on the stand-in with the idle case's gap: one post and no pool hop, so `idle` minus it is the pool hop's share. The `idle` and `control-no-pool-hop` figures are this host's thread-wake latencies, which vary with the machine and its load: quote `idle - control-no-pool-hop`, the cost of the pool hop, not either figure alone.\n");

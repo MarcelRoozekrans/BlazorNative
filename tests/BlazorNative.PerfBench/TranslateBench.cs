@@ -37,7 +37,10 @@ namespace BlazorNative.PerfBench;
 //         follows the insert in any chain bucket, so HasHostViewsAfter recurses up
 //         all DEPTH levels and finds the anchor's trailing node, then HostBaseOffset
 //         walks the chain again. Expected index WIDTH + DEPTH. Depth series only:
-//         at depth 1 the recursion is a single level.
+//         at depth 1 the recursion is a single level. Each level of that recursion
+//         calls TranslateToViewIndex over its whole bucket, which expands the whole
+//         subtree below it, so the tail call is quadratic in depth; its frame rows
+//         stop at TailFrameMaxDepth to stay inside the bench's deadline.
 //
 // SETUP CHECK, before timing: the anchor holds WIDTH slots (WIDTH + 1 for tail); the
 // parent records from the bottom reach the anchor in exactly DEPTH levels; the
@@ -62,6 +65,12 @@ internal static class TranslateBench
 
     /// <summary>PerfProbe's patches per click frame: 50 rows plus the count label.</summary>
     public const int FrameSize = 51;
+
+    /// <summary>The deepest tail shape that gets a frame row. The tail insert's
+    /// HasHostViewsAfter counts the whole subtree at every level it climbs, so a call is
+    /// quadratic in depth: at depth 1000, 1200 repetitions of 51 calls overran the bench's
+    /// 10-minute deadline. The per-patch row still runs at every depth.</summary>
+    public const int TailFrameMaxDepth = 100;
 
     private const int AnchorComponent = 1;
 
