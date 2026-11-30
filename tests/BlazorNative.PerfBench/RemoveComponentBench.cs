@@ -14,9 +14,11 @@ namespace BlazorNative.PerfBench;
 //     linear in EVERY live bucket in the tree, whatever the position. This is the
 //     scan the Phase 3.3 conclusion ledgered as #12 ("O(total live buckets) per
 //     disposal").
-// "cleanup" times both calls in the renderer's order, "slot-remove" the first
-// alone and "bucket-scan" the second alone. Each part still runs untimed when it
-// is not the one timed, so every repetition ends in the same state.
+// "cleanup" times both calls in the renderer's order, including the parent lookup
+// (TryGetComponentParent) the renderer makes first; "slot-remove" times that lookup
+// plus RemoveComponentSlot; "bucket-scan" times RemoveComponent alone. Each part
+// still runs untimed when it is not the one timed, so every repetition ends in the
+// same state.
 //
 // THE TREE. Parent component 1 owns one element (node 1, a slot in its root
 // bucket). That element's bucket holds N component slots, children 2..N+1, each
@@ -86,8 +88,8 @@ internal static class RemoveComponentBench
 
     private static string Describe(Part part) => part switch
     {
-        Part.Cleanup => "RemoveComponentSlot + RemoveComponent, as CleanupDisposedComponent calls them",
-        Part.SlotRemove => "RemoveComponentSlot alone: List.Remove on the parent's slot list",
+        Part.Cleanup => "lookup + RemoveComponentSlot + RemoveComponent, as CleanupDisposedComponent calls them",
+        Part.SlotRemove => "lookup + RemoveComponentSlot: TryGetComponentParent, then List.Remove on the parent's slot list",
         _ => "RemoveComponent alone: the scan over every bucket key",
     };
 

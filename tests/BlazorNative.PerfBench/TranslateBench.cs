@@ -8,35 +8,52 @@ namespace BlazorNative.PerfBench;
 //
 // WHAT IS TIMED. For a mid-list insert, NativeRenderer.ProcessFrame calls
 // NativeWidgetTree.TranslateToHostInsertIndex once per CreateNodePatch. That runs
-// HasHostViewsAfter (TranslateToViewIndex twice), then HostBaseOffset, which
-// recomputes the component's start offset by walking the component-slot chain up
-// to the nearest element bucket: at every level IndexOfComponentSlot (a linear
-// List.IndexOf) and TranslateToViewIndex over the slots before the component, which
-// expands every component slot through RootViewCount. Nothing is memoised, so each
-// patch pays the whole walk again. That recompute is #13, as the Phase 3.3
-// conclusion ledgered it ("O(subtree slots) per mid-list insert").
+// HasHostViewsAfter (TranslateToViewIndex twice, and, when the insert's own bucket
+// has no view after it, the same check again one level up, recursively), then
+// HostBaseOffset, which recomputes the component's start offset by walking the
+// component-slot chain up to the nearest element bucket: at every level
+// IndexOfComponentSlot (a linear List.IndexOf) and TranslateToViewIndex over the
+// slots before the component, which expands every component slot through
+// RootViewCount. Nothing is memoised, so each patch pays the whole walk again. That
+// recompute is #13, as the Phase 3.3 conclusion ledgered it ("O(subtree slots) per
+// mid-list insert").
 //
 // THE TREE. Anchor component 1 owns one element (node 1); that element's bucket is
 // the anchor, where HostBaseOffset stops. In it sit WIDTH component slots: WIDTH-1
 // siblings, each owning one root view, then the chain head. The chain has DEPTH
 // components: each level above the bottom holds one node slot and then the next
 // level's component slot in its root bucket, so each level adds one view to the
-// offset. The bottom holds two node slots, and the insert goes between them, at
-// slot 1, so it is a real mid-list insert and never the append shortcut (-1).
-// The two series are depth 10/100/1000 at width 1 and width 10/100/1000 at depth 1,
-// not their cross product. The tree is read-only under the timed call, so one tree
-// serves every repetition.
+// offset. The bottom holds two node slots. The series are depth 10/100/1000 at
+// width 1 and width 10/100/1000 at depth 1, not their cross product. The tree is
+// read-only under the timed call, so one tree serves every repetition.
 //
-// SETUP CHECK, before timing: the anchor holds WIDTH slots; the parent records from
-// the bottom reach the anchor in exactly DEPTH levels; the anchor's full view count,
-// TranslateToViewIndex of its last slot, is WIDTH + DEPTH; and the insert translates
-// to WIDTH + DEPTH - 1. Every timed call's result is compared with that figure too.
+// TWO INSERT SHAPES.
+//   mid (depth-*, width-*): the insert goes between the bottom's two nodes, at
+//         slot 1. A view follows it in its own bucket, so HasHostViewsAfter returns
+//         at the bottom bucket without recursing; the cost is HostBaseOffset's chain
+//         walk plus the local translations. Expected index WIDTH + DEPTH - 1.
+//   tail (depth-tail-*): the insert goes at the END of the bottom bucket, slot 2,
+//         and the anchor gets one more node slot after the chain head. No view
+//         follows the insert in any chain bucket, so HasHostViewsAfter recurses up
+//         all DEPTH levels and finds the anchor's trailing node, then HostBaseOffset
+//         walks the chain again. Expected index WIDTH + DEPTH. Depth series only:
+//         at depth 1 the recursion is a single level.
 //
-// PER FRAME. PerfProbe's click frame is 51 patches (PerfProbe.RowCount + 1), so the
-// frame rows time 51 back-to-back translations of the same insert in one timed
-// region. That frame is 51 ReplaceText patches, which never translate an index, so
-// the per-frame figure is the cost IF every patch of a frame that size were a
-// mid-list insert at this shape, an upper bound for the shape, not the click's cost.
+// SETUP CHECK, before timing: the anchor holds WIDTH slots (WIDTH + 1 for tail); the
+// parent records from the bottom reach the anchor in exactly DEPTH levels; the
+// anchor's full view count, TranslateToViewIndex of its last slot, is WIDTH + DEPTH
+// (one more for tail); for mid, a view follows the insert in the bottom bucket, and
+// for tail none does; and the insert translates to the expected index, which is
+// never -1, the append shortcut. Every timed call's result is compared with that
+// figure too.
+//
+// PER FRAME. The frame rows time 51 identical, warm translations of the same insert
+// in one timed region, against a tree that does not change: 51 is PerfProbe's click
+// frame size (PerfProbe.RowCount + 1). That is a hypothetical insert-heavy frame of
+// PerfProbe's patch count, not the click's cost, because the click's 51 patches are
+// ReplaceText and translate no index. It is NOT a bound in either direction: a real
+// frame of 51 inserts adds a slot after each translation, so later inserts see
+// longer lists, and it runs on colder caches.
 // ─────────────────────────────────────────────────────────────────────────────
 
 internal static class TranslateBench
@@ -48,51 +65,60 @@ internal static class TranslateBench
 
     private const int AnchorComponent = 1;
 
-    private sealed record Shape(NativeWidgetTree Tree, int Bottom, int Expected);
+    public enum Insert { Mid, Tail }
 
-    public static BenchRow RunPerPatch(int depth, int width)
+    private sealed record Shape(NativeWidgetTree Tree, int Bottom, int Slot, int Expected);
+
+    public static BenchRow RunPerPatch(int depth, int width, Insert insert = Insert.Mid)
     {
-        Shape shape = Build(depth, width);
+        Shape shape = Build(depth, width, insert);
         for (int i = 0; i < Reps.WarmUp; i++)
             Time(shape, 1);
         var samples = new double[Reps.Scan];
         for (int i = 0; i < samples.Length; i++)
             samples[i] = Stats.TicksToNs(Time(shape, 1));
-        return new BenchRow("#13", CaseName("patch", depth, width), depth == 1 ? width : depth, "ns",
-            Stats.Compute(samples), samples.Length, $"depth {depth}, width {width}; one TranslateToHostInsertIndex");
+        return new BenchRow("#13", CaseName("patch", depth, width, insert), depth == 1 ? width : depth, "ns",
+            Stats.Compute(samples), samples.Length,
+            $"depth {depth}, width {width}, {Describe(insert)}; one TranslateToHostInsertIndex");
     }
 
-    public static BenchRow RunPerFrame(int depth, int width)
+    public static BenchRow RunPerFrame(int depth, int width, Insert insert = Insert.Mid)
     {
-        Shape shape = Build(depth, width);
+        Shape shape = Build(depth, width, insert);
         for (int i = 0; i < Reps.WarmUp; i++)
             Time(shape, FrameSize);
         var samples = new double[Reps.Scan];
         for (int i = 0; i < samples.Length; i++)
             samples[i] = Stats.TicksToNs(Time(shape, FrameSize)) / 1000.0;
-        return new BenchRow("#13", CaseName("frame", depth, width), depth == 1 ? width : depth, "us",
+        return new BenchRow("#13", CaseName("frame", depth, width, insert), depth == 1 ? width : depth, "us",
             Stats.Compute(samples), samples.Length,
-            $"depth {depth}, width {width}; {FrameSize} translations in one timed region");
+            $"depth {depth}, width {width}, {Describe(insert)}; {FrameSize} identical warm translations against an unchanged tree: "
+            + "a hypothetical insert-heavy frame of PerfProbe's patch count, not the click's cost and not a bound");
     }
 
-    /// <summary>"depth-patch" for the depth series, "width-patch" for the width series.
-    /// Depth 1 at width 1 is not a case, so the series is never ambiguous.</summary>
-    private static string CaseName(string what, int depth, int width)
-        => (width == 1 ? "depth" : "width") + "-" + what;
+    private static string Describe(Insert insert) => insert == Insert.Mid
+        ? "mid insert, HasHostViewsAfter returns at the bottom bucket"
+        : "tail insert, HasHostViewsAfter recurses up every level";
+
+    /// <summary>"depth-patch" for the depth series, "width-patch" for the width series,
+    /// "depth-tail-patch" for the tail shape. Depth 1 at width 1 is not a case, so the
+    /// series is never ambiguous.</summary>
+    public static string CaseName(string what, int depth, int width, Insert insert = Insert.Mid)
+        => (width == 1 ? "depth" : "width") + (insert == Insert.Tail ? "-tail" : "") + "-" + what;
 
     private static long Time(Shape shape, int calls)
     {
         int last = 0;
         long t0 = Stopwatch.GetTimestamp();
         for (int i = 0; i < calls; i++)
-            last = shape.Tree.TranslateToHostInsertIndex(shape.Bottom, null, 1);
+            last = shape.Tree.TranslateToHostInsertIndex(shape.Bottom, null, shape.Slot);
         long elapsed = Stopwatch.GetTimestamp() - t0;
         if (last != shape.Expected)
             throw new BenchSetupException($"#13: the insert translated to {last}, expected {shape.Expected}");
         return elapsed;
     }
 
-    private static Shape Build(int depth, int width)
+    private static Shape Build(int depth, int width, Insert insert)
     {
         if (depth < 1 || width < 1)
             throw new BenchSetupException($"#13 setup: depth {depth} and width {width} must both be at least 1");
@@ -112,6 +138,8 @@ internal static class TranslateBench
         int level = nextComponent++;
         tree.AppendSlot(AnchorComponent, anchorNode, Slot.ForComponent(level));
         tree.RegisterComponentParent(level, AnchorComponent, anchorNode);
+        if (insert == Insert.Tail)
+            tree.AppendSlot(AnchorComponent, anchorNode, Slot.ForNode(tree.AllocateNode()));
         for (int d = 1; d < depth; d++)
         {
             int next = nextComponent++;
@@ -123,17 +151,20 @@ internal static class TranslateBench
         tree.AppendSlot(level, null, Slot.ForNode(tree.AllocateNode()));
         tree.AppendSlot(level, null, Slot.ForNode(tree.AllocateNode()));
 
-        var shape = new Shape(tree, level, width + depth - 1);
-        Check(shape, anchorNode, depth, width);
+        var shape = insert == Insert.Mid
+            ? new Shape(tree, level, 1, width + depth - 1)
+            : new Shape(tree, level, 2, width + depth);
+        Check(shape, anchorNode, depth, width, insert);
         return shape;
     }
 
-    private static void Check(Shape shape, int anchorNode, int depth, int width)
+    private static void Check(Shape shape, int anchorNode, int depth, int width, Insert insert)
     {
         NativeWidgetTree tree = shape.Tree;
+        int tail = insert == Insert.Tail ? 1 : 0;
         int anchorSlots = tree.GetSlotCount(AnchorComponent, anchorNode);
-        if (anchorSlots != width)
-            throw new BenchSetupException($"#13 setup: the anchor bucket holds {anchorSlots} slots, expected width {width}");
+        if (anchorSlots != width + tail)
+            throw new BenchSetupException($"#13 setup: the anchor bucket holds {anchorSlots} slots, expected {width + tail}");
 
         int levels = 1;
         int current = shape.Bottom;
@@ -156,11 +187,21 @@ internal static class TranslateBench
             throw new BenchSetupException($"#13 setup: the chain has {levels} levels, expected depth {depth}");
 
         int views = tree.TranslateToViewIndex(AnchorComponent, anchorNode, int.MaxValue);
-        if (views != width + depth)
-            throw new BenchSetupException($"#13 setup: the anchor's last slot translates to view index {views}, expected width + depth = {width + depth}");
+        if (views != width + depth + tail)
+            throw new BenchSetupException($"#13 setup: the anchor's last slot translates to view index {views}, expected {width + depth + tail}");
 
-        int index = tree.TranslateToHostInsertIndex(shape.Bottom, null, 1);
+        // Which branch HasHostViewsAfter takes at the bottom: a view after the insert in
+        // its own bucket returns there; none sends it up the chain.
+        int bottomViews = tree.TranslateToViewIndex(shape.Bottom, null, int.MaxValue);
+        int beforeInsert = tree.TranslateToViewIndex(shape.Bottom, null, shape.Slot);
+        bool returnsAtBottom = bottomViews > beforeInsert;
+        if (returnsAtBottom != (insert == Insert.Mid))
+            throw new BenchSetupException(
+                $"#13 setup: the bottom bucket has {bottomViews} views and {beforeInsert} before the insert, so HasHostViewsAfter "
+                + (returnsAtBottom ? "returns there, but the tail shape must recurse" : "recurses, but the mid shape must return there"));
+
+        int index = tree.TranslateToHostInsertIndex(shape.Bottom, null, shape.Slot);
         if (index != shape.Expected)
-            throw new BenchSetupException($"#13 setup: the insert translates to {index}, expected width + depth - 1 = {shape.Expected}");
+            throw new BenchSetupException($"#13 setup: the insert translates to {index}, expected {shape.Expected}");
     }
 }

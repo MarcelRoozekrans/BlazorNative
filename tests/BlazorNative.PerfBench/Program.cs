@@ -102,6 +102,11 @@ internal static class Program
             Run(results, "#13", "depth-patch", depth, () => [TranslateBench.RunPerPatch(depth, 1)]);
             Run(results, "#13", "depth-frame", depth, () => [TranslateBench.RunPerFrame(depth, 1)]);
         }
+        foreach (int depth in depths)
+        {
+            Run(results, "#13", "depth-tail-patch", depth, () => [TranslateBench.RunPerPatch(depth, 1, TranslateBench.Insert.Tail)]);
+            Run(results, "#13", "depth-tail-frame", depth, () => [TranslateBench.RunPerFrame(depth, 1, TranslateBench.Insert.Tail)]);
+        }
         foreach (int width in widths)
         {
             Run(results, "#13", "width-patch", width, () => [TranslateBench.RunPerPatch(1, width)]);
@@ -185,12 +190,14 @@ internal static class Program
         sb.Append("Each case checks its setup before it times anything, and a case whose check fails prints no numbers. ");
         sb.Append("The file headers of RemoveComponentBench.cs, TranslateBench.cs and HostCallHopBench.cs say what each case builds and times.\n\n");
         sb.Append("- **#12** times `NativeWidgetTree.RemoveComponent`'s bucket scan and `RemoveComponentSlot`'s list removal, as `NativeRenderer.CleanupDisposedComponent` calls them for one disposed child, with N sibling components in one parent's slot list. ");
-        sb.Append("`cleanup` is both calls, `slot-remove` and `bucket-scan` each alone. A case name ending in `-bucketsB` has B buckets in all; otherwise the tree has N + 2.\n");
+        sb.Append("`cleanup` is the parent lookup and both calls, `slot-remove` is the lookup + `RemoveComponentSlot`, `bucket-scan` is `RemoveComponent` alone. A case name ending in `-bucketsB` has B buckets in all; otherwise the tree has N + 2.\n");
         sb.Append("- **#13** times one `TranslateToHostInsertIndex`, the translation behind one mid-list insert patch, which recomputes the component-slot chain's base offset every call. ");
         sb.Append("`depth-*` rows are a chain of N components at width 1, `width-*` rows N component slots in the anchor bucket at depth 1. ");
-        sb.Append(CultureInfo.InvariantCulture, $"`*-frame` rows time {TranslateBench.FrameSize} translations in one region, the patch count of PerfProbe's click frame, whose patches are all ReplaceText: the frame figure is an upper bound for a frame of inserts at that shape, not the click's cost.\n");
+        sb.Append("`depth-patch`, `depth-frame` and the `width-*` rows insert mid-list in the bottom bucket, so `HasHostViewsAfter` returns there without recursing and the depth cost is `HostBaseOffset`'s chain walk. ");
+        sb.Append("`depth-tail-*` rows insert at the end of the bottom bucket with the only later view in the anchor, so `HasHostViewsAfter` also recurses up every level. ");
+        sb.Append(CultureInfo.InvariantCulture, $"`*-frame` rows time {TranslateBench.FrameSize} identical warm translations against an unchanged tree in one region: a hypothetical insert-heavy frame of PerfProbe's patch count, not the click's cost, since the click's patches are all ReplaceText, and not a bound in either direction, since a real frame of inserts lengthens the lists as it goes and runs on colder caches.\n");
         sb.Append("- **#575** times `NativeShellBridge.CompleteHostCall` to the awaiting method's continuation on a single-threaded SynchronizationContext standing in for the render thread, through `CheckGeolocationPermissionAsync`. ");
-        sb.Append(CultureInfo.InvariantCulture, $"`idle` has a free pool and completes {HostCallHopBench.ProbeWindow.TotalMilliseconds:F0} ms after the call parks, so the threads involved have gone idle. `held` holds every pool worker from before the completion and releases them {HostCallHopBench.ReleaseAfter.TotalMilliseconds:F0} ms after it; `held-after-release` is the release-to-continuation part of the same repetitions. `control-no-pool-hop` awaits a bare TaskCompletionSource on the stand-in with the idle case's gap: one post and no pool hop, so `idle` minus it is the pool hop's share.\n");
+        sb.Append(CultureInfo.InvariantCulture, $"`idle` has a free pool and completes {HostCallHopBench.ProbeWindow.TotalMilliseconds:F0} ms after the call parks, so the threads involved have gone idle. `held` holds every pool worker from before the completion and releases them {HostCallHopBench.ReleaseAfter.TotalMilliseconds:F0} ms after it; `held-after-release` is the release-to-continuation part of the same repetitions. `control-no-pool-hop` awaits a bare TaskCompletionSource on the stand-in with the idle case's gap: one post and no pool hop, so `idle` minus it is the pool hop's share. The `idle` and `control-no-pool-hop` figures are this host's thread-wake latencies, which vary with the machine and its load: quote `idle - control-no-pool-hop`, the cost of the pool hop, not either figure alone.\n");
 
         sb.Append("\n## Results\n\n| issue | case | n | unit | median | Q1 | Q3 | IQR | reps | setup |\n|---|---|---|---|---|---|---|---|---|---|\n");
         foreach (CaseResult c in results)
