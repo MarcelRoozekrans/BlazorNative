@@ -282,11 +282,15 @@ function Test-PhoneArtifactDir {
 function Format-UnavailableReason {
     param([string]$Reason, [int]$Max = 200)
     $one = ([regex]::Replace([string]$Reason, '\s+', ' ')).Trim()
+    if ($one.Length -eq 0) { $one = 'unknown' }
     if ($one.Length -gt $Max) { $one = $one.Substring(0, $Max).TrimEnd() + '...' }
     return "unavailable: $one"
 }
 
 function Get-HostPlatform {
+    # Windows PowerShell 5.1 (Desktop) is Windows only and has no $IsWindows or $IsMacOS, which StrictMode
+    # makes an error; the variables are read only on PowerShell 6+.
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return 'windows' }
     if ($IsWindows) { return 'windows' }
     if ($IsMacOS) { return 'macos' }
     return 'linux'

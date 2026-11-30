@@ -874,9 +874,11 @@ public sealed class PerfCollectorTests
     [Fact]
     public async Task LoadSample_OnWindows_IsTheDeliberateOneLineUnavailable()
     {
-        JsonElement[] r = await RunAsync("common", new Call("Get-LoadSample", "windows"));
+        JsonElement[] r = await RunAsync("common", new Call("Get-LoadSample", "windows"), new Call("Get-HostPlatform"));
 
         Assert.Equal("unavailable: no load average on Windows", r[0].GetString());
+        // The default platform is decided without throwing, on this host.
+        Assert.Contains(r[1].GetString(), new[] { "linux", "macos", "windows" });
     }
 
     // An unexpected error text, as the owner's Windows pass produced, must stay one line and bounded.
@@ -886,10 +888,15 @@ public sealed class PerfCollectorTests
         string multiLine = "The term 'sysctl' is not recognized as a name of a cmdlet.\r\nCheck the spelling of the name,\n\n   or if a path was included.";
         JsonElement[] r = await RunAsync("common",
             new Call("Format-UnavailableReason", multiLine),
-            new Call("Format-UnavailableReason", new string('x', 5000)));
+            new Call("Format-UnavailableReason", new string('x', 5000)),
+            new Call("Format-UnavailableReason", ""),
+            new Call("Format-UnavailableReason", " \r\n\t "));
 
         Assert.Equal("unavailable: The term 'sysctl' is not recognized as a name of a cmdlet. Check the spelling of the name, or if a path was included.", r[0].GetString());
         Assert.DoesNotContain('\n', r[1].GetString());
         Assert.InRange(r[1].GetString()!.Length, 1, 220);
+        // An empty or blank reason still says something.
+        Assert.Equal("unavailable: unknown", r[2].GetString());
+        Assert.Equal("unavailable: unknown", r[3].GetString());
     }
 }
