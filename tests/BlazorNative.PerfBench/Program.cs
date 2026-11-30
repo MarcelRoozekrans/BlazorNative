@@ -71,7 +71,7 @@ internal static class Program
 
             Directory.CreateDirectory(outDir);
             File.WriteAllText(Path.Combine(outDir, "bench.csv"), Csv(results));
-            string md = Markdown(results, started, scale);
+            string md = Markdown(results, started, scale, outDir);
             File.WriteAllText(Path.Combine(outDir, "bench.md"), md);
             Console.Write(md);
 
@@ -244,7 +244,7 @@ internal static class Program
 
     private static string F(double v) => v.ToString("F3", CultureInfo.InvariantCulture);
 
-    private static string Markdown(List<CaseResult> results, DateTime started, ScaleResult? scale)
+    private static string Markdown(List<CaseResult> results, DateTime started, ScaleResult? scale, string outDir)
     {
         var sb = new StringBuilder();
         sb.Append("# BlazorNative.PerfBench\n\n");
@@ -253,7 +253,7 @@ internal static class Program
             : ScaleCount.Markdown(scale));
         sb.Append("\n## Run\n\n");
         sb.Append(CultureInfo.InvariantCulture, $"- Started: {started:yyyy-MM-dd HH:mm:ss} UTC\n");
-        sb.Append(CultureInfo.InvariantCulture, $"- Commit: {Commit()}\n");
+        sb.Append(CultureInfo.InvariantCulture, $"- Commit: {Commit(outDir)}\n");
         sb.Append(CultureInfo.InvariantCulture, $"- Runtime: {RuntimeInformation.FrameworkDescription}, {RuntimeInformation.RuntimeIdentifier}\n");
         sb.Append(CultureInfo.InvariantCulture, $"- OS: {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical CPUs\n");
         sb.Append(CultureInfo.InvariantCulture, $"- Build: Release; TieredCompilation in runtimeconfig: {AppContext.GetData("System.Runtime.TieredCompilation") ?? "unset"}\n");
@@ -305,14 +305,25 @@ internal static class Program
         return sb.ToString();
     }
 
-    /// <summary>The commit the bench ran on, marked dirty when the tree has changes.</summary>
-    private static string Commit()
+    /// <summary>The commit the bench ran on, marked dirty when the tree has changes.
+    /// Untracked files count, because the SDK globs an untracked .cs file in a project
+    /// directory into the build, and listed one by one (-uall), so an untracked parent
+    /// directory does not hide them. Only the bench's own output directory is left out:
+    /// it is written before this check runs, and would otherwise mark every in-repo run
+    /// dirty. An output directory outside the repository, or the repository root
+    /// itself, excludes nothing.</summary>
+    private static string Commit(string outDir)
     {
         try
         {
-            string head = Git("rev-parse --short HEAD").Trim();
-            string status = Git("status --porcelain");
-            return head.Length == 0 ? "unknown" : head + (status.Trim().Length == 0 ? "" : " (dirty working tree)");
+            string head = Git("rev-parse", "--short", "HEAD").Trim();
+            if (head.Length == 0)
+                return "unknown";
+            var status = new List<string> { "status", "--porcelain", "-uall" };
+            string? excluded = OutputPathspec(Git("rev-parse", "--show-toplevel").Trim(), outDir);
+            if (excluded is not null)
+                status.AddRange(["--", excluded]);
+            return head + (Git([.. status]).Trim().Length == 0 ? "" : " (dirty working tree)");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
@@ -320,14 +331,30 @@ internal static class Program
         }
     }
 
-    private static string Git(string arguments)
+    /// <summary>An exclude pathspec for <paramref name="outDir"/>, relative to the
+    /// repository root through the "top" magic so git's working directory does not
+    /// matter; null when the directory is not strictly inside the repository.</summary>
+    private static string? OutputPathspec(string repoRoot, string outDir)
     {
-        var psi = new ProcessStartInfo("git", arguments)
+        if (repoRoot.Length == 0)
+            return null;
+        string relative = Path.GetRelativePath(Path.GetFullPath(repoRoot), Path.GetFullPath(outDir));
+        if (relative == "." || Path.IsPathRooted(relative)
+            || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return null;
+        return ":(top,exclude)" + relative.Replace(Path.DirectorySeparatorChar, '/');
+    }
+
+    private static string Git(params string[] arguments)
+    {
+        var psi = new ProcessStartInfo("git")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
+        foreach (string argument in arguments)
+            psi.ArgumentList.Add(argument);
         using Process p = Process.Start(psi) ?? throw new InvalidOperationException("git did not start");
         string output = p.StandardOutput.ReadToEnd();
         p.StandardError.ReadToEnd();
