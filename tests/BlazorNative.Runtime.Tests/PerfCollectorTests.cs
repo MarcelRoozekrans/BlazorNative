@@ -784,4 +784,74 @@ public sealed class PerfCollectorTests
         Assert.Null(r[7].Error);
         Assert.Equal(["head", "v015"], Strings(r[8].Value));
     }
+
+    // The phone wrapper refuses a phone that cannot load the arm64 libraries before it installs anything.
+    [Fact]
+    public async Task PhoneAbiList_AcceptsArm64_AndRedsAnX86OrA32BitOnlyPhone()
+    {
+        JsonElement[] r = await RunAsync("common",
+            new Call("Test-PhoneAbiList", "arm64-v8a,armeabi-v7a,armeabi"),
+            new Call("Test-PhoneAbiList", "armeabi-v7a,armeabi"),
+            new Call("Test-PhoneAbiList", "x86_64"));
+
+        Assert.Equal(JsonValueKind.Null, r[0].ValueKind);
+        Assert.Contains("arm64-v8a", r[1].GetString());
+        Assert.Contains("x86_64", r[2].GetString());
+    }
+
+    [Fact]
+    public async Task PhoneArtifactDir_AcceptsACompleteSide_AndRedsAMissingApkOrABadMeta()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bn-phone-artifact-" + Guid.NewGuid().ToString("N"));
+        string complete = Path.Combine(root, "complete");
+        string noTest = Path.Combine(root, "no-test");
+        string badMeta = Path.Combine(root, "bad-meta");
+        try
+        {
+            foreach (string d in new[] { complete, noTest, badMeta })
+            {
+                Directory.CreateDirectory(d);
+                File.WriteAllText(Path.Combine(d, "app.apk"), "apk");
+                File.WriteAllText(Path.Combine(d, "meta.json"), "{\"sdk\":\"36\",\"commit\":\"abc1234\"}");
+            }
+            File.WriteAllText(Path.Combine(complete, "test.apk"), "apk");
+            File.WriteAllText(Path.Combine(badMeta, "test.apk"), "apk");
+            File.WriteAllText(Path.Combine(badMeta, "meta.json"), "{\"sdk\":\"1,0\",\"commit\":\"abc1234\"}");
+
+            JsonElement[] r = await RunAsync("common",
+                new Call("Test-PhoneArtifactDir", complete, "head"),
+                new Call("Test-PhoneArtifactDir", noTest, "head"),
+                new Call("Test-PhoneArtifactDir", badMeta, "v015"));
+
+            Assert.Equal(JsonValueKind.Null, r[0].ValueKind);
+            Assert.Contains("test.apk", r[1].GetString());
+            Assert.NotNull(r[2].GetString());
+            Assert.Contains("sdk", r[2].GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Pins the wrapper's download names to the artifacts perf.yml uploads for each side of the arm64 matrix.
+    [Fact]
+    public async Task PhoneArtifactNames_AreTheArm64ArtifactsPerfYmlUploads()
+    {
+        string yml = File.ReadAllText(Path.Combine(BnRepo.Root(), ".github", "workflows", "perf.yml"));
+        const string Template = "name: perf-apk-arm64-${{ matrix.side }}";
+        Assert.Contains(Template, yml);
+        // The sides are the "- side: x" matrix entries of the build-android-arm64 job, up to the next job.
+        int start = yml.IndexOf("\n  build-android-arm64:", StringComparison.Ordinal);
+        Assert.True(start >= 0, "perf.yml has no build-android-arm64 job");
+        System.Text.RegularExpressions.Match next = System.Text.RegularExpressions.Regex.Match(yml[(start + 1)..], @"\n  [A-Za-z0-9_-]+:\s*\n");
+        string job = next.Success ? yml.Substring(start, next.Index + 1) : yml[start..];
+        string[] matrix = [.. System.Text.RegularExpressions.Regex.Matches(job, @"- side:\s*(\S+)").Select(m => m.Groups[1].Value)];
+        string[] expected = [.. matrix.Select(side => Template["name: ".Length..].Replace("${{ matrix.side }}", side))];
+
+        JsonElement[] r = await RunAsync("common", new Call("Get-PhoneArtifactNames"));
+
+        Assert.Equal(2, expected.Length);
+        Assert.Equal(expected, Strings(r[0]));
+    }
 }

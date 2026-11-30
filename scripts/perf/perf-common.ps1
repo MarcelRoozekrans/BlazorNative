@@ -239,3 +239,37 @@ function Select-RunningAppJobs {
     $label = 'UIKitApplication:' + [regex]::Escape($BundleId) + '\['
     return @($Lines | Where-Object { $_ -match ('^\s*\d+\s+\S+\s+' + $label) })
 }
+
+# Task 19.3: the phone wrapper's pure checks. The artifacts build-android-arm64 uploads in perf.yml, one per
+# side, in the order the wrapper downloads them: head first, then v015. PerfCollectorTests pins them to perf.yml.
+function Get-PhoneArtifactNames {
+    return , @('perf-apk-arm64-head', 'perf-apk-arm64-v015')
+}
+
+# The phone must run arm64-v8a code: the shells carry only the arm64 runtime. $AbiList is the comma-separated
+# ro.product.cpu.abilist. Returns the error, or $null.
+function Test-PhoneAbiList {
+    param([string]$AbiList)
+    $abis = @(([string]$AbiList).Split(',') | ForEach-Object { $_.Trim() })
+    if ($abis -contains 'arm64-v8a') { return $null }
+    return "the phone's ABI list '$AbiList' does not hold arm64-v8a, so the arm64 APKs cannot load on it"
+}
+
+# A downloaded side directory is usable when it holds app.apk, test.apk and a meta.json with a valid sdk and
+# commit (the rule the parser applies, Test-MetaValue). Returns the error, or $null.
+function Test-PhoneArtifactDir {
+    param([string]$Dir, [string]$Side)
+    foreach ($f in 'app.apk', 'test.apk', 'meta.json') {
+        if (-not (Test-Path -LiteralPath (Join-Path $Dir $f) -PathType Leaf)) { return "side ${Side}: $f is missing from $Dir" }
+    }
+    try { $meta = Get-Content -LiteralPath (Join-Path $Dir 'meta.json') -Raw | ConvertFrom-Json }
+    catch { return "side ${Side}: meta.json is not valid JSON: $($_.Exception.Message)" }
+    foreach ($k in 'sdk', 'commit') {
+        $value = $null
+        if ($null -ne $meta -and $meta.PSObject.Properties.Name -contains $k) { $value = [string]$meta.$k }
+        $err = Test-MetaValue $k $value
+        if ($err) { return "side ${Side}: meta.json $k is bad: $err" }
+    }
+    return $null
+}
+
