@@ -22,13 +22,14 @@ namespace BlazorNative.PerfBench;
 //   1  a setup check failed: that case prints no numbers, the others still run.
 //      A Debug build also exits 1, because its numbers would not be Release numbers;
 //   2  bad arguments;
-//      (--count-scale exits 0, or 1 when the count's setup check fails.)
 //   3  the whole bench passed its 10-minute deadline. The watchdog is a dedicated
 //      thread, not a timer, because timers run on the thread pool, which #575's
 //      held case starves on purpose. It releases any pool hold before it exits;
 //   4  an unexpected error, any exception other than a failed setup check, in a
 //      case or while writing the output: the exception is printed, any pool hold
 //      is released, and the output may be missing or partial.
+// --count-scale uses the same codes: 0 counted, 1 the count's setup check failed,
+// 3 the same 10-minute deadline passed, 4 an unexpected error.
 //
 // TIMING. A Stopwatch loop: 200 warm-up repetitions, then 1000 timed ones for #12
 // and #13 and 200 for #575, each repetition timed on its own with
@@ -58,15 +59,7 @@ internal static class Program
         return 1;
 #else
         using var finished = new ManualResetEventSlim(false);
-        var watchdog = new Thread(() =>
-        {
-            if (finished.Wait(Deadline))
-                return;
-            HostCallHopBench.ActiveHold?.Dispose();
-            Console.Error.WriteLine($"deadline: the bench did not finish within {Deadline.TotalMinutes:F0} minutes");
-            Environment.Exit(3);
-        }) { IsBackground = true, Name = "bench-watchdog" };
-        watchdog.Start();
+        StartWatchdog(finished);
 
         var started = DateTime.UtcNow;
         var results = new List<CaseResult>();
@@ -104,17 +97,46 @@ internal static class Program
 #endif
     }
 
+    private static void StartWatchdog(ManualResetEventSlim finished)
+    {
+        var watchdog = new Thread(() =>
+        {
+            if (finished.Wait(Deadline))
+                return;
+            HostCallHopBench.ActiveHold?.Dispose();
+            Console.Error.WriteLine($"deadline: the bench did not finish within {Deadline.TotalMinutes:F0} minutes");
+            Environment.Exit(3);
+        }) { IsBackground = true, Name = "bench-watchdog" };
+        watchdog.Start();
+    }
+
+    /// <summary>--count-scale: the count alone, under the full run's deadline and
+    /// top-level handling, so its exit codes mean the same.</summary>
     private static int CountScaleOnly()
     {
+        using var finished = new ManualResetEventSlim(false);
+        StartWatchdog(finished);
         try
         {
-            Console.Write(ScaleCount.Markdown(ScaleCount.Count()));
+            ScaleResult scale = ScaleCount.Count();
+            finished.Set();
+            Console.Write(ScaleCount.Markdown(scale));
             return 0;
         }
         catch (BenchSetupException ex)
         {
             Console.Error.WriteLine($"setup check FAILED: {ex.Message}");
             return 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("unexpected error (exit 4); the count printed nothing:");
+            Console.Error.WriteLine(ex);
+            return 4;
+        }
+        finally
+        {
+            finished.Set();
         }
     }
 
@@ -242,13 +264,15 @@ internal static class Program
         sb.Append("each repetition timed on its own. Quartiles use linear interpolation, the method of PerfReport. ");
         sb.Append("#12 rebuilds its tree before every repetition, outside the timed region. #13's tree is read-only under the timed call. ");
         sb.Append("Each case checks its setup before it times anything, and a case whose check fails prints no numbers. ");
+        sb.Append("The `scale count` case is one of those checks: it fails when a sample page no longer mounts or the counter's reflection no longer finds its fields, and then the bench exits 1 and the realistic-scale rows are skipped, while the fixed-size rows still run and are valid. ");
+        sb.Append("So an exit 1 whose only failed case is `scale count` means the sample app changed, not that a measurement is bad. ");
         sb.Append("The file headers of RemoveComponentBench.cs, TranslateBench.cs and HostCallHopBench.cs say what each case builds and times.\n\n");
         sb.Append("- **#12** times `NativeWidgetTree.RemoveComponent`'s bucket scan and `RemoveComponentSlot`'s list removal, as `NativeRenderer.CleanupDisposedComponent` calls them for one disposed child, with N sibling components in one parent's slot list. ");
         sb.Append("`cleanup` is the parent lookup and both calls, `slot-remove` is the lookup + `RemoveComponentSlot`, `bucket-scan` is `RemoveComponent` alone. A case name ending in `-bucketsB` has B buckets in all; otherwise the tree has N + 2.\n");
         sb.Append("- **#13** times one `TranslateToHostInsertIndex`, the translation behind one mid-list insert patch, which recomputes the component-slot chain's base offset every call. ");
         sb.Append("`depth-*` rows are a chain of N components at width 1, `width-*` rows N component slots in the anchor bucket at depth 1. ");
         sb.Append("`depth-patch`, `depth-frame` and the `width-*` rows insert mid-list in the bottom bucket, so `HasHostViewsAfter` returns there without recursing and the depth cost is `HostBaseOffset`'s chain walk. ");
-        sb.Append("`depth-tail-*` rows insert at the end of the bottom bucket with the only later view in the anchor, so `HasHostViewsAfter` also recurses up every level, and at each level counts the whole subtree below it, which makes the call quadratic in depth. ");
+        sb.Append("`depth-tail-*` rows insert at the end of the bottom bucket with the only later view in the anchor, so `HasHostViewsAfter` finds no view in any chain bucket and climbs every one of them to the anchor, which the setup check replays bucket by bucket through the tree's public reads. At each bucket it climbs it counts the whole subtree below, which makes the call quadratic in depth. ");
         sb.Append(CultureInfo.InvariantCulture, $"`depth-tail-frame` runs only up to depth {TranslateBench.TailFrameMaxDepth}: beyond it, {Reps.WarmUp + Reps.Scan} repetitions of {TranslateBench.FrameSize} quadratic calls would not fit the 10-minute deadline. ");
         sb.Append(CultureInfo.InvariantCulture, $"`*-frame` rows time {TranslateBench.FrameSize} identical warm translations against an unchanged tree in one region: a hypothetical insert-heavy frame of PerfProbe's patch count, not the click's cost, since the click's patches are all ReplaceText, and not a bound in either direction, since a real frame of inserts lengthens the lists as it goes and runs on colder caches.\n");
         sb.Append("- **#575** times `NativeShellBridge.CompleteHostCall` to the awaiting method's continuation on a single-threaded SynchronizationContext standing in for the render thread, through `CheckGeolocationPermissionAsync`. ");
