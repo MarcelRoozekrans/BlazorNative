@@ -9,8 +9,8 @@ Usage:
 
     ci-1/{android,ios}/  samples.csv summary.md load.txt meta-head.json meta-v015.json
     ci-2/{android,ios}/  the same, once the second CI run lands
-    phone/               samples.csv and summary.md, either at phone/ or at phone/report/,
-                         meta at phone/meta-{head,v015}.json or phone/apk/{head,v015}/meta.json
+    phone/pass-<n>/      samples.csv summary.md meta-head.json meta-v015.json, one directory per
+                         phone pass; load.txt there is never read (the phone cannot test H1)
 
 A missing ci-2 or phone is allowed and is named in the output. A present directory with a
 missing file is an error. The output defaults to <data-root>/analysis.md.
@@ -18,8 +18,8 @@ missing file is an error. The output defaults to <data-root>/analysis.md.
 Rules, from docs/superpowers/specs/2026-11-30-phase-19.3-design.md, section 5:
 - Per CI run, HEAD is worse when its median exceeds v015's by more than the larger of the two
   IQRs, better under the mirror rule, and otherwise inside the noise.
-- A row is a regression when both CI runs say worse and, on Android, the phone's HEAD median is
-  above v015's. Improvement is the mirror. Both runs inside the noise is no measurable change.
+- A row is a regression when both CI runs say worse and, on Android, HEAD's median is above
+  v015's in every phone pass. Improvement is the mirror. Both runs inside the noise is no measurable change.
   One run only, or runs that disagree, is not confirmed. An iOS row that would be a regression
   or an improvement is provisional until 19.7.
 - H1 holds when HEAD's pooled Spearman rho of per-process dispatch/dotnet median against the
@@ -31,8 +31,10 @@ them: run 0 excluded, decimal arithmetic, type-7 linear interpolation, printed t
 rounding half away from zero. Every row is checked against each run's summary.md before
 anything is written, and a mismatch stops the script.
 
-Every input's head and v015 commit and sdk must agree across ci-1, ci-2 and the phone; any
-difference stops the script, because no verdict holds across different builds.
+Every input's head and v015 commit and sdk must agree across ci-1, ci-2 and the phone passes;
+any difference stops the script, because no verdict holds across different builds. A phone
+commit may be an unambiguous prefix of the CI commit, or of a commit in COMMIT_EQUIVALENCE;
+sdks must match exactly.
 
 Standard library only. Exit codes:
   0  analysis.md written, every row and H1 cell has a verdict or a waiting state.
@@ -40,7 +42,7 @@ Standard library only. Exit codes:
      different builds. Nothing is written. --self-test also exits 1 when a check fails.
   2  bad usage. Nothing is written.
   3  analysis.md written, but at least one verdict row or H1 cell reads `setup check failed`
-     (n under 30, a row missing from a run or the phone, an H1 join that dropped a process, an
+     (n under 30 in a CI run or under 20 in a phone pass, a row missing from a run or a pass, an H1 join that dropped a process, an
      undefined correlation or load range). The file is written so the failure is visible.
 """
 
@@ -62,6 +64,19 @@ LANES = ("android", "ios")
 SIDES = ("head", "v015")
 CI_RUNS = ("ci-1", "ci-2")
 MIN_N = 30                      # PerfReport --min-runs, and the plan's runs=30.
+# Phone minimum: the owner's accepted deviation of 2026-11-30 (phone/README.md). The phone passes
+# ran -Runs 20, giving 20 boots and 25 clicks per side after run 0, and PerfReport ran with
+# --min-runs 20 there. CI stays at MIN_N.
+PHONE_MIN_N = 20
+SHORT_COMMIT_MIN = 7            # a short commit must have at least this many hex digits
+# Accepted build equivalences, per side: a phone commit and the CI commit it stands for.
+# 3872b662 is the merge-base of perf/19.3-head with main. phone/README.md records that
+# `git diff --stat 3872b662 8e015ffd -- src/ samples/` shows only src/BlazorNative.Jni/build.gradle.kts,
+# the CI-only ciAbi property, so the product code is identical. Accepted by the owner on 2026-11-30.
+COMMIT_EQUIVALENCE = {
+    "head": {"3872b662626b937ef6ec655a6aa20d260f5a1a92": "8e015ffd468e6cb7c022625ae7109e107d430765"},
+    "v015": {},
+}
 CLICK_PROCESSES_PER_RUN = 7     # runs=30 gives 7 click processes per side per run (spec, section 7).
 H1_RHO = Decimal("0.5")
 H1_RANGE = Decimal("2")
@@ -146,8 +161,8 @@ class Cmp:
         self.n_head, self.med_head, self.iqr_head = n_head, med_head, iqr_head
         self.n_v015, self.med_v015, self.iqr_v015 = n_v015, med_v015, iqr_v015
 
-    def short_n(self):
-        return self.n_head < MIN_N or self.n_v015 < MIN_N
+    def short_n(self, min_n=MIN_N):
+        return self.n_head < min_n or self.n_v015 < min_n
 
     def call(self):
         """worse, better or noise: the milestone rule for one run."""
@@ -168,7 +183,7 @@ def verdict(lane, runs, phone):
     """Return (state, basis).
 
     runs: one entry per CI run slot, in order: a Cmp, MISSING or ABSENT.
-    phone: a Cmp, MISSING or ABSENT. Ignored on iOS.
+    phone: ABSENT, or a list of (pass label, Cmp or MISSING), one per phone pass. Ignored on iOS.
     """
     present = [(name, r) for name, r in zip(CI_RUNS, runs) if r is not ABSENT]
     for name, r in present:
@@ -200,14 +215,21 @@ def verdict(lane, runs, phone):
         return "provisional until 19.7", f"{candidate} in both CI runs; iOS waits on the iPhone"
     if phone is ABSENT:
         return "not confirmed", f"{candidate} in both CI runs; waits on the phone"
-    if phone is MISSING:
-        return "setup check failed", f"{candidate} in both CI runs; the phone has no samples on one side for this row"
-    if phone.short_n():
-        return "setup check failed", f"{candidate} in both CI runs; phone n under {MIN_N}: head {phone.n_head}, v015 {phone.n_v015}"
-    same_way = phone.med_head > phone.med_v015 if kind == "worse" else phone.med_head < phone.med_v015
-    if same_way:
-        return candidate, f"{candidate} in both CI runs and the phone points the same way"
-    return "not confirmed", f"{candidate} in both CI runs, but the phone does not point the same way"
+    if not phone:
+        return "setup check failed", f"{candidate} in both CI runs; the phone directory holds no pass"
+    for label, p in phone:
+        if p is MISSING:
+            return "setup check failed", f"{candidate} in both CI runs; {label} has no samples on one side for this row"
+        if p.short_n(PHONE_MIN_N):
+            return "setup check failed", f"{candidate} in both CI runs; {label} n under {PHONE_MIN_N}: head {p.n_head}, v015 {p.n_v015}"
+    # Direction only: HEAD's median above v015's for a regression, below for an improvement, in every pass.
+    ways = [(label, p.med_head > p.med_v015 if kind == "worse" else p.med_head < p.med_v015) for label, p in phone]
+    if all(w for _, w in ways):
+        return candidate, f"{candidate} in both CI runs and every phone pass points the same way"
+    if any(w for _, w in ways):
+        agree = ", ".join(label for label, w in ways if w)
+        return "not confirmed", f"{candidate} in both CI runs, but the phone passes disagree: only {agree} points the same way"
+    return "not confirmed", f"{candidate} in both CI runs, but no phone pass points the same way"
 
 
 def h1_result(head_pairs, v015_pairs, expected_n, runs_pooled, total_runs):
@@ -378,32 +400,20 @@ def load_ci(root, run, lane):
 
 
 def load_phone(root):
+    """One RunData per phone/pass-<n>/, in pass order. The pass's load.txt is deliberately not read."""
     d = os.path.join(root, "phone")
-    flat = os.path.isfile(os.path.join(d, "samples.csv"))
-    nested = os.path.isfile(os.path.join(d, "report", "samples.csv"))
-    if flat and nested:
-        raise SetupError(f"{d}: samples.csv at both phone/ and phone/report/; keep one")
-    if not (flat or nested):
-        raise SetupError(f"{d}: no samples.csv at phone/ or phone/report/")
-    rep = d if flat else os.path.join(d, "report")
-    meta_flat = all(os.path.isfile(os.path.join(d, f"meta-{s}.json")) for s in SIDES)
-    meta_apk = all(os.path.isfile(os.path.join(d, "apk", s, "meta.json")) for s in SIDES)
-    if meta_flat and meta_apk:
-        raise SetupError(f"{d}: meta at both phone/meta-<side>.json and phone/apk/<side>/meta.json; keep one")
-    if meta_flat:
-        metas, meta_where = {s: read_meta(os.path.join(d, f"meta-{s}.json")) for s in SIDES}, "phone/meta-<side>.json"
-    elif meta_apk:
-        metas, meta_where = {s: read_meta(os.path.join(d, "apk", s, "meta.json")) for s in SIDES}, "phone/apk/<side>/meta.json"
-    else:
-        raise SetupError(f"{d}: no meta for both sides at phone/meta-<side>.json or phone/apk/<side>/meta.json")
-    layout = f"samples.csv and summary.md at {'phone/' if flat else 'phone/report/'}, meta at {meta_where}"
-    device = os.path.join(d, "device.txt")
-    layout += ", device.txt present" if os.path.isfile(device) else ", no device.txt"
-    meta_files = [os.path.join(d, f"meta-{s}.json") if meta_flat else os.path.join(d, "apk", s, "meta.json") for s in SIDES]
-    files = [os.path.join(rep, "samples.csv"), os.path.join(rep, "summary.md")] + meta_files
-    if os.path.isfile(device):
-        files.append(device)
-    return RunData("phone", d, os.path.join(rep, "samples.csv"), os.path.join(rep, "summary.md"), metas, None, layout, files)
+    passes = sorted((int(m.group(1)), name) for name in os.listdir(d)
+                    for m in [re.fullmatch(r"pass-(\d+)", name)] if m and os.path.isdir(os.path.join(d, name)))
+    if not passes:
+        raise SetupError(f"{d}: no pass-<n> directory")
+    out = []
+    for _, name in passes:
+        pd = os.path.join(d, name)
+        metas = {s: read_meta(os.path.join(pd, f"meta-{s}.json")) for s in SIDES}
+        files = [os.path.join(pd, n) for n in ("samples.csv", "summary.md", "meta-head.json", "meta-v015.json")]
+        out.append(RunData(f"phone/{name}", pd, files[0], files[1], metas, None,
+                           "samples.csv, summary.md, meta-head.json, meta-v015.json; load.txt not read", files))
+    return out
 
 
 # ---------------------------------------------------------------- analysis
@@ -430,13 +440,13 @@ def row_key(k):
     return (mi, metric, pi, part)
 
 
-def cell(c, side):
+def cell(c, side, min_n=MIN_N):
     if c is ABSENT:
         return "not yet"
     if c is MISSING:
         return "**no samples**"
     n, med, iqr = (c.n_head, c.med_head, c.iqr_head) if side == "head" else (c.n_v015, c.med_v015, c.iqr_v015)
-    flag = " **n<30**" if n < MIN_N else ""
+    flag = f" **n<{min_n}**" if n < min_n else ""
     return f"{fixed(med)} [{fixed(iqr)}] {n}{flag}"
 
 
@@ -490,9 +500,29 @@ def script_identity():
     return f"`scripts/perf/analyse-19.3.py` blob `{blob}`, last committed in `{commit or 'none'}`, working copy {state}"
 
 
-def check_same_builds(inputs):
-    """inputs: {label: {side: meta}}. Raise SetupError unless each side has one commit and one sdk across all inputs."""
-    problems = []
+def resolve_commit(commit, known):
+    """The full commit in known that commit names: itself, or its one and only prefix match."""
+    if commit in known:
+        return commit
+    if len(commit) < SHORT_COMMIT_MIN or not re.fullmatch(r"[0-9a-f]+", commit):
+        raise SetupError(f"commit {commit} is not a full commit and not a short one of at least {SHORT_COMMIT_MIN} hex digits")
+    hits = sorted(k for k in known if k.startswith(commit))
+    if not hits:
+        raise SetupError(f"commit {commit} is not a prefix of any accepted commit: {', '.join(sorted(known))}")
+    if len(hits) > 1:
+        raise SetupError(f"commit {commit} is ambiguous: a prefix of {', '.join(hits)}")
+    return hits[0]
+
+
+def check_same_builds(inputs, phone_inputs=None):
+    """inputs: {label: {side: meta}} for the CI runs; phone_inputs: the same for the phone passes.
+
+    Each side must have one commit and one sdk across the CI inputs, compared exactly. Each phone
+    pass must carry that sdk exactly, and a commit that resolves, through resolve_commit and then
+    COMMIT_EQUIVALENCE, to the CI commit. Raise SetupError on any difference; return notes on
+    every short commit or equivalence that was used.
+    """
+    problems, notes = [], []
     for side in SIDES:
         ids = {}
         for label, metas in inputs.items():
@@ -500,8 +530,30 @@ def check_same_builds(inputs):
         if len(ids) > 1:
             seen = "; ".join(f"commit {c} sdk {s} in {', '.join(labels)}" for (c, s), labels in sorted(ids.items()))
             problems.append(f"{side} differs across inputs: {seen}")
+            continue
+        (ref_commit, ref_sdk), = ids
+        equiv = COMMIT_EQUIVALENCE.get(side, {})
+        for label, metas in sorted((phone_inputs or {}).items()):
+            commit, sdk = metas[side]["commit"], metas[side]["sdk"]
+            if sdk != ref_sdk:
+                problems.append(f"{side} {label}: sdk {sdk} is not CI's {ref_sdk}")
+            try:
+                full = resolve_commit(commit, {ref_commit} | set(equiv))
+            except SetupError as e:
+                problems.append(f"{side} {label}: {e}")
+                continue
+            canon = equiv.get(full, full)
+            if canon != ref_commit:
+                problems.append(f"{side} {label}: commit {commit} resolves to {canon}, not CI's {ref_commit}")
+                continue
+            if full != commit:
+                notes.append(f"{side} {label}: short commit `{commit}` is the unambiguous prefix of `{full}`")
+            if canon != full:
+                notes.append(f"{side} {label}: `{full}` accepted as `{canon}` through COMMIT_EQUIVALENCE "
+                             "(product code identical; owner's deviation of 2026-11-30, phone/README.md)")
     if problems:
         raise SetupError("the inputs measured different builds, so no verdict can be drawn:\n  " + "\n  ".join(problems))
+    return notes
 
 
 def sha256(path):
@@ -519,14 +571,12 @@ def analyse(root, shown_root=None):
                 runs[(run, lane)] = load_ci(root, run, lane)
     if not any(r == "ci-1" for r, _ in runs):
         raise SetupError(f"{root}: no ci-1 directory")
-    phone = load_phone(root) if os.path.isdir(os.path.join(root, "phone")) else None
+    phones = load_phone(root) if os.path.isdir(os.path.join(root, "phone")) else []
     present_runs = [r for r in CI_RUNS if (r, "android") in runs]
 
     # Setup: every CI run and the phone must measure the same build per side, or no verdict holds.
     inputs = {f"{run}/{lane}": rd.metas for (run, lane), rd in sorted(runs.items())}
-    if phone is not None:
-        inputs["phone"] = phone.metas
-    check_same_builds(inputs)
+    build_notes = check_same_builds(inputs, {pd.label: pd.metas for pd in phones})
 
     out = []
     w = out.append
@@ -542,31 +592,38 @@ def analyse(root, shown_root=None):
             w(f"- `{run}/`: present, lanes {', '.join(LANES)}.")
         else:
             w(f"- `{run}/`: **not yet present**. Every row that needs it reads `not confirmed`.")
-    if phone is None:
+    if not phones:
         w("- `phone/`: **not yet present**. No Android row can be `regression` or `improvement`; such rows wait on the phone.")
     else:
-        w(f"- `phone/`: present; {phone.layout}.")
+        for pd in phones:
+            w(f"- `{pd.label}/`: present; {pd.layout}.")
+        w(f"- Phone minimum n is {PHONE_MIN_N} per side, not {MIN_N}: the owner's accepted deviation of 2026-11-30 "
+          "(`phone/README.md`). The passes ran 20 runs, giving 20 boots and 25 clicks per side after run 0, and PerfReport "
+          f"ran with --min-runs {PHONE_MIN_N}. CI stays at {MIN_N}.")
+        w("- The phone's `load.txt` is not read: H1 uses only CI load, and every phone load line is `unavailable`.")
+    for n in build_notes:
+        w(f"- Build match: {n}.")
     w("")
     w("| input | side | sdk | commit |")
     w("|---|---|---|---|")
     for (run, lane), rd in sorted(runs.items()):
         for s in SIDES:
             w(f"| {run}/{lane} | {s} | {rd.metas[s]['sdk']} | {rd.metas[s]['commit']} |")
-    if phone is not None:
+    for pd in phones:
         for s in SIDES:
-            w(f"| phone | {s} | {phone.metas[s]['sdk']} | {phone.metas[s]['commit']} |")
+            w(f"| {pd.label} | {s} | {pd.metas[s]['sdk']} | {pd.metas[s]['commit']} |")
     w("")
     w("| input file | SHA-256 |")
     w("|---|---|")
     files = []
     for (run, lane), rd in sorted(runs.items()):
         files += [(f"{run}/{lane}/{n}", os.path.join(rd.directory, n)) for n in ("samples.csv", "summary.md", "load.txt", "meta-head.json", "meta-v015.json")]
-    if phone is not None:
-        files += [(os.path.relpath(f, root), f) for f in phone.files]
+    for pd in phones:
+        files += [(os.path.relpath(f, root), f) for f in pd.files]
     for label, path in files:
         w(f"| {label} | `{sha256(path)}` |")
     w("")
-    checked = sum(rd.checked for rd in runs.values()) + (phone.checked if phone else 0)
+    checked = sum(rd.checked for rd in runs.values()) + sum(pd.checked for pd in phones)
     w(f"Self-check: {checked} figures (every pooled row's n, median, Q1, Q3 and IQR, and every per-process click median) "
       "were recomputed from `samples.csv` and match each input's `summary.md` to its printed precision.")
     w("")
@@ -575,34 +632,39 @@ def analyse(root, shown_root=None):
     w("## Verdicts")
     w("")
     w(f"Each cell is `median [IQR] n` in ms, run 0 excluded. A call per run is `worse` when HEAD's median exceeds v015's by more "
-      f"than the larger IQR, `better` under the mirror rule, else `noise`. n under {MIN_N} on any side gives no call and no verdict. "
-      "The phone counts only on Android, and only for direction. Calls use the unrounded values; the table prints 3 decimals.")
+      f"than the larger IQR, `better` under the mirror rule, else `noise`. n under {MIN_N} on any side of a CI run, or under "
+      f"{PHONE_MIN_N} in a phone pass, gives no call and no verdict. The phone counts only on Android, and only for direction: "
+      "every pass must point the way both CI runs do. Calls use the unrounded values; the table prints 3 decimals.")
     w("")
     w(f"n counts samples, as PerfReport's --min-runs does. Click rows have n 35 from {CLICK_PROCESSES_PER_RUN} processes of 5 clicks "
       "each; the independent processes are listed in the H1 table below.")
     w("")
-    w("| lane | metric | part | ci-1 head | ci-1 v015 | ci-1 call | ci-2 head | ci-2 v015 | ci-2 call | phone head | phone v015 | verdict | basis |")
-    w("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    phone_cols = [pd.label.split("/")[-1] for pd in phones] or ["phone"]
+    w("| lane | metric | part | ci-1 head | ci-1 v015 | ci-1 call | ci-2 head | ci-2 v015 | ci-2 call | "
+      + " | ".join(f"{c} head | {c} v015" for c in phone_cols) + " | verdict | basis |")
+    w("|" + "---|" * (11 + 2 * len(phone_cols)))
     verdict_rows = []
     for lane in LANES:
         keys = set()
         for (run, ln), rd in runs.items():
             if ln == lane:
                 keys |= {(m, p) for (_, m, p) in rd.data}
-        if lane == "android" and phone is not None:
-            keys |= {(m, p) for (_, m, p) in phone.data}
+        if lane == "android":
+            for pd in phones:
+                keys |= {(m, p) for (_, m, p) in pd.data}
         for metric, part in sorted(keys, key=row_key):
             cmps = [cmp_for(runs.get((run, lane)), metric, part) for run in CI_RUNS]
-            if lane == "android":
-                ph = cmp_for(phone, metric, part)
-            else:
-                ph = ABSENT
+            ph = [(pd.label, cmp_for(pd, metric, part)) for pd in phones] if (lane == "android" and phones) else ABSENT
             state, basis = verdict(lane, cmps, ph)
             verdict_rows.append((lane, metric, part, state))
-            ph_h = cell(ph, "head") if lane == "android" else "n/a"
-            ph_v = cell(ph, "v015") if lane == "android" else "n/a"
+            if lane != "android":
+                ph_cells = ["n/a", "n/a"] * len(phone_cols)
+            elif ph is ABSENT:
+                ph_cells = ["not yet", "not yet"]
+            else:
+                ph_cells = [cell(pc, s, PHONE_MIN_N) for _, pc in ph for s in SIDES]
             w(f"| {lane} | {metric} | {part} | {cell(cmps[0], 'head')} | {cell(cmps[0], 'v015')} | {call_cell(cmps[0])} | "
-              f"{cell(cmps[1], 'head')} | {cell(cmps[1], 'v015')} | {call_cell(cmps[1])} | {ph_h} | {ph_v} | **{state}** | {basis} |")
+              f"{cell(cmps[1], 'head')} | {cell(cmps[1], 'v015')} | {call_cell(cmps[1])} | {' | '.join(ph_cells)} | **{state}** | {basis} |")
     w("")
     counts = {}
     for *_, s in verdict_rows:
@@ -663,7 +725,7 @@ def analyse(root, shown_root=None):
 # ---------------------------------------------------------------- self-test
 
 
-def write_fixture(d, metas, with_load, unavailable=None, extra_proc_row=False):
+def write_fixture(d, metas, with_load, unavailable=None, extra_proc_row=False, phone_load=False):
     """A small input directory in PerfReport's layout: boot runs 0..30, dispatch dotnet runs 0..7 of 5 clicks."""
     os.makedirs(d)
     samples = {}
@@ -696,6 +758,10 @@ def write_fixture(d, metas, with_load, unavailable=None, extra_proc_row=False):
     for s in SIDES:
         with open(os.path.join(d, f"meta-{s}.json"), "w", encoding="utf-8") as f:
             json.dump(metas[s], f)
+    if phone_load:
+        # The phone's load.txt as the Windows host wrote it: a reason that spills onto a second line.
+        with open(os.path.join(d, "load.txt"), "w", encoding="utf-8") as f:
+            f.write("t head boot run 0 load=unavailable: The term 'sysctl' is not recognized.\nCheck the spelling.\n")
     if with_load:
         with open(os.path.join(d, "load.txt"), "w", encoding="utf-8") as f:
             for s in SIDES:
@@ -727,7 +793,10 @@ def self_test():
         return Cmp(nh, D(mh), D(ih), nv, D(mv), D(iv))
 
     worse, better, noise = c(20, 4, 10, 5), c(10, 4, 20, 5), c(12, 4, 10, 5)
-    ph_up, ph_down = c(11, 1, 10, 1), c(9, 1, 10, 1)
+    up1, down1 = c(11, 1, 10, 1), c(9, 1, 10, 1)
+    ph_up = [("phone/pass-1", up1), ("phone/pass-2", up1)]
+    ph_down = [("phone/pass-1", down1), ("phone/pass-2", down1)]
+    ph_split = [("phone/pass-1", up1), ("phone/pass-2", down1)]
 
     # The per-run rule and its boundaries: the larger IQR counts, equal is not more.
     eq("call worse", worse.call(), "worse")
@@ -751,11 +820,17 @@ def self_test():
     eq("ios noise, opposite signs", st("ios", c(12, 4, 10, 5), c(8, 4, 10, 5), ABSENT), "not confirmed")
     eq("phone disagrees on regression", st("android", worse, worse, ph_down), "not confirmed")
     eq("phone disagrees on improvement", st("android", better, better, ph_up), "not confirmed")
-    eq("phone equal is not the same way", st("android", worse, worse, c(10, 1, 10, 1)), "not confirmed")
+    eq("phone equal is not the same way", st("android", worse, worse, [("phone/pass-1", up1), ("phone/pass-2", c(10, 1, 10, 1))]), "not confirmed")
+    eq("phone passes disagree on regression", st("android", worse, worse, ph_split), "not confirmed")
+    eq("phone passes disagree on improvement", st("android", better, better, ph_split), "not confirmed")
+    eq("phone passes disagree basis", "phone passes disagree" in verdict("android", [worse, worse], ph_split)[1], True)
+    eq("phone one pass agreeing is enough alone", st("android", worse, worse, [("phone/pass-1", up1)]), "regression")
+    eq("phone no pass", st("android", worse, worse, []), "setup check failed")
+    eq("phone n exactly 20 counts", st("android", worse, worse, [("phone/pass-1", c(11, 1, 10, 1, nh=20, nv=20)), ("phone/pass-2", up1)]), "regression")
     eq("phone absent", st("android", worse, worse, ABSENT), "not confirmed")
     eq("phone absent basis", "waits on the phone" in verdict("android", [worse, worse], ABSENT)[1], True)
-    eq("phone n short", st("android", worse, worse, c(11, 1, 10, 1, nh=29)), "setup check failed")
-    eq("phone missing row", st("android", worse, worse, MISSING), "setup check failed")
+    eq("phone n 19 short", st("android", worse, worse, [("phone/pass-1", up1), ("phone/pass-2", c(11, 1, 10, 1, nh=19))]), "setup check failed")
+    eq("phone missing row", st("android", worse, worse, [("phone/pass-1", up1), ("phone/pass-2", MISSING)]), "setup check failed")
     eq("one run only", st("android", worse, ABSENT, ph_up), "not confirmed")
     eq("one run only, noise", st("android", noise, ABSENT, ph_up), "not confirmed")
     eq("runs disagree", st("android", worse, noise, ph_up), "not confirmed")
@@ -809,21 +884,37 @@ def self_test():
     m = LOAD_RE.match("t head click run 3 load=unavailable: sysctl exit 1")
     eq("load unavailable parses", (m is not None, m and m.group(4)), (True, None))
 
+    # Commit resolution: full, unambiguous prefix, not a prefix, ambiguous, too short.
+    def rc(commit, known):
+        try:
+            return resolve_commit(commit, known)
+        except SetupError:
+            return "rejected"
+    k = {"8e015ffd468e6cb7c022625ae7109e107d430765", "3872b662626b937ef6ec655a6aa20d260f5a1a92"}
+    eq("resolve full", rc("8e015ffd468e6cb7c022625ae7109e107d430765", k), "8e015ffd468e6cb7c022625ae7109e107d430765")
+    eq("resolve prefix", rc("3872b662", k), "3872b662626b937ef6ec655a6aa20d260f5a1a92")
+    eq("resolve short not on the list", rc("deadbeef", k).startswith("rejected"), True)
+    eq("resolve non-prefix substring", rc("872b6626", k).startswith("rejected"), True)
+    eq("resolve too short", rc("3872b6", k).startswith("rejected"), True)
+    eq("resolve ambiguous", rc("abcdef1", {"abcdef1" + "1" * 33, "abcdef1" + "2" * 33}).startswith("rejected"), True)
+
     # The analyse() path on fixture trees.
     tmp = tempfile.mkdtemp(prefix="analyse-19.3-selftest-")
     try:
         def tree(name, metas_by_input, unavailable=None, extra_proc_row=False):
             root = os.path.join(tmp, name)
             for label, metas in metas_by_input.items():
-                d = os.path.join(root, label) if label == "phone" else os.path.join(root, *label.split("/"))
-                write_fixture(d, metas, with_load=label != "phone",
+                d = os.path.join(root, *label.split("/"))
+                phone_pass = label.startswith("phone/")
+                write_fixture(d, metas, with_load=not phone_pass, phone_load=phone_pass,
                               unavailable=unavailable if label == "ci-1/android" else None,
                               extra_proc_row=extra_proc_row and label == "ci-1/android")
             return root
 
-        same = {"head": {"sdk": "11.0.100", "commit": "aaa"}, "v015": {"sdk": "10.0.404", "commit": "bbb"}}
-        other = {"head": {"sdk": "11.0.100", "commit": "ccc"}, "v015": {"sdk": "10.0.404", "commit": "bbb"}}
-        other_sdk = {"head": {"sdk": "11.0.100", "commit": "aaa"}, "v015": {"sdk": "10.0.401", "commit": "bbb"}}
+        H, V = "8e015ffd468e6cb7c022625ae7109e107d430765", "c34a5dfcd4fee18f34577cab35371c2173d5f03c"
+        def metas(hc=H, hs="11.0.100", vc=V, vs="10.0.404"):
+            return {"head": {"sdk": hs, "commit": hc}, "v015": {"sdk": vs, "commit": vc}}
+        same, other, other_sdk = metas(), metas(hc="1" * 40), metas(vs="10.0.401")
         ci = lambda m1, m2: {"ci-1/android": m1, "ci-1/ios": m1, "ci-2/android": m2, "ci-2/ios": m2}
 
         def run(root):
@@ -839,9 +930,19 @@ def self_test():
         eq("analyse matching builds H1", ok[2], [("android", "holds"), ("ios", "holds")])
         eq("analyse ci-2 head commit differs", run(tree("ci2", ci(same, other)))[0].startswith("SetupError: the inputs measured different builds"), True)
         eq("analyse ci-2 v015 sdk differs", run(tree("ci2sdk", ci(same, other_sdk)))[0].startswith("SetupError: the inputs measured different builds"), True)
-        with_phone = dict(ci(same, same), phone=other)
-        eq("analyse phone commit differs", run(tree("phone", with_phone))[0].startswith("SetupError: the inputs measured different builds"), True)
-        eq("analyse phone matching", run(tree("phoneok", dict(ci(same, same), phone=same)))[0], "ok")
+        def phone(name, m1, m2=None):
+            return run(tree(name, dict(ci(same, same), **{"phone/pass-1": m1, "phone/pass-2": m2 or m1})))
+        mixed = "SetupError: the inputs measured different builds"
+        eq("analyse phone full commits", phone("pfull", same)[0], "ok")
+        eq("analyse phone accepted equivalence", phone("pequiv", metas(hc="3872b662", vc="c34a5dfc"))[0], "ok")
+        eq("analyse phone equivalence, full form", phone("pequivfull", metas(hc="3872b662626b937ef6ec655a6aa20d260f5a1a92"))[0], "ok")
+        eq("analyse phone short commit not on the list", phone("pshort", metas(hc="deadbeef"))[0].startswith(mixed), True)
+        eq("analyse phone non-prefix short commit", phone("pnonpre", metas(hc="872b6626"))[0].startswith(mixed), True)
+        eq("analyse phone v015 short commit not a prefix", phone("pv015", metas(vc="c34a5dfd"))[0].startswith(mixed), True)
+        eq("analyse phone head sdk differs", phone("psdk", metas(hc="3872b662", hs="11.0.101"))[0].startswith(mixed), True)
+        eq("analyse phone v015 sdk differs", phone("psdkv", metas(vs="10.0.401"))[0].startswith(mixed), True)
+        eq("analyse phone pass-2 differs only", phone("pp2", same, other)[0].startswith(mixed), True)
+        eq("analyse phone commit differs", phone("pdiff", other)[0].startswith(mixed), True)
         unav = run(tree("unav", ci(same, same), unavailable=("head", 3)))
         eq("analyse unavailable load needed by H1", unav[2], [("android", "setup check failed"), ("ios", "holds")])
         unav_q1 = run(tree("unavq1", ci(same, same), unavailable=("head", None)))
