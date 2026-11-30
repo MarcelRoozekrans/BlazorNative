@@ -417,12 +417,25 @@ jobs:
       - name: Publish linux-bionic-arm64
         run: |
           dotnet publish samples/BlazorNative.SampleApp -c Release -r linux-bionic-arm64 -tl:off -nologo
-          if ($LASTEXITCODE -ne 0) { throw "linux-bionic-x64 publish failed (exit $LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "linux-bionic-arm64 publish failed (exit $LASTEXITCODE)" }
 
       - name: Stage the .so, the route resource and meta.json
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'perf-so'
+          $dir = Join-Path $env:RUNNER_TEMP 'perf-so-arm64'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $so = 'samples/BlazorNative.SampleApp/bin/Release/net10.0/linux-bionic-arm64/publish/BlazorNative.Runtime.so'
+          # e_machine is the little-endian u16 at ELF offset 18: 0xB7 is AArch64, 0x3E is x86_64. A .so of
+          # another architecture would still build into an arm64-labelled APK that cannot load on the phone.
+          $head = [byte[]]::new(20)
+          $fs = [System.IO.File]::OpenRead((Resolve-Path $so).Path)
+          try { $n = $fs.Read($head, 0, 20) } finally { $fs.Dispose() }
+          $magic = '{0:X2}{1:X2}{2:X2}{3:X2}' -f $head[0], $head[1], $head[2], $head[3]
+          $machine = [int]$head[18] + 256 * [int]$head[19]
+          if ($n -lt 20 -or $magic -ne '7F454C46' -or $machine -ne 0xB7) {
+            Write-Host ("::error::$so is not an aarch64 ELF: read $n bytes, magic $magic, e_machine 0x{0:X}" -f $machine)
+            throw "the runtime .so is not an aarch64 ELF"
+          }
+          Write-Host "ELF e_machine 0xB7 (AArch64) verified"
           Copy-Item samples/BlazorNative.SampleApp/bin/Release/net10.0/linux-bionic-arm64/publish/BlazorNative.Runtime.so $dir
           Copy-Item src/BlazorNative.Jni/src/androidMain/res/raw/blazornative_routes.json $dir
           # The side's SDK as the build used it, and its commit: the parser's meta.json.
@@ -435,7 +448,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: perf-so-arm64-${{ matrix.side }}
-          path: ${{ runner.temp }}/perf-so
+          path: ${{ runner.temp }}/perf-so-arm64
           if-no-files-found: error
 
   # ── Android arm64: the app and test APKs per side, for the phone pass ───────
