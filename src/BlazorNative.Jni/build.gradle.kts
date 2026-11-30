@@ -25,8 +25,8 @@ version = "0.1.0-SNAPSHOT"
 // it so the APK cannot pair JNA's libjnidispatch.so for another ABI (from the
 // :aar) with a missing runtime .so for that ABI. `-PciAbi=<x86_64|arm64-v8a>`
 // names the ABI (default x86_64: the CI emulator is x86_64-only; arm64-v8a is
-// for a physical-phone pass). ciAbi is read only when ciSoDir is set, so a
-// stray -PciAbi without ciSoDir is ignored. With ciSoDir unset, behavior is
+// for a physical-phone pass). ciAbi is only validated and used when ciSoDir is
+// set; without ciSoDir a stray -PciAbi is ignored. With ciSoDir unset, behavior is
 // byte-identical to the local flow: both bionic publishes are verified and
 // staged per ABI.
 // ─────────────────────────────────────────────────────────────────────────────
