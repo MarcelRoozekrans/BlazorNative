@@ -40,7 +40,7 @@ No milestone tag, per `CONVENTIONS.md`: release-please owns releases.
 
 1. Phase 19.1 — re-grade the 1.0 criteria [complete]
 2. Phase 19.2 — measurement harness [complete]
-3. Phase 19.3 — baseline run and report [pending]
+3. Phase 19.3 — baseline run and report [active]
 4. Phase 19.4 — performance fixes (#575, regressions, #12/#13 verdicts) [pending]
 5. Phase 19.5 — Android and batch correctness (#621, #600, #593) [pending]
 6. Phase 19.6 — CI and pin hygiene (#711, #582, #716, #717, #562) [pending]
