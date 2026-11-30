@@ -20,7 +20,10 @@ namespace BlazorNative.PerfBench;
 //   2  bad arguments;
 //   3  the whole bench passed its 10-minute deadline. The watchdog is a dedicated
 //      thread, not a timer, because timers run on the thread pool, which #575's
-//      held case starves on purpose. It releases any pool hold before it exits.
+//      held case starves on purpose. It releases any pool hold before it exits;
+//   4  an unexpected error, any exception other than a failed setup check, in a
+//      case or while writing the output: the exception is printed, any pool hold
+//      is released, and the output may be missing or partial.
 //
 // TIMING. A Stopwatch loop: 200 warm-up repetitions, then 1000 timed ones for #12
 // and #13 and 200 for #575, each repetition timed on its own with
@@ -63,25 +66,33 @@ internal static class Program
         try
         {
             RunAll(results);
+            finished.Set();
+
+            Directory.CreateDirectory(outDir);
+            File.WriteAllText(Path.Combine(outDir, "bench.csv"), Csv(results));
+            string md = Markdown(results, started);
+            File.WriteAllText(Path.Combine(outDir, "bench.md"), md);
+            Console.Write(md);
+
+            int failed = results.Count(r => r.Failure is not null);
+            Console.WriteLine();
+            Console.WriteLine(failed == 0
+                ? $"PerfBench: {results.Count} cases, every setup check passed. Output: {outDir}"
+                : $"PerfBench: {failed} of {results.Count} cases FAILED a setup check and print no numbers. Output: {outDir}");
+            return failed == 0 ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            HostCallHopBench.ActiveHold?.Dispose();
+            Console.Error.WriteLine("unexpected error (exit 4); bench.csv and bench.md may be missing or partial:");
+            Console.Error.WriteLine(ex);
+            return 4;
         }
         finally
         {
             HostCallHopBench.ActiveHold?.Dispose();
             finished.Set();
         }
-
-        Directory.CreateDirectory(outDir);
-        File.WriteAllText(Path.Combine(outDir, "bench.csv"), Csv(results));
-        string md = Markdown(results, started);
-        File.WriteAllText(Path.Combine(outDir, "bench.md"), md);
-        Console.Write(md);
-
-        int failed = results.Count(r => r.Failure is not null);
-        Console.WriteLine();
-        Console.WriteLine(failed == 0
-            ? $"PerfBench: {results.Count} cases, every setup check passed. Output: {outDir}"
-            : $"PerfBench: {failed} of {results.Count} cases FAILED a setup check and print no numbers. Output: {outDir}");
-        return failed == 0 ? 0 : 1;
 #endif
     }
 
