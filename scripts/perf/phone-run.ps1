@@ -36,6 +36,10 @@ function Invoke-Adb {
 try {
     $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     if (-not $Out) { $Out = "./perf-phone-$RunId" }
+    # A rerun starts clean: gh run download cannot overwrite files, and a half-used folder must not be spliced.
+    if ((Test-Path -LiteralPath $Out) -and @(Get-ChildItem -LiteralPath $Out -Force).Count -gt 0) {
+        Stop-PhoneRun "$Out exists; pass a new -Out or remove it"
+    }
     New-Item -ItemType Directory -Force -Path $Out | Out-Null
     $Out = (Resolve-Path -LiteralPath $Out).Path
 
@@ -45,10 +49,15 @@ try {
         if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Stop-PhoneRun "$tool is not on PATH" }
     }
 
+    # PerfReport is built now, so a build failure is its own failure and its exit code later is the gate.
+    $reportProject = Join-Path $repo 'tools/BlazorNative.PerfReport'
+    $build = Invoke-BoundedProcess 'dotnet' @('build', $reportProject, '-c', 'Release', '--nologo') 600
+    if ($build.ExitCode -ne 0) { Stop-PhoneRun "building PerfReport failed with exit $($build.ExitCode): $($build.Stdout.Trim()) $($build.Stderr.Trim())" }
+
     # 2. The artifacts of both sides.
-    $sides = @{ 'perf-apk-arm64-head' = 'head'; 'perf-apk-arm64-v015' = 'v015' }
-    foreach ($name in @(Get-PhoneArtifactNames)) {
-        $side = $sides[$name]
+    foreach ($artifact in @(Get-PhoneArtifacts)) {
+        $name = $artifact.Name
+        $side = $artifact.Side
         $dir = Join-Path $Out "apk/$side"
         $r = Invoke-BoundedProcess 'gh' @('run', 'download', "$RunId", '-n', $name, '-D', $dir) 600
         if ($r.ExitCode -ne 0) { Stop-PhoneRun "gh run download $RunId -n $name failed with exit $($r.ExitCode): $($r.Stderr.Trim())" }
@@ -73,8 +82,21 @@ try {
     $abiErr = Test-PhoneAbiList $abi.Stdout.Trim()
     if ($abiErr) { Stop-PhoneRun $abiErr }
 
-    # 4. Install both sides, then check the installed ids.
-    $packages = @{ head = 'io.blazornative.shell'; v015 = 'io.blazornative.shell.v015' }
+    # 4. Uninstall earlier builds of the four packages, which may be signed with another debug key, then
+    #    install, check what is installed, and whitelist the packages from battery optimisation.
+    $packages = @('io.blazornative.shell', 'io.blazornative.shell.test', 'io.blazornative.shell.v015', 'io.blazornative.shell.v015.test')
+    function Get-InstalledPackages {
+        $listed = Invoke-Adb $Serial @('shell', 'pm', 'list', 'packages')
+        if ($listed.ExitCode -ne 0) { Stop-PhoneRun "pm list packages failed with exit $($listed.ExitCode): $($listed.Stderr.Trim())" }
+        return @($listed.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() -replace '^package:', '' })
+    }
+    $before = Get-InstalledPackages
+    foreach ($pkg in $packages) {
+        if ($before -contains $pkg) {
+            $r = Invoke-Adb $Serial @('uninstall', $pkg)
+            if ($r.ExitCode -ne 0 -or $r.Stdout -notmatch 'Success') { Stop-PhoneRun "adb uninstall $pkg failed with exit $($r.ExitCode): $($r.Stdout.Trim()) $($r.Stderr.Trim())" }
+        }
+    }
     foreach ($side in 'head', 'v015') {
         foreach ($apk in 'app.apk', 'test.apk') {
             $path = Join-Path $Out "apk/$side/$apk"
@@ -84,16 +106,11 @@ try {
             }
         }
     }
-    $listed = Invoke-Adb $Serial @('shell', 'pm', 'list', 'packages')
-    if ($listed.ExitCode -ne 0) { Stop-PhoneRun "pm list packages failed with exit $($listed.ExitCode): $($listed.Stderr.Trim())" }
-    $installed = @($listed.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() -replace '^package:', '' })
-    foreach ($side in 'head', 'v015') {
-        $pkg = $packages[$side]
-        $idErr = Test-SideId $side $pkg 'Package'
-        if ($idErr) { Stop-PhoneRun $idErr }
-        foreach ($id in $pkg, "$pkg.test") {
-            if ($installed -notcontains $id) { Stop-PhoneRun "side ${side}: $id is not installed after adb install" }
-        }
+    $installed = Get-InstalledPackages
+    foreach ($pkg in $packages) {
+        if ($installed -notcontains $pkg) { Stop-PhoneRun "$pkg is not installed after adb install" }
+        $r = Invoke-Adb $Serial @('shell', 'dumpsys', 'deviceidle', 'whitelist', "+$pkg")
+        if ($r.ExitCode -ne 0) { Stop-PhoneRun "dumpsys deviceidle whitelist +$pkg failed with exit $($r.ExitCode): $($r.Stdout.Trim()) $($r.Stderr.Trim())" }
     }
 
     # 5. The measurement.
@@ -103,7 +120,7 @@ try {
     if ($LASTEXITCODE -ne 0) { Stop-PhoneRun "interleave.ps1 failed with exit $LASTEXITCODE" }
 
     # 6. The report.
-    & dotnet run --project (Join-Path $repo 'tools/BlazorNative.PerfReport') -c Release -- --input $data --out (Join-Path $Out 'report') --min-runs 30
+    & dotnet run --no-build --project $reportProject -c Release -- --input $data --out (Join-Path $Out 'report') --min-runs 30
     $reportExit = $LASTEXITCODE
 
     # 7. The device description, written whatever the report said.

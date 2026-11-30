@@ -800,33 +800,44 @@ public sealed class PerfCollectorTests
     }
 
     [Fact]
-    public async Task PhoneArtifactDir_AcceptsACompleteSide_AndRedsAMissingApkOrABadMeta()
+    public async Task PhoneArtifactDir_AcceptsACompleteSide_AndRedsAMissingFileOrABadMeta()
     {
         string root = Path.Combine(Path.GetTempPath(), "bn-phone-artifact-" + Guid.NewGuid().ToString("N"));
-        string complete = Path.Combine(root, "complete");
-        string noTest = Path.Combine(root, "no-test");
-        string badMeta = Path.Combine(root, "bad-meta");
+        const string GoodMeta = "{\"sdk\":\"36\",\"commit\":\"abc1234\"}";
+        // name -> the file contents, null omits the file.
+        (string Name, string? App, string? Test, string? Meta)[] cases =
+        [
+            ("complete", "apk", "apk", GoodMeta),
+            ("no-app", null, "apk", GoodMeta),
+            ("no-test", "apk", null, GoodMeta),
+            ("no-meta", "apk", "apk", null),
+            ("bad-sdk", "apk", "apk", "{\"sdk\":\"1,0\",\"commit\":\"abc1234\"}"),
+            ("bad-commit", "apk", "apk", "{\"sdk\":\"36\",\"commit\":\"a|b\"}"),
+            ("no-commit", "apk", "apk", "{\"sdk\":\"36\"}"),
+            ("not-json", "apk", "apk", "this is not json"),
+        ];
         try
         {
-            foreach (string d in new[] { complete, noTest, badMeta })
+            foreach (var c in cases)
             {
+                string d = Path.Combine(root, c.Name);
                 Directory.CreateDirectory(d);
-                File.WriteAllText(Path.Combine(d, "app.apk"), "apk");
-                File.WriteAllText(Path.Combine(d, "meta.json"), "{\"sdk\":\"36\",\"commit\":\"abc1234\"}");
+                if (c.App is not null) File.WriteAllText(Path.Combine(d, "app.apk"), c.App);
+                if (c.Test is not null) File.WriteAllText(Path.Combine(d, "test.apk"), c.Test);
+                if (c.Meta is not null) File.WriteAllText(Path.Combine(d, "meta.json"), c.Meta);
             }
-            File.WriteAllText(Path.Combine(complete, "test.apk"), "apk");
-            File.WriteAllText(Path.Combine(badMeta, "test.apk"), "apk");
-            File.WriteAllText(Path.Combine(badMeta, "meta.json"), "{\"sdk\":\"1,0\",\"commit\":\"abc1234\"}");
 
             JsonElement[] r = await RunAsync("common",
-                new Call("Test-PhoneArtifactDir", complete, "head"),
-                new Call("Test-PhoneArtifactDir", noTest, "head"),
-                new Call("Test-PhoneArtifactDir", badMeta, "v015"));
+                [.. cases.Select(c => new Call("Test-PhoneArtifactDir", Path.Combine(root, c.Name), "head"))]);
 
             Assert.Equal(JsonValueKind.Null, r[0].ValueKind);
-            Assert.Contains("test.apk", r[1].GetString());
-            Assert.NotNull(r[2].GetString());
-            Assert.Contains("sdk", r[2].GetString());
+            Assert.Contains("app.apk", r[1].GetString());
+            Assert.Contains("test.apk", r[2].GetString());
+            Assert.Contains("meta.json", r[3].GetString());
+            Assert.Contains("sdk", r[4].GetString());
+            Assert.Contains("commit", r[5].GetString());
+            Assert.Contains("commit", r[6].GetString());
+            Assert.Contains("not valid JSON", r[7].GetString());
         }
         finally
         {
@@ -836,7 +847,7 @@ public sealed class PerfCollectorTests
 
     // Pins the wrapper's download names to the artifacts perf.yml uploads for each side of the arm64 matrix.
     [Fact]
-    public async Task PhoneArtifactNames_AreTheArm64ArtifactsPerfYmlUploads()
+    public async Task PhoneArtifacts_AreTheArm64ArtifactsPerfYmlUploads_AsAFlatPairList()
     {
         string yml = File.ReadAllText(Path.Combine(BnRepo.Root(), ".github", "workflows", "perf.yml"));
         const string Template = "name: perf-apk-arm64-${{ matrix.side }}";
@@ -849,9 +860,13 @@ public sealed class PerfCollectorTests
         string[] matrix = [.. System.Text.RegularExpressions.Regex.Matches(job, @"- side:\s*(\S+)").Select(m => m.Groups[1].Value)];
         string[] expected = [.. matrix.Select(side => Template["name: ".Length..].Replace("${{ matrix.side }}", side))];
 
-        JsonElement[] r = await RunAsync("common", new Call("Get-PhoneArtifactNames"));
+        // Read the way the wrapper does, through @(): the nested shape of `return , @(...)` has one element.
+        JsonElement[] r = await RunAsync("common", new Call("Invoke-Command", Block(
+            "$a = @(Get-PhoneArtifacts); @{ count = $a.Count; names = @($a | ForEach-Object { $_.Name }); sides = @($a | ForEach-Object { $_.Side }) }")));
 
         Assert.Equal(2, expected.Length);
-        Assert.Equal(expected, Strings(r[0]));
+        Assert.Equal(2, r[0].GetProperty("count").GetInt32());
+        Assert.Equal(expected, Strings(r[0].GetProperty("names")));
+        Assert.Equal(matrix, Strings(r[0].GetProperty("sides")));
     }
 }

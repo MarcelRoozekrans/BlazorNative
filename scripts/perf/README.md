@@ -225,10 +225,14 @@ PerfReport, and writes `device.txt`. The session that prepared it never touches 
 
 1. Developer options on, USB debugging on, and the RSA prompt accepted for this PC.
 2. Stay awake while charging on.
-3. Battery optimisation off for `io.blazornative.shell`, `io.blazornative.shell.v015` and their `.test`
-   packages (`io.blazornative.shell.test`, `io.blazornative.shell.v015.test`), once the first install has
-   put them on the phone.
-4. Screen unlocked, on charge, and nothing else running.
+3. Screen unlocked, on charge, and nothing else running.
+
+The wrapper takes care of the rest on the phone. It uninstalls earlier builds of the four packages
+(`io.blazornative.shell`, `io.blazornative.shell.test`, `io.blazornative.shell.v015`,
+`io.blazornative.shell.v015.test`) before it installs, because `adb install -r` fails across debug keys with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`. After the install it runs `adb shell dumpsys deviceidle whitelist +<package>`
+for all four, which takes them out of battery optimisation, and fails if any call fails. You need not set
+either by hand. The uninstall removes those apps' data from the phone.
 
 The phone must report `arm64-v8a` in `ro.product.cpu.abilist`; the wrapper refuses one that does not.
 
@@ -239,15 +243,15 @@ pwsh scripts/perf/phone-run.ps1 -RunId <id>
 ```
 
 Optional: `-Serial <adb serial>` when more than one device is attached (without it, two devices fail the
-run), and `-Out <dir>` (default `./perf-phone-<id>`).
+run), and `-Out <dir>` (default `./perf-phone-<id>`). The wrapper builds PerfReport first and refuses an
+`-Out` that already exists and is not empty.
 
 ### Expected duration
 
-About 12 minutes of collection on the CI emulator at 30 runs, and 30 to 45 minutes on a phone, plus the
-download and installs. The figure comes from the emulator job of perf.yml run 45211320588: its Collect step
-took 7 min 43 s at `runs=20` with all three phases; boot and click scale with the run count, so 30 runs is
-about 1.5 times that. A phone is slower than the emulator, so the phone range is an estimate, not a
-measurement.
+The phone's duration has not been measured. The only figure is the emulator's: the Collect step of the
+`emulator` job in perf.yml run 45211320588 took 7 min 43 s at `runs=20` with all three phases. Boot and click
+scale with the run count, so 30 runs is about 12 min on the emulator (scaled, not measured). Expect a phone to
+need longer, plus the download, uninstall and installs. Record the real time from this first run.
 
 ### What to send back
 
@@ -256,7 +260,12 @@ The whole `<Out>` folder: `data/` (the logs and `load.txt`), `report/`, `apk/*/m
 ### Failures
 
 The last line says which way it went: `PHONE RUN PASSED: <out>` or `PHONE RUN FAILED: <reason>`. The reason
-names the step: a missing tool, a download or artifact check, the device (none attached, several attached, no
-arm64-v8a), an install, `interleave.ps1` or PerfReport. Fix the cause and run again. Do not rerun with a
-weaker check: no lower `-Runs`, no skipped phase and no edited `meta.json`. A failure that is a gate (PerfReport
-exits 1) is a result too: send the folder back as it is.
+names the step: a missing tool, the PerfReport build, a download or artifact check, the device (none attached,
+several attached, no arm64-v8a), an uninstall, an install, the battery whitelist, `interleave.ps1` or PerfReport.
+`PerfReport exited with N` means the gate failed, because the build is checked before any phone step.
+
+A failed run leaves its `-Out` behind, and the wrapper refuses to start in a folder that is not empty
+(`PHONE RUN FAILED: <out> exists; pass a new -Out or remove it`): a run is repeated whole, never spliced. Fix
+the cause, then run again with a new `-Out` or after removing the old folder. Do not rerun with a weaker
+check: no lower `-Runs`, no skipped phase and no edited `meta.json`. A gate failure (PerfReport exits 1) is a
+result too: send the folder back as it is.

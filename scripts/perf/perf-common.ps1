@@ -240,10 +240,14 @@ function Select-RunningAppJobs {
     return @($Lines | Where-Object { $_ -match ('^\s*\d+\s+\S+\s+' + $label) })
 }
 
-# Task 19.3: the phone wrapper's pure checks. The artifacts build-android-arm64 uploads in perf.yml, one per
-# side, in the order the wrapper downloads them: head first, then v015. PerfCollectorTests pins them to perf.yml.
-function Get-PhoneArtifactNames {
-    return @('perf-apk-arm64-head', 'perf-apk-arm64-v015')
+# Task 19.3: the phone wrapper's pure checks. The artifacts build-android-arm64 in perf.yml uploads, one per
+# side, in the order the wrapper downloads them: head first, then v015. One list gives the artifact name and
+# its side, so the wrapper has no second table. PerfCollectorTests pins the names to perf.yml and the
+# shape, a flat array the wrapper's @() keeps at two elements, which a `return , @(...)` would nest into one.
+function Get-PhoneArtifacts {
+    return @(
+        [pscustomobject]@{ Name = 'perf-apk-arm64-head'; Side = 'head' },
+        [pscustomobject]@{ Name = 'perf-apk-arm64-v015'; Side = 'v015' })
 }
 
 # The phone must run arm64-v8a code: the shells carry only the arm64 runtime. $AbiList is the comma-separated
