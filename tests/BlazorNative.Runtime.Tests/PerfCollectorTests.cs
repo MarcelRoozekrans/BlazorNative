@@ -869,4 +869,27 @@ public sealed class PerfCollectorTests
         Assert.Equal(expected, Strings(r[0].GetProperty("names")));
         Assert.Equal(matrix, Strings(r[0].GetProperty("sides")));
     }
+
+    // Windows has no load average: the sampler says so in one line, rather than failing on a missing sysctl.
+    [Fact]
+    public async Task LoadSample_OnWindows_IsTheDeliberateOneLineUnavailable()
+    {
+        JsonElement[] r = await RunAsync("common", new Call("Get-LoadSample", "windows"));
+
+        Assert.Equal("unavailable: no load average on Windows", r[0].GetString());
+    }
+
+    // An unexpected error text, as the owner's Windows pass produced, must stay one line and bounded.
+    [Fact]
+    public async Task UnavailableReason_IsOneBoundedLine_WhateverTheErrorSaid()
+    {
+        string multiLine = "The term 'sysctl' is not recognized as a name of a cmdlet.\r\nCheck the spelling of the name,\n\n   or if a path was included.";
+        JsonElement[] r = await RunAsync("common",
+            new Call("Format-UnavailableReason", multiLine),
+            new Call("Format-UnavailableReason", new string('x', 5000)));
+
+        Assert.Equal("unavailable: The term 'sysctl' is not recognized as a name of a cmdlet. Check the spelling of the name, or if a path was included.", r[0].GetString());
+        Assert.DoesNotContain('\n', r[1].GetString());
+        Assert.InRange(r[1].GetString()!.Length, 1, 220);
+    }
 }

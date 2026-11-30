@@ -16,8 +16,8 @@
            several of them to show in the parser's per-process medians.
 
   Load: before every collector call one line goes to <Out>/load.txt: the UTC time, the side, the kind, the run
-  or block, and the host's load average, `/proc/loadavg` on the Android runner and `sysctl -n vm.loadavg` on
-  macOS. The parser ignores files at the root of <Out>; the file is evidence for reading the per-process medians.
+  or block, and the host's load average, `/proc/loadavg` on the Android runner, `sysctl -n vm.loadavg` on
+  macOS, and on Windows the line `unavailable: no load average on Windows`. The parser ignores files at the root of <Out>; the file is evidence for reading the per-process medians.
 
   Each side's run numbers are unique per kind, so the collectors' refusal to overwrite never fires, and the parser
   sees boot-0..boot-Runs and click-0..click-Blocks per side.
@@ -78,17 +78,7 @@ function Get-ClickBlocks {
     return [int][math]::Ceiling($Runs / $Clicks) + 1
 }
 
-# The host's load average as one line: /proc/loadavg on Linux, vm.loadavg on macOS. Never throws: a
-# missing sample is written as `unavailable` with the reason, and does not stop a collection.
-function Get-LoadSample {
-    try {
-        if (Test-Path -LiteralPath '/proc/loadavg') { return (Get-Content -LiteralPath '/proc/loadavg' -TotalCount 1).Trim() }
-        $out = & sysctl -n vm.loadavg 2>&1
-        if ($LASTEXITCODE -eq 0) { return ((@($out) -join ' ').Trim()) }
-        return "unavailable: sysctl exit $LASTEXITCODE"
-    }
-    catch { return "unavailable: $($_.Exception.Message)" }
-}
+# Get-LoadSample, the host's load average as one line, is in perf-common.ps1, where PerfCollectorTests reach it.
 
 function Write-LoadSample {
     param([string]$Label)

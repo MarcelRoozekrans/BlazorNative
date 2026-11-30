@@ -206,7 +206,9 @@ collection's error is the one reported. Click blocks are 5 clicks by default
 (`-Clicks`), and there are `ceil(Runs / Clicks) + 1` blocks after the warm-up block 0, so `runs=20` gives
 25 samples per side from 5 measured processes. Before every collector call it appends one line to
 `<Out>/load.txt`: the UTC time, side, kind, run, and the host's load average, `/proc/loadavg` on Linux and
-`sysctl -n vm.loadavg` on macOS. The parser ignores files at the root of `<Out>`.
+`sysctl -n vm.loadavg` on macOS. Windows has no load average, and none is made up from CPU use, so a Windows
+host writes `load=unavailable: no load average on Windows`. Any other `unavailable` reason is collapsed to one
+line of at most 200 characters, so every entry stays one line. The parser ignores files at the root of `<Out>`.
 
 ## Phone run
 

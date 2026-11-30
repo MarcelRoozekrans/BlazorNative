@@ -277,3 +277,33 @@ function Test-PhoneArtifactDir {
     return $null
 }
 
+# An unavailable reason as one line: CR, LF and whitespace runs collapse to one space, and the text is capped
+# at $Max characters, so an unexpected error can never break load.txt's one-line-per-entry format.
+function Format-UnavailableReason {
+    param([string]$Reason, [int]$Max = 200)
+    $one = ([regex]::Replace([string]$Reason, '\s+', ' ')).Trim()
+    if ($one.Length -gt $Max) { $one = $one.Substring(0, $Max).TrimEnd() + '...' }
+    return "unavailable: $one"
+}
+
+function Get-HostPlatform {
+    if ($IsWindows) { return 'windows' }
+    if ($IsMacOS) { return 'macos' }
+    return 'linux'
+}
+
+# The host's load average as one line: /proc/loadavg on Linux, vm.loadavg on macOS. Windows has no load
+# average and none is faked from CPU use: the 1-minute field is what H1 reads, so it says so. Never throws:
+# a missing sample is written as `unavailable` with a one-line reason, and does not stop a collection.
+# -Platform is windows, macos or linux, defaulting to the host's, so a fact reaches each branch anywhere.
+function Get-LoadSample {
+    param([string]$Platform = (Get-HostPlatform))
+    try {
+        if ($Platform -eq 'windows') { return 'unavailable: no load average on Windows' }
+        if (Test-Path -LiteralPath '/proc/loadavg') { return (Get-Content -LiteralPath '/proc/loadavg' -TotalCount 1).Trim() }
+        $out = & sysctl -n vm.loadavg 2>&1
+        if ($LASTEXITCODE -eq 0) { return ((@($out) -join ' ').Trim()) }
+        return Format-UnavailableReason "sysctl exit $LASTEXITCODE"
+    }
+    catch { return Format-UnavailableReason $_.Exception.Message }
+}
