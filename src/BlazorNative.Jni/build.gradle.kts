@@ -20,15 +20,22 @@ version = "0.1.0-SNAPSHOT"
 // publish tree; ciSoDir points the verify/copy chain at the downloaded
 // artifact directory (must contain BlazorNative.Runtime.so).
 //
-// CI shape (deliberate): the workflow ships ONLY the x86_64 .so and the CI
-// emulator is x86_64-only, so with ciSoDir set just the x86_64 ABI is staged
-// and verified — and abiFilters narrows to x86_64 so the APK cannot pair
-// JNA's arm64-v8a libjnidispatch.so (from the :aar) with a missing arm64
-// runtime .so. With the property unset, behavior is byte-identical to the
-// local flow: both bionic publishes are verified and staged per ABI.
+// CI shape (deliberate): the workflow ships ONE .so, for ONE ABI, and with
+// ciSoDir set just that ABI is staged and verified — and abiFilters narrows to
+// it so the APK cannot pair JNA's libjnidispatch.so for another ABI (from the
+// :aar) with a missing runtime .so for that ABI. `-PciAbi=<x86_64|arm64-v8a>`
+// names the ABI (default x86_64: the CI emulator is x86_64-only; arm64-v8a is
+// for a physical-phone pass). ciAbi is read only when ciSoDir is set, so a
+// stray -PciAbi without ciSoDir is ignored. With ciSoDir unset, behavior is
+// byte-identical to the local flow: both bionic publishes are verified and
+// staged per ABI.
 // ─────────────────────────────────────────────────────────────────────────────
 val ciSoDir: File? = (findProperty("ciSoDir") as String?)
     ?.let { rootProject.projectDir.resolve(it) } // absolute paths pass through resolve() unchanged
+val ciAbi: String = (findProperty("ciAbi") as String?) ?: "x86_64"
+if (ciSoDir != null && ciAbi != "x86_64" && ciAbi != "arm64-v8a") {
+    throw GradleException("ciAbi must be x86_64 or arm64-v8a, got '$ciAbi'")
+}
 
 dependencies {
     // JNA — JVM ↔ NativeAOT runtime FFI binding.
@@ -159,9 +166,9 @@ android {
         versionName = "0.1.0-phase-2.2"
 
         ndk {
-            // ciSoDir set (CI instrumented job) → x86_64-only APK; see the
+            // ciSoDir set (CI job) → single-ABI APK (ciAbi); see the
             // ciSoDir declaration above for why.
-            abiFilters += if (ciSoDir != null) listOf("x86_64") else listOf("arm64-v8a", "x86_64")
+            abiFilters += if (ciSoDir != null) listOf(ciAbi) else listOf("arm64-v8a", "x86_64")
         }
 
         // Phase 3.5 Gate 0: custom runner sets BLAZORNATIVE_STRICT=1 before
@@ -433,13 +440,20 @@ tasks.register<JavaExec>("runInspectorHost") {
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Expected native build outputs — shared by verifyNativeAssets + the copy task.
-// With -PciSoDir the x86_64 .so comes from the CI artifact dir instead, and no
-// arm64 .so is expected at all (x86_64-only CI shape — see ciSoDir above).
+// With -PciSoDir the .so for the ciAbi ABI comes from the CI artifact dir
+// instead, and no .so for the other ABI is expected at all (single-ABI CI
+// shape — see ciSoDir above).
 val runtimePubRoot = rootProject.projectDir.resolve("../../samples/BlazorNative.SampleApp/bin/Release/net10.0")
-val runtimeSoX64 = ciSoDir?.resolve("BlazorNative.Runtime.so")
-    ?: runtimePubRoot.resolve("linux-bionic-x64/publish/BlazorNative.Runtime.so")
-val runtimeSoArm64: File? =
-    if (ciSoDir == null) runtimePubRoot.resolve("linux-bionic-arm64/publish/BlazorNative.Runtime.so") else null
+val runtimeSoX64: File? = when {
+    ciSoDir == null -> runtimePubRoot.resolve("linux-bionic-x64/publish/BlazorNative.Runtime.so")
+    ciAbi == "x86_64" -> ciSoDir?.resolve("BlazorNative.Runtime.so")
+    else -> null
+}
+val runtimeSoArm64: File? = when {
+    ciSoDir == null -> runtimePubRoot.resolve("linux-bionic-arm64/publish/BlazorNative.Runtime.so")
+    ciAbi == "arm64-v8a" -> ciSoDir?.resolve("BlazorNative.Runtime.so")
+    else -> null
+}
 
 // Gate 3 review follow-up: a Copy task whose every `from` source is missing
 // goes NO-SOURCE and skips ALL actions — including a doFirst fail-fast —
@@ -451,13 +465,19 @@ val verifyNativeAssets = tasks.register("verifyNativeAssets") {
     group = "blazornative"
     doLast {
         val expected = buildMap {
-            put(
-                runtimeSoX64,
-                if (ciSoDir != null) "download the linux-bionic-x64 CI artifact into $ciSoDir"
-                else "dotnet publish samples/BlazorNative.SampleApp -c Release -r linux-bionic-x64"
-            )
+            runtimeSoX64?.let {
+                put(
+                    it,
+                    if (ciSoDir != null) "download the linux-bionic-x64 CI artifact into $ciSoDir"
+                    else "dotnet publish samples/BlazorNative.SampleApp -c Release -r linux-bionic-x64"
+                )
+            }
             runtimeSoArm64?.let {
-                put(it, "dotnet publish samples/BlazorNative.SampleApp -c Release -r linux-bionic-arm64")
+                put(
+                    it,
+                    if (ciSoDir != null) "download the linux-bionic-arm64 CI artifact into $ciSoDir"
+                    else "dotnet publish samples/BlazorNative.SampleApp -c Release -r linux-bionic-arm64"
+                )
             }
         }
         val missing = expected.filterKeys { !it.exists() }
@@ -479,7 +499,7 @@ val copyRuntimeSo = tasks.register<Copy>("copyRuntimeSo") {
     description = "Copies NativeAOT BlazorNative.Runtime.so (per ABI) into androidMain/jniLibs/"
     group = "blazornative"
     dependsOn(verifyNativeAssets)
-    from(runtimeSoX64) { into("x86_64") }
+    runtimeSoX64?.let { x64 -> from(x64) { into("x86_64") } }
     runtimeSoArm64?.let { arm64 -> from(arm64) { into("arm64-v8a") } }
     rename { "libBlazorNative.Runtime.so" }
     into(layout.projectDirectory.dir("src/androidMain/jniLibs"))
