@@ -11,6 +11,10 @@ namespace BlazorNative.PerfBench;
 // and #575 (design: docs/superpowers/specs/2026-11-30-phase-19.3-design.md, section 4).
 //
 //   dotnet run --project tests/BlazorNative.PerfBench -c Release -- --out <dir>
+//   dotnet run --project tests/BlazorNative.PerfBench -c Release -- --count-scale
+//
+// The first runs every case; the second only counts the realistic scale (ScaleCount.cs)
+// and prints it, which every full run also does first.
 //
 // Writes <dir>/bench.csv (issue,case,n,unit,median,q1,q3,iqr,reps) and <dir>/bench.md.
 // Exit codes:
@@ -18,6 +22,7 @@ namespace BlazorNative.PerfBench;
 //   1  a setup check failed: that case prints no numbers, the others still run.
 //      A Debug build also exits 1, because its numbers would not be Release numbers;
 //   2  bad arguments;
+//      (--count-scale exits 0, or 1 when the count's setup check fails.)
 //   3  the whole bench passed its 10-minute deadline. The watchdog is a dedicated
 //      thread, not a timer, because timers run on the thread pool, which #575's
 //      held case starves on purpose. It releases any pool hold before it exits;
@@ -39,9 +44,11 @@ internal static class Program
 
     public static int Main(string[] args)
     {
+        if (args is ["--count-scale"])
+            return CountScaleOnly();
         if (args.Length != 2 || args[0] != "--out" || string.IsNullOrWhiteSpace(args[1]))
         {
-            Console.Error.WriteLine("usage: BlazorNative.PerfBench --out <dir>");
+            Console.Error.WriteLine("usage: BlazorNative.PerfBench --out <dir> | --count-scale");
             return 2;
         }
         string outDir = Path.GetFullPath(args[1]);
@@ -63,14 +70,15 @@ internal static class Program
 
         var started = DateTime.UtcNow;
         var results = new List<CaseResult>();
+        ScaleResult? scale = null;
         try
         {
-            RunAll(results);
+            scale = RunAll(results);
             finished.Set();
 
             Directory.CreateDirectory(outDir);
             File.WriteAllText(Path.Combine(outDir, "bench.csv"), Csv(results));
-            string md = Markdown(results, started);
+            string md = Markdown(results, started, scale);
             File.WriteAllText(Path.Combine(outDir, "bench.md"), md);
             Console.Write(md);
 
@@ -96,18 +104,49 @@ internal static class Program
 #endif
     }
 
-    private static void RunAll(List<CaseResult> results)
+    private static int CountScaleOnly()
     {
+        try
+        {
+            Console.Write(ScaleCount.Markdown(ScaleCount.Count()));
+            return 0;
+        }
+        catch (BenchSetupException ex)
+        {
+            Console.Error.WriteLine($"setup check FAILED: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static ScaleResult? RunAll(List<CaseResult> results)
+    {
+        ScaleResult? scale = null;
+        Run(results, "scale", "count", 0, () =>
+        {
+            scale = ScaleCount.Count();
+            return [];
+        });
+
         Run(results, "timer", "empty-region", 0, () => [TimerFloor()]);
 
         foreach (int n in RemoveComponentBench.Sizes)
             RunRemoveComponent(results, n, n + 2);
-        // Realistic scale and 10x it: the largest page's sibling list, in a tree of its bucket total.
-        RunRemoveComponent(results, ScaleCounts.SiblingComponents, ScaleCounts.Buckets);
-        RunRemoveComponent(results, 10 * ScaleCounts.SiblingComponents, 10 * ScaleCounts.Buckets);
+        // Realistic scale and 10x it: the most siblings on any page, in a tree of the largest
+        // page's bucket total. Skipped, with the count's failure already recorded, when the
+        // count failed.
+        int[] scaleDepths = [];
+        int[] scaleWidths = [];
+        if (scale is not null)
+        {
+            RunRemoveComponent(results, scale.SiblingComponents, scale.Buckets);
+            RunRemoveComponent(results, 10 * scale.SiblingComponents, 10 * scale.Buckets);
+            scaleDepths = [scale.ChainDepth, 10 * scale.ChainDepth];
+            scaleWidths = [scale.SiblingComponents, 10 * scale.SiblingComponents];
+        }
 
-        var depths = TranslateBench.Sizes.Concat([ScaleCounts.ChainDepth, 10 * ScaleCounts.ChainDepth]).Order();
-        var widths = TranslateBench.Sizes.Concat([ScaleCounts.SiblingComponents, 10 * ScaleCounts.SiblingComponents]).Order();
+        var depths = TranslateBench.Sizes.Concat(scaleDepths).Where(d => d >= 1).Distinct().Order().ToArray();
+        // Width 1 is the depth series' shape, so the width series starts at 2.
+        var widths = TranslateBench.Sizes.Concat(scaleWidths).Where(w => w >= 2).Distinct().Order().ToArray();
         foreach (int depth in depths)
         {
             Run(results, "#13", "depth-patch", depth, () => [TranslateBench.RunPerPatch(depth, 1)]);
@@ -127,6 +166,7 @@ internal static class Program
         Run(results, "#575", "control-no-pool-hop", 0, () => HostCallHopBench.Run(HostCallHopBench.Mode.Control));
         Run(results, "#575", "idle", 0, () => HostCallHopBench.Run(HostCallHopBench.Mode.Idle));
         Run(results, "#575", "held", 0, () => HostCallHopBench.Run(HostCallHopBench.Mode.Held));
+        return scale;
     }
 
     private static void RunRemoveComponent(List<CaseResult> results, int n, int buckets)
@@ -181,11 +221,13 @@ internal static class Program
 
     private static string F(double v) => v.ToString("F3", CultureInfo.InvariantCulture);
 
-    private static string Markdown(List<CaseResult> results, DateTime started)
+    private static string Markdown(List<CaseResult> results, DateTime started, ScaleResult? scale)
     {
         var sb = new StringBuilder();
         sb.Append("# BlazorNative.PerfBench\n\n");
-        sb.Append(ScaleCounts.Markdown);
+        sb.Append(scale is null
+            ? "## Realistic scale\n\nThe count FAILED its setup check (see Setup checks), so the realistic-scale cases did not run.\n"
+            : ScaleCount.Markdown(scale));
         sb.Append("\n## Run\n\n");
         sb.Append(CultureInfo.InvariantCulture, $"- Started: {started:yyyy-MM-dd HH:mm:ss} UTC\n");
         sb.Append(CultureInfo.InvariantCulture, $"- Commit: {Commit()}\n");
@@ -270,42 +312,4 @@ internal static class Program
         }
         return p.ExitCode == 0 ? output : "";
     }
-}
-
-/// <summary>The realistic scale, counted once from samples/BlazorNative.SampleApp (Step 4).
-/// Re-count it when the sample's pages change; the method is in <see cref="Markdown"/>.</summary>
-internal static class ScaleCounts
-{
-    /// <summary>The most component slots in one bucket, on any page: PerfProbe's row list.</summary>
-    public const int SiblingComponents = 52;
-
-    /// <summary>The live buckets of the page with the most: PerfProbe.</summary>
-    public const int Buckets = 108;
-
-    /// <summary>The longest component-slot chain HostBaseOffset walks, on any page.</summary>
-    public const int ChainDepth = 3;
-
-    public const string Markdown = """
-        ## Realistic scale
-
-        Counted at commit 8e015ffd, by mounting each of the 23 rows of `SampleAppPages.All`
-        through `HostSession.TryMount`, the production mount path, and reading the renderer's
-        `NativeWidgetTree` on the render thread after the first render. Three figures per page:
-        the live slot-list buckets (what #12's bucket scan reads), the most component slots in
-        one bucket (#12's N and #13's width), and the longest component-slot chain, the levels
-        `HostBaseOffset` walks from a component's root bucket to the nearest element bucket
-        (#13's depth). The counts are of the first render; no page was clicked or scrolled.
-
-        | page | buckets | most sibling components in one bucket | longest chain |
-        |---|---|---|---|
-        | PerfProbe (`/perf`), the largest | 108 | 52 | 3 |
-        | BnDemo (`/`), the largest that is not a probe | 47 | 19 | 3 |
-        | BnListDemo (`/list`) | 47 | 13 | 3 |
-        | any page, maximum | 108 | 52 | 3 |
-
-        Realistic scale is therefore N = 52 siblings in a tree of 108 buckets for #12, width 52
-        and depth 3 for #13; 10x is N = 520 in 1080 buckets, width 520 and depth 30. Those
-        scales run as their own cases below, beside the 10/100/1000 grid.
-
-        """;
 }

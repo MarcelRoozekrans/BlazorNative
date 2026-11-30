@@ -24,7 +24,7 @@ namespace BlazorNative.PerfBench;
 // bucket). That element's bucket holds N component slots, children 2..N+1, each
 // registered as a child of (1, node 1), and each child's root bucket holds one
 // node slot. So the tree has N+2 buckets: the bucket scan reads N+2 keys. The
-// realistic-scale cases (Program.ScaleCounts) also need the page's total bucket
+// realistic-scale cases (ScaleCount.cs) also need the page's total bucket
 // count, which is larger than its largest sibling list: for those, component 1's
 // root bucket holds a second element whose bucket holds E more component slots,
 // each with a one-node root bucket, for N+2+E+1 buckets in all; the case name

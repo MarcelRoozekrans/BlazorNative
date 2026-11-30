@@ -40,6 +40,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\BlazorNative.Renderer\BlazorNative.Renderer.csproj" />
     <ProjectReference Include="..\..\src\BlazorNative.Runtime\BlazorNative.Runtime.csproj" />
+    <!-- ScaleCount.cs mounts every sample page to count the realistic scale live. -->
+    <ProjectReference Include="..\..\samples\BlazorNative.SampleApp\BlazorNative.SampleApp.csproj" />
   </ItemGroup>
 
 </Project>
