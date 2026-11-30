@@ -207,3 +207,56 @@ collection's error is the one reported. Click blocks are 5 clicks by default
 25 samples per side from 5 measured processes. Before every collector call it appends one line to
 `<Out>/load.txt`: the UTC time, side, kind, run, and the host's load average, `/proc/loadavg` on Linux and
 `sysctl -n vm.loadavg` on macOS. The parser ignores files at the root of `<Out>`.
+
+## Phone run
+
+`scripts/perf/phone-run.ps1` is the one-command pass for a real Android phone. It downloads the arm64 APKs
+a `perf.yml` run built for both sides, installs them, runs `interleave.ps1` (`q1,boot,click`, 30 runs) and
+PerfReport, and writes `device.txt`. The session that prepared it never touches the phone: the owner runs it.
+
+### Prerequisites
+
+- pwsh 7, `adb` on PATH, `gh` logged in (`gh auth status`), the .NET SDK 11.
+- A clone checked out at the run's head commit (the run's `head_sha`), so PerfReport and the scripts match
+  the APKs.
+- The id of a `perf.yml` run whose `build-android-arm64 head` and `build-android-arm64 v015` jobs passed.
+
+### Phone setup
+
+1. Developer options on, USB debugging on, and the RSA prompt accepted for this PC.
+2. Stay awake while charging on.
+3. Battery optimisation off for `io.blazornative.shell`, `io.blazornative.shell.v015` and their `.test`
+   packages (`io.blazornative.shell.test`, `io.blazornative.shell.v015.test`), once the first install has
+   put them on the phone.
+4. Screen unlocked, on charge, and nothing else running.
+
+The phone must report `arm64-v8a` in `ro.product.cpu.abilist`; the wrapper refuses one that does not.
+
+### The command
+
+```
+pwsh scripts/perf/phone-run.ps1 -RunId <id>
+```
+
+Optional: `-Serial <adb serial>` when more than one device is attached (without it, two devices fail the
+run), and `-Out <dir>` (default `./perf-phone-<id>`).
+
+### Expected duration
+
+About 12 minutes of collection on the CI emulator at 30 runs, and 30 to 45 minutes on a phone, plus the
+download and installs. The figure comes from the emulator job of perf.yml run 45211320588: its Collect step
+took 7 min 43 s at `runs=20` with all three phases; boot and click scale with the run count, so 30 runs is
+about 1.5 times that. A phone is slower than the emulator, so the phone range is an estimate, not a
+measurement.
+
+### What to send back
+
+The whole `<Out>` folder: `data/` (the logs and `load.txt`), `report/`, `apk/*/meta.json` and `device.txt`.
+
+### Failures
+
+The last line says which way it went: `PHONE RUN PASSED: <out>` or `PHONE RUN FAILED: <reason>`. The reason
+names the step: a missing tool, a download or artifact check, the device (none attached, several attached, no
+arm64-v8a), an install, `interleave.ps1` or PerfReport. Fix the cause and run again. Do not rerun with a
+weaker check: no lower `-Runs`, no skipped phase and no edited `meta.json`. A failure that is a gate (PerfReport
+exits 1) is a result too: send the folder back as it is.
