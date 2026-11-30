@@ -47,7 +47,7 @@ try {
 
     # 2. The artifacts of both sides.
     $sides = @{ 'perf-apk-arm64-head' = 'head'; 'perf-apk-arm64-v015' = 'v015' }
-    foreach ($name in Get-PhoneArtifactNames) {
+    foreach ($name in @(Get-PhoneArtifactNames)) {
         $side = $sides[$name]
         $dir = Join-Path $Out "apk/$side"
         $r = Invoke-BoundedProcess 'gh' @('run', 'download', "$RunId", '-n', $name, '-D', $dir) 600

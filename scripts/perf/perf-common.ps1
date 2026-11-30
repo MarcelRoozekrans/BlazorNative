@@ -243,7 +243,7 @@ function Select-RunningAppJobs {
 # Task 19.3: the phone wrapper's pure checks. The artifacts build-android-arm64 uploads in perf.yml, one per
 # side, in the order the wrapper downloads them: head first, then v015. PerfCollectorTests pins them to perf.yml.
 function Get-PhoneArtifactNames {
-    return , @('perf-apk-arm64-head', 'perf-apk-arm64-v015')
+    return @('perf-apk-arm64-head', 'perf-apk-arm64-v015')
 }
 
 # The phone must run arm64-v8a code: the shells carry only the arm64 runtime. $AbiList is the comma-separated
