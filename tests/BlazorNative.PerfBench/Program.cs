@@ -316,14 +316,22 @@ internal static class Program
     {
         try
         {
-            string head = Git("rev-parse", "--short", "HEAD").Trim();
+            // Any git call that exits non-zero makes the state unknown: a failed status
+            // prints nothing, which must not read as a clean tree.
+            string head = Git("rev-parse", "--short", "HEAD")?.Trim() ?? "";
             if (head.Length == 0)
                 return "unknown";
+            string? root = Git("rev-parse", "--show-toplevel")?.Trim();
+            if (string.IsNullOrEmpty(root))
+                return head + " (dirty state unknown)";
             var status = new List<string> { "status", "--porcelain", "-uall" };
-            string? excluded = OutputPathspec(Git("rev-parse", "--show-toplevel").Trim(), outDir);
+            string? excluded = OutputPathspec(root, outDir);
             if (excluded is not null)
                 status.AddRange(["--", excluded]);
-            return head + (Git([.. status]).Trim().Length == 0 ? "" : " (dirty working tree)");
+            string? changes = Git([.. status]);
+            if (changes is null)
+                return head + " (dirty state unknown)";
+            return head + (changes.Trim().Length == 0 ? "" : " (dirty working tree)");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
@@ -333,19 +341,19 @@ internal static class Program
 
     /// <summary>An exclude pathspec for <paramref name="outDir"/>, relative to the
     /// repository root through the "top" magic so git's working directory does not
-    /// matter; null when the directory is not strictly inside the repository.</summary>
+    /// matter, and "literal" so a *, ? or [ in the path is not read as a glob; null when
+    /// the directory is not strictly inside the repository.</summary>
     private static string? OutputPathspec(string repoRoot, string outDir)
     {
-        if (repoRoot.Length == 0)
-            return null;
         string relative = Path.GetRelativePath(Path.GetFullPath(repoRoot), Path.GetFullPath(outDir));
         if (relative == "." || Path.IsPathRooted(relative)
             || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             return null;
-        return ":(top,exclude)" + relative.Replace(Path.DirectorySeparatorChar, '/');
+        return ":(top,exclude,literal)" + relative.Replace(Path.DirectorySeparatorChar, '/');
     }
 
-    private static string Git(params string[] arguments)
+    /// <summary>git's standard output, or null when git exits non-zero.</summary>
+    private static string? Git(params string[] arguments)
     {
         var psi = new ProcessStartInfo("git")
         {
@@ -363,6 +371,6 @@ internal static class Program
             p.Kill();
             throw new InvalidOperationException("git timed out");
         }
-        return p.ExitCode == 0 ? output : "";
+        return p.ExitCode == 0 ? output : null;
     }
 }
