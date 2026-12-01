@@ -460,9 +460,14 @@ public sealed class NativeShellBridge : IMobileBridge
     /// CompleteHostCall (return 1, never a throw). The exact FetchAsync posture.
     /// <paramref name="markDispatch"/> is false only for a notice .NET sends itself, through
     /// <see cref="SendNotice"/>: that is not a shell call the handler began, so it must never
-    /// mark the dispatch (16.7). Every capability call keeps the default.</summary>
+    /// mark the dispatch (16.7). Every capability call keeps the default.
+    /// <paramref name="resumeOnCaller"/> is false only for that same notice: its observer,
+    /// <see cref="AwaitNotice"/>, must run off the render thread, so the result resumes on
+    /// the pool. Every capability call keeps the default and resumes on its caller's
+    /// context (#575).</summary>
     private static async ValueTask<HostCallResult> InvokeHostCallAsync(
-        HostCallOp op, string argsJson, CancellationToken ct, bool markDispatch = true)
+        HostCallOp op, string argsJson, CancellationToken ct, bool markDispatch = true,
+        bool resumeOnCaller = true)
     {
         var cb = GetCallbacks();
         RequireSlot(cb.HostCallBegin, "host-call-begin");
@@ -495,7 +500,7 @@ public sealed class NativeShellBridge : IMobileBridge
         // completion has already removed the id, so cancel is a no-op; on cancel
         // whoever removes the id wins, and a completion arriving after finds nothing
         // and takes the unknown-id path (CompleteHostCall returns 1).
-        // #575: after shutdown the dropped resume leaves ctr undisposed; benign, its callback's TryRemove finds nothing.
+        // #575: after shutdown a capability call's dropped resume leaves ctr undisposed; benign, its callback's TryRemove finds nothing.
         using CancellationTokenRegistration ctr = ct.Register(static state =>
         {
             var (rid, pending, token) = ((long, TaskCompletionSource<HostCallResult>, CancellationToken))state!;
@@ -503,7 +508,10 @@ public sealed class NativeShellBridge : IMobileBridge
                 pending.TrySetCanceled(token);
         }, (id, tcs, ct));
 
-        HostCallResult result = await tcs.Task;
+        // #575: a capability call resumes on its caller's context. A notice passes
+        // resumeOnCaller false: a notice sent on the render thread would otherwise resume
+        // there, and after shutdown that post is dropped with its timeout warning.
+        HostCallResult result = await tcs.Task.ConfigureAwait(resumeOnCaller);
         // #201 developer trace (Debug, IsEnabled-guarded) — the capability round-trip.
         // op + request id + the terminal wire status ONLY; never PayloadJson, which can
         // carry the fix (e.g. GPS coordinates) or other capability data.
@@ -655,7 +663,9 @@ public sealed class NativeShellBridge : IMobileBridge
     private static void SendNotice(HostCallOp op, string args, string what)
     {
         var timeout = new CancellationTokenSource(FaultNoticeTimeout);
-        _ = AwaitNotice(InvokeHostCallAsync(op, args, timeout.Token, markDispatch: false), timeout, what);
+        _ = AwaitNotice(
+            InvokeHostCallAsync(op, args, timeout.Token, markDispatch: false, resumeOnCaller: false),
+            timeout, what);
     }
 
     /// <summary>Observes a sent notice so its outcome is never an unobserved Task
@@ -665,7 +675,8 @@ public sealed class NativeShellBridge : IMobileBridge
     {
         try
         {
-            // Kept by #575: a notice observer, off the render thread on purpose since 16.7.
+            // Off the render thread on purpose since 16.7: SendNotice passes resumeOnCaller
+            // false, so the call completes on the pool, and this await stays there.
             await call.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
