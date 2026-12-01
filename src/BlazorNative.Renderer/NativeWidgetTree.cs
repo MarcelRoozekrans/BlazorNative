@@ -259,8 +259,10 @@ internal sealed class NativeWidgetTree
     /// <summary>Whether any host view sits AFTER the given slot position in
     /// the shared host container (own bucket, then — for root-level buckets —
     /// the enclosing component-slot chain). Stops at the first later view: a
-    /// node slot, or a component slot whose subtree has a root view. It never
-    /// counts views, so later subtrees are not expanded past that first hit.</summary>
+    /// component slot whose subtree has a root view, or any other non-markup
+    /// slot, which <see cref="TranslateToViewIndex"/> counts as one view. It
+    /// never counts views, so later subtrees are not expanded past that first
+    /// hit.</summary>
     private bool HasHostViewsAfter(int componentId, int? parentNodeId, int slotIndex)
     {
         if (_slotLists.TryGetValue(SlotKey(componentId, parentNodeId), out List<Slot>? slots))
@@ -269,11 +271,8 @@ internal sealed class NativeWidgetTree
             {
                 var slot = slots[i];
                 SlotsVisitedForTests++;
-                if (slot.Kind == SlotKind.Node)
+                if (IsHostView(slot))
                     return true;
-                if (slot.Kind == SlotKind.Component && HasAnyRootView(slot.ComponentId))
-                    return true;
-                // Markup slots own no host view — skipped.
             }
         }
         // An element bucket IS the complete host container — stop here.
@@ -299,9 +298,9 @@ internal sealed class NativeWidgetTree
     }
 
     /// <summary>True as soon as the component contributes one root-level host
-    /// view: a node slot, or a component slot that itself has a root view.
-    /// Markup slots count as nothing, so a component holding only markup or
-    /// empty components answers false.</summary>
+    /// view: a component slot that itself has a root view, or any other
+    /// non-markup slot. Markup slots count as nothing, so a component holding
+    /// only markup or empty components answers false.</summary>
     private bool HasAnyRootView(int componentId)
     {
         if (!_slotLists.TryGetValue(SlotKey(componentId, null), out List<Slot>? slots))
@@ -309,13 +308,22 @@ internal sealed class NativeWidgetTree
         foreach (var slot in slots)
         {
             SlotsVisitedForTests++;
-            if (slot.Kind == SlotKind.Node)
-                return true;
-            if (slot.Kind == SlotKind.Component && HasAnyRootView(slot.ComponentId))
+            if (IsHostView(slot))
                 return true;
         }
         return false;
     }
+
+    /// <summary>The existence form of <see cref="TranslateToViewIndex"/>'s per-slot
+    /// count, so the two classify every slot kind alike: a component slot is a view
+    /// when its subtree has a root view, a markup slot never is, and every other kind
+    /// counts as one view.</summary>
+    private bool IsHostView(Slot slot) => slot.Kind switch
+    {
+        SlotKind.Component => HasAnyRootView(slot.ComponentId),
+        SlotKind.Markup => false,
+        _ => true,
+    };
 
     /// <summary>Host child index at which the component's root-level views
     /// START inside their host container: the view-translated position of its

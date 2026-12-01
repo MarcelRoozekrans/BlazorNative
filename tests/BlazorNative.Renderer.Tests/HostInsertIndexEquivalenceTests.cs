@@ -145,6 +145,29 @@ public sealed class HostInsertIndexEquivalenceTests
     }
 
     [Fact]
+    public void TailInsert_BeforeANoneSlot_MatchesTheReference()
+    {
+        // The reference counts every kind but Component and Markup as one view, so a
+        // SlotKind.None slot, default(Slot), is a later view to it. First the root
+        // bucket of component 1 alone: [node 1][none].
+        var tree = new NativeWidgetTree();
+        tree.AppendSlot(1, Root, Slot.ForNode(1));
+        tree.AppendSlot(1, Root, default);
+        Assert.Equal(1, ReferenceHostInsertIndex.Translate(tree, 1, Root, 1));
+        Assert.Equal(1, tree.TranslateToHostInsertIndex(1, Root, 1));
+
+        // Then through HasAnyRootView: component 1 becomes [node 1][none][component 3]
+        // [markup], and component 3 holds only [none]. An insert at 2, before
+        // component 3, is not an append.
+        tree.RegisterComponentParent(3, 1, Root);
+        tree.AppendSlot(1, Root, Slot.ForComponent(3));
+        tree.AppendSlot(3, Root, default);
+        tree.AppendSlot(1, Root, Slot.ForMarkup());
+        Assert.Equal(2, ReferenceHostInsertIndex.Translate(tree, 1, Root, 2));
+        Assert.Equal(2, tree.TranslateToHostInsertIndex(1, Root, 2));
+    }
+
+    [Fact]
     public void TailInsert_AtDepth100_VisitsLinearlyManySlots()
     {
         // Width-1 chain: component d holds one component slot for d + 1, and
