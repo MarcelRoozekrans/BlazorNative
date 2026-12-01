@@ -53,8 +53,14 @@ namespace BlazorNative.PerfBench;
 // run as one case, RunIdleAndControl: repetition i, warm-up and timed alike, takes
 // one control sample and one idle sample, control first when i is even and idle
 // first when i is odd. The order is fixed by i, not random, and each row's note
-// states it. The bench writes no per-sample data, only the summary rows. held runs
-// as its own case: it is not part of the difference.
+// states it. held runs as its own case: it is not part of the difference.
+//
+// PER-REPETITION SAMPLES. Besides the summary rows, each case hands Program the raw
+// timings of its timed repetitions (not the warm-ups), in Samples: the repetition
+// index, for the interleaved pair which of the two ran first, and the latencies in
+// microseconds. Program writes them to hop-samples.csv next to bench.csv, so the
+// idle-minus-control comparison and its order can be audited. A case that fails its
+// setup check leaves no samples, so the file then holds its header only.
 //
 // NO CASE LEAVES A HOST CALL REGISTERED. Each repetition (Once) posts the call to the
 // stand-in and waits, bounded, for it to park. The posted callback and the main
@@ -84,6 +90,17 @@ internal static class HostCallHopBench
 
     private static long s_lastRequestId;
 
+    /// <summary>One timed repetition's raw timings. <paramref name="PairFirst"/> is "control" or
+    /// "idle" for the interleaved pair and empty for held; <paramref name="AfterReleaseUs"/> and
+    /// <paramref name="BeforeRelease"/> are only set for held.</summary>
+    public sealed record HopSample(string Case, int Rep, string PairFirst, double LatencyUs, double? AfterReleaseUs, bool? BeforeRelease);
+
+    private static readonly List<HopSample> s_samples = [];
+
+    /// <summary>The timed repetitions of every hop case that finished without a failed setup
+    /// check, in the order the cases ran. A case that throws adds none.</summary>
+    public static IReadOnlyList<HopSample> Samples => s_samples;
+
     /// <summary>The three shapes one repetition can take: the facade call with a free pool,
     /// the same call with every pool worker held, and the hop-free control.</summary>
     public enum Mode { Idle, Held, Control }
@@ -96,12 +113,17 @@ internal static class HostCallHopBench
             OncePair(bridge, renderThread, i);
         var idle = new double[Reps.HostCall];
         var control = new double[Reps.HostCall];
+        var samples = new List<HopSample>(2 * idle.Length);
         for (int i = 0; i < idle.Length; i++)
         {
             var (c, d) = OncePair(bridge, renderThread, i);
             control[i] = Stats.TicksToUs(c.ContinuationAt - c.CompletedAt);
             idle[i] = Stats.TicksToUs(d.ContinuationAt - d.CompletedAt);
+            string first = i % 2 == 0 ? "control" : "idle";
+            samples.Add(new HopSample("control-no-pool-hop", i, first, control[i], null, null));
+            samples.Add(new HopSample("idle", i, first, idle[i], null, null));
         }
+        s_samples.AddRange(samples);
         int controlFirst = (idle.Length + 1) / 2;
         string Order(string other) => $"measured interleaved with {other}: repetition i runs control first when i is even, "
             + $"idle first when i is odd, warm-ups included ({controlFirst} of {idle.Length} timed repetitions control first)";
@@ -125,6 +147,7 @@ internal static class HostCallHopBench
         var latency = new double[Reps.HostCall];
         var afterRelease = new double[Reps.HostCall];
         int beforeRelease = 0;
+        var samples = new List<HopSample>(latency.Length);
         for (int i = 0; i < latency.Length; i++)
         {
             Sample s = Once(bridge, renderThread, Mode.Held);
@@ -132,7 +155,9 @@ internal static class HostCallHopBench
             afterRelease[i] = Stats.TicksToUs(s.ContinuationAt - s.ReleasedAt);
             if (s.ContinuationAt < s.ReleasedAt)
                 beforeRelease++;
+            samples.Add(new HopSample("held", i, "", latency[i], afterRelease[i], s.ContinuationAt < s.ReleasedAt));
         }
+        s_samples.AddRange(samples);
         return
         [
             new BenchRow("#575", "held", 0, "us", Stats.Compute(latency), latency.Length,

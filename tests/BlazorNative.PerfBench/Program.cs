@@ -16,7 +16,8 @@ namespace BlazorNative.PerfBench;
 // The first runs every case; the second only counts the realistic scale (ScaleCount.cs)
 // and prints it, which every full run also does first.
 //
-// Writes <dir>/bench.csv (issue,case,n,unit,median,q1,q3,iqr,reps) and <dir>/bench.md.
+// Writes <dir>/bench.csv (issue,case,n,unit,median,q1,q3,iqr,reps), <dir>/bench.md and
+// <dir>/hop-samples.csv (the #575 cases' per-repetition timings, header only when they failed).
 // Exit codes:
 //   0  every case ran and every setup check passed;
 //   1  a setup check failed: that case prints no numbers, the others still run.
@@ -71,6 +72,7 @@ internal static class Program
 
             Directory.CreateDirectory(outDir);
             File.WriteAllText(Path.Combine(outDir, "bench.csv"), Csv(results));
+            File.WriteAllText(Path.Combine(outDir, "hop-samples.csv"), HopSamplesCsv(HostCallHopBench.Samples));
             string md = Markdown(results, started, scale, outDir);
             File.WriteAllText(Path.Combine(outDir, "bench.md"), md);
             Console.Write(md);
@@ -250,6 +252,15 @@ internal static class Program
         return sb.ToString();
     }
 
+    private static string HopSamplesCsv(IEnumerable<HostCallHopBench.HopSample> samples)
+    {
+        var sb = new StringBuilder("case,rep,pair_first,latency_us,after_release_us,ran_before_release\n");
+        foreach (var s in samples)
+            sb.Append(CultureInfo.InvariantCulture,
+                $"{s.Case},{s.Rep},{s.PairFirst},{F(s.LatencyUs)},{(s.AfterReleaseUs is { } a ? F(a) : "")},{(s.BeforeRelease is { } b ? (b ? "true" : "false") : "")}\n");
+        return sb.ToString();
+    }
+
     private static string F(double v) => v.ToString("F3", CultureInfo.InvariantCulture);
 
     private static string Markdown(List<CaseResult> results, DateTime started, ScaleResult? scale, string outDir)
@@ -284,7 +295,8 @@ internal static class Program
         sb.Append(CultureInfo.InvariantCulture, $"`depth-tail-frame` runs only up to depth {TranslateBench.TailFrameMaxDepth}: beyond it, {Reps.WarmUp + Reps.Scan} repetitions of {TranslateBench.FrameSize} quadratic calls would not fit the 10-minute deadline. ");
         sb.Append(CultureInfo.InvariantCulture, $"`*-frame` rows time {TranslateBench.FrameSize} identical warm translations against an unchanged tree in one region: a hypothetical insert-heavy frame of PerfProbe's patch count, not the click's cost, since the click's patches are all ReplaceText, and not a bound in either direction, since a real frame of inserts lengthens the lists as it goes and runs on colder caches.\n");
         sb.Append("- **#575** times `NativeShellBridge.CompleteHostCall` to the awaiting method's continuation on a single-threaded SynchronizationContext standing in for the render thread, through `CheckGeolocationPermissionAsync`. ");
-        sb.Append(CultureInfo.InvariantCulture, $"`idle` has a free pool and completes {HostCallHopBench.ProbeWindow.TotalMilliseconds:F0} ms after the call parks, so the threads involved have gone idle. `held` holds every pool worker from before the completion and releases them {HostCallHopBench.ReleaseAfter.TotalMilliseconds:F0} ms after it; `held-after-release` is the release-to-continuation part of the same repetitions. `control-no-pool-hop` awaits a bare TaskCompletionSource on the stand-in with the idle case's gap: one post and no pool hop, so `idle` minus it is the pool hop's share. `idle` and `control-no-pool-hop` are measured interleaved, one sample of each per repetition, control first in even repetitions and idle first in odd ones, warm-ups included, so a drift in the host's wake latency over the run reaches both alike; `held` runs as its own block after them. The `idle` and `control-no-pool-hop` figures are this host's thread-wake latencies, which vary with the machine and its load: quote `idle - control-no-pool-hop`, the cost of the pool hop, not either figure alone.\n");
+        sb.Append(CultureInfo.InvariantCulture, $"`idle` has a free pool and completes {HostCallHopBench.ProbeWindow.TotalMilliseconds:F0} ms after the call parks, so the threads involved have gone idle. `held` holds every pool worker from before the completion and releases them {HostCallHopBench.ReleaseAfter.TotalMilliseconds:F0} ms after it; `held-after-release` is the release-to-continuation part of the same repetitions. `control-no-pool-hop` awaits a bare TaskCompletionSource on the stand-in with the idle case's gap: one post and no pool hop, so `idle` minus it is the pool hop's share. `idle` and `control-no-pool-hop` are measured interleaved, one sample of each per repetition, control first in even repetitions and idle first in odd ones, warm-ups included, so a drift in the host's wake latency over the run reaches both alike; `held` runs as its own block after them. The `idle` and `control-no-pool-hop` figures are this host's thread-wake latencies, which vary with the machine and its load: quote `idle - control-no-pool-hop`, the cost of the pool hop, not either figure alone. ");
+        sb.Append("The timed repetitions' own timings and which of the pair ran first are in `hop-samples.csv`, next to `bench.csv`.\n");
 
         sb.Append("\n## Results\n\n| issue | case | n | unit | median | Q1 | Q3 | IQR | reps | setup |\n|---|---|---|---|---|---|---|---|---|---|\n");
         foreach (CaseResult c in results)

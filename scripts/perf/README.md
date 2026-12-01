@@ -288,7 +288,7 @@ dotnet run --project tests/BlazorNative.PerfBench -c Release -- --out <dir>
 dotnet run --project tests/BlazorNative.PerfBench -c Release -- --count-scale
 ```
 
-`--out <dir>` runs every case and writes `<dir>/bench.csv` and `<dir>/bench.md`. `--count-scale` only counts
+`--out <dir>` runs every case and writes `<dir>/bench.csv`, `<dir>/bench.md` and `<dir>/hop-samples.csv` (the #575 cases' per-repetition timings and pair order). `--count-scale` only counts
 the realistic scale from the sample app and prints it; every full run does that count first. Run it in
 Release on a quiet host. The exit codes, as the header of `Program.cs` documents them:
 
