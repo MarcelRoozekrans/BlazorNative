@@ -106,6 +106,12 @@ internal sealed class NativeWidgetTree
     private const int RootParentKey = -1;
     private readonly Dictionary<(int ComponentId, int ParentKey), List<Slot>> _slotLists = new();
 
+    // componentId → the ParentKey of every bucket it owns in _slotLists, so
+    // RemoveComponent touches only the component's own buckets (#12). Kept in
+    // step with _slotLists at every creation and removal site; an entry is
+    // dropped when its set empties.
+    private readonly Dictionary<int, HashSet<int>> _bucketKeysByComponent = new();
+
     private static (int, int) SlotKey(int componentId, int? parentNodeId)
         => (componentId, parentNodeId ?? RootParentKey);
 
@@ -136,7 +142,12 @@ internal sealed class NativeWidgetTree
     {
         var key = SlotKey(componentId, parentNodeId);
         if (!_slotLists.TryGetValue(key, out List<Slot>? slots))
+        {
             _slotLists[key] = slots = new List<Slot>();
+            if (!_bucketKeysByComponent.TryGetValue(key.Item1, out HashSet<int>? keys))
+                _bucketKeysByComponent[key.Item1] = keys = new HashSet<int>();
+            keys.Add(key.Item2);
+        }
         return slots;
     }
 
@@ -310,6 +321,7 @@ internal sealed class NativeWidgetTree
     {
         if (!_slotLists.Remove((componentId, nodeId), out List<Slot>? slots))
             return;
+        ForgetBucketKey(componentId, nodeId);
         foreach (var slot in slots)
         {
             if (slot.IsNode)
@@ -374,34 +386,42 @@ internal sealed class NativeWidgetTree
         _componentParents.Remove(componentId);
 
         // Drop the component's slot lists.
-        // Complexity: O(total live buckets) PER DISPOSAL — the Keys.Where
-        // scan touches every bucket in the tree, not just this component's
-        // (N disposals × B buckets goes quadratic-ish). RE-LEDGERED —
-        // Phase 4.2 triage item 5 (ledger of record:
-        // docs/plans/2026-07-11-phase-4.2-hardening-triage.md): index buckets
-        // by componentId when a keyed Bn* list benchmark shows measurable
-        // disposal cost.
-        var slotKeys = _slotLists.Keys
-            .Where(k => k.ComponentId == componentId)
-            .ToList();
-        foreach (var key in slotKeys)
+        // Complexity: O(this component's own buckets) — _bucketKeysByComponent
+        // (#12) names them, so no scan of the tree's other buckets. Pinned by
+        // ComponentBucketIndexTests.RemoveComponent_VisitsOnlyItsOwnBuckets.
+        LastRemoveBucketsVisitedForTests = 0;
+        if (!_bucketKeysByComponent.Remove(componentId, out HashSet<int>? parentKeys))
+            return;
+        foreach (int parentKey in parentKeys)
         {
+            LastRemoveBucketsVisitedForTests++;
+            if (!_slotLists.Remove((componentId, parentKey), out List<Slot>? slots))
+                continue;
             if (onNodePurged is not null)
             {
-                foreach (var slot in _slotLists[key])
+                foreach (var slot in slots)
                 {
                     if (slot.IsNode)
                         onNodePurged(slot.NodeId);
                 }
             }
-            _slotLists.Remove(key);
         }
+    }
+
+    /// <summary>Drops one bucket key from the per-component index, and the
+    /// component's entry when it was its last.</summary>
+    private void ForgetBucketKey(int componentId, int parentKey)
+    {
+        if (_bucketKeysByComponent.TryGetValue(componentId, out HashSet<int>? keys)
+            && keys.Remove(parentKey) && keys.Count == 0)
+            _bucketKeysByComponent.Remove(componentId);
     }
 
     public void Clear()
     {
         _componentParents.Clear();
         _slotLists.Clear();
+        _bucketKeysByComponent.Clear();
         _nextNodeId = 1;
     }
 
@@ -410,6 +430,32 @@ internal sealed class NativeWidgetTree
     /// <summary>Live slot-list buckets — disposal tests assert bookkeeping
     /// doesn't accrete after component teardown.</summary>
     public int SlotListCount => _slotLists.Count;
+
+    /// <summary>Bucket keys <see cref="RemoveComponent"/> examined in its last
+    /// call — pins that removal costs the component's own buckets only.</summary>
+    internal int LastRemoveBucketsVisitedForTests { get; private set; }
+
+    /// <summary>True when the per-component bucket index holds exactly the keys
+    /// found by scanning the slot lists, with no empty sets.</summary>
+    internal bool BucketIndexMatchesSlotListsForTests()
+    {
+        var scanned = new Dictionary<int, HashSet<int>>();
+        foreach (var (componentId, parentKey) in _slotLists.Keys)
+        {
+            if (!scanned.TryGetValue(componentId, out HashSet<int>? keys))
+                scanned[componentId] = keys = new HashSet<int>();
+            keys.Add(parentKey);
+        }
+        if (scanned.Count != _bucketKeysByComponent.Count)
+            return false;
+        foreach (var (componentId, keys) in scanned)
+        {
+            if (!_bucketKeysByComponent.TryGetValue(componentId, out HashSet<int>? indexed)
+                || !indexed.SetEquals(keys))
+                return false;
+        }
+        return true;
+    }
 
     /// <summary>Live component-parent map entries — see SlotListCount.</summary>
     public int ComponentParentCount => _componentParents.Count;
