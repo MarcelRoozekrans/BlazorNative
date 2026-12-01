@@ -85,9 +85,15 @@ public interface IMobileBridge
     /// <see cref="GeolocationResult"/> — a denial is DATA, never an exception or a
     /// hang. The token abandons a never-completing call (e.g. the app killed during
     /// the prompt) as a cancel, never a leak.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<GeolocationResult> GetCurrentPositionAsync(CancellationToken ct = default);
     /// <summary>Reads the current geolocation permission WITHOUT prompting — for a UI
     /// that wants to show state before offering to locate.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<GeolocationStatus> CheckGeolocationPermissionAsync(CancellationToken ct = default);
 
     // Notifications (Phase 9.1 — M9 DoD #3; the FIRST reuse of the 9.0 generic
@@ -106,14 +112,29 @@ public interface IMobileBridge
     // cold deep-link path or the reserved "navigate" host-event name.
     /// <summary>Schedules a local notification to fire at <see cref="NotificationSpec.When"/>.
     /// The outcome is a <see cref="NotificationStatus"/> — a denial is DATA, never a throw.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> ScheduleNotificationAsync(NotificationSpec spec, CancellationToken ct = default);
     /// <summary>Shows a local notification immediately.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> ShowNotificationAsync(NotificationSpec spec, CancellationToken ct = default);
     /// <summary>Cancels a scheduled/shown notification by its <see cref="NotificationSpec.Id"/>.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> CancelNotificationAsync(int id, CancellationToken ct = default);
     /// <summary>Requests notification permission (may prompt).</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> RequestNotificationPermissionAsync(CancellationToken ct = default);
     /// <summary>Reads notification permission WITHOUT prompting.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> CheckNotificationPermissionAsync(CancellationToken ct = default);
 
     // Biometrics + Secure storage (Phase 9.2 — M9 DoD #4; the SECOND reuse of the
@@ -146,22 +167,40 @@ public interface IMobileBridge
     /// <summary>Shows an OS biometric prompt with <paramref name="reason"/> and returns
     /// a <see cref="BiometricStatus"/> — failure / cancellation / lockout / no-hardware
     /// are all DATA, never a throw.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<BiometricStatus>     AuthenticateAsync(string reason, CancellationToken ct = default);
     /// <summary>Checks biometric availability WITHOUT prompting;
     /// <c>BiometricStatus.Authenticated</c> means "present + enrolled + ready".</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<BiometricStatus>     IsBiometricAvailableAsync(CancellationToken ct = default);
     /// <summary>Writes an encrypted-at-rest secret. When <paramref name="requireAuth"/>
     /// is true the secret is bound to biometric auth at the OS-key level, so it can only
     /// be read back by <see cref="GetSecretWithAuthAsync"/>. Values over
     /// <see cref="SecretResult.MaxValueBytes"/> are rejected with a status, never crash.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<SecureStorageStatus> SetSecretAsync(string key, string value, bool requireAuth, CancellationToken ct = default);
     /// <summary>Reads a secret that is NOT auth-bound. The value rides
     /// <see cref="SecretResult.Value"/> only on <c>SecureStorageStatus.Ok</c>.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<SecretResult>        GetSecretAsync(string key, CancellationToken ct = default);
     /// <summary>Reads an auth-bound secret, presenting a biometric prompt with
     /// <paramref name="reason"/>. The OS itself refuses the plaintext without a fresh auth.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<SecretResult>        GetSecretWithAuthAsync(string key, string reason, CancellationToken ct = default);
     /// <summary>Deletes a secret (a no-op if absent).</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<SecureStorageStatus> DeleteSecretAsync(string key, CancellationToken ct = default);
 
     // Camera photo capture (Phase 9.3 — M9 DoD #5; the THIRD reuse of the 9.0
@@ -197,10 +236,16 @@ public interface IMobileBridge
     /// is a valid <c>BnImage.Src</c>. A cancel / denied / no-camera outcome is a
     /// <see cref="CameraStatus"/> value, never a throw. Use <paramref name="options"/> to
     /// bound the file size; the app owns the temp file after return.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<PhotoResult>  CapturePhotoAsync(CaptureOptions options, CancellationToken ct = default);
     /// <summary>Checks camera availability WITHOUT prompting or launching the UI;
     /// <c>CameraStatus.Captured</c> means "present + usable",
     /// <c>CameraStatus.Unavailable</c> means no camera.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<CameraStatus> CheckCameraAvailabilityAsync(CancellationToken ct = default);
 
     // Platform info — sync raw-JSON form + async typed form. (The sync form is

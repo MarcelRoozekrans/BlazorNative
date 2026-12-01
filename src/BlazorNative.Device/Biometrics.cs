@@ -17,5 +17,5 @@ internal sealed class Biometrics(IMobileBridge bridge) : IBiometrics
         => bridge.AuthenticateAsync(reason, ct);
 
     public async ValueTask<bool> IsAvailableAsync(CancellationToken ct = default)
-        => await bridge.IsBiometricAvailableAsync(ct).ConfigureAwait(false) == BiometricStatus.Authenticated;
+        => await bridge.IsBiometricAvailableAsync(ct) == BiometricStatus.Authenticated;
 }

@@ -27,23 +27,38 @@ public interface INotifications
     /// <summary>Schedules a local notification to fire at <see cref="NotificationSpec.When"/>
     /// (Android AlarmManager / iOS UNCalendar-or-interval trigger, host-side). Returns
     /// the terminal <see cref="NotificationStatus"/> — a denial is DATA, never a throw.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> ScheduleAsync(NotificationSpec spec, CancellationToken ct = default);
 
     /// <summary>Shows a local notification immediately. Returns the terminal
     /// <see cref="NotificationStatus"/> — a denial is DATA.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> ShowAsync(NotificationSpec spec, CancellationToken ct = default);
 
     /// <summary>Cancels a shown or scheduled notification by its app-chosen id
     /// (idempotent — an unknown id is a benign no-op that still statuses).</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> CancelAsync(int id, CancellationToken ct = default);
 
     /// <summary>Requests notification permission (POST_NOTIFICATIONS on Android 13+,
     /// UNUserNotificationCenter authorization on iOS) — MAY prompt; short-circuits to
     /// <see cref="NotificationStatus.Granted"/> when already held (incl. Android's
     /// below-API-33 implicit grant, host-side).</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> RequestPermissionAsync(CancellationToken ct = default);
 
     /// <summary>Reads the current notification permission WITHOUT prompting — for a
     /// UI that wants to show state before offering a "notify me" action.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<NotificationStatus> CheckPermissionAsync(CancellationToken ct = default);
 }

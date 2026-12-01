@@ -52,6 +52,9 @@ public interface ICamera
     /// primary-constructor defaults, so a bare <c>default</c> would silently request the
     /// worst-possible quality (issue #178). <c>null</c> ⇒ <c>new CaptureOptions()</c>,
     /// which DOES run those defaults.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<PhotoResult> CapturePhotoAsync(CaptureOptions? options = null, CancellationToken ct = default);
 
     /// <summary>Reads whether a camera is available (present + usable) WITHOUT
@@ -59,5 +62,8 @@ public interface ICamera
     /// camera action. Returns <see cref="CameraStatus.Captured"/> to mean "usable"
     /// (no capture ran) and <see cref="CameraStatus.Unavailable"/> when there is no
     /// camera.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<CameraStatus> CheckAvailabilityAsync(CancellationToken ct = default);
 }

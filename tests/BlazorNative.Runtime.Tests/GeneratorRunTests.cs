@@ -440,13 +440,14 @@ public sealed class GeneratorRunTests
     /// PIN, #551: <see cref="BoundedScript.RunBounded"/> called on a thread-pool thread
     /// fails before it starts the script, naming the rule. Its waits hold the calling
     /// thread for up to the bound. On a pool thread that starved the test process's own
-    /// pool, and ShutdownQuiescenceTests' positive control, whose frame crosses the pool
-    /// once, saw no frame for 10 s on the Windows runner. ANCHOR: the call really ran on a
-    /// pool thread.
+    /// pool, and ShutdownQuiescenceTests' positive control, whose frame then crossed the
+    /// pool once, saw no frame for 10 s on the Windows runner. ANCHOR: the call really ran
+    /// on a pool thread.
     ///
     /// <para>DOES NOT COVER: blocking waits other than RunBounded's. A test body that
     /// sleep-polls on a pool thread is not refused; PoolStarvationTests pins that the
-    /// positive control names pool starvation when that is why it failed.</para>
+    /// positive control gets its frame with every pool thread held (#575), and does not
+    /// name pool starvation when the pool is free.</para>
     /// </summary>
     [Fact]
     public async Task RunBounded_OnAPoolThread_FailsNamingTheRule()

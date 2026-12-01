@@ -1846,6 +1846,7 @@ public sealed class NativeRenderer : BlazorRenderer
                 }
                 Task settled = Settled();
                 _waitingToSettle = true;
+                // Kept by #575: the dispatcher's own settle and handler await, not the host-call chain.
                 await settled.ConfigureAwait(false);
             }
         }
@@ -2618,12 +2619,14 @@ public sealed class NativeRenderer : BlazorRenderer
         {
             try
             {
+                // Kept by #575: the dispatcher's own settle and handler await, not the host-call chain.
                 await handler.ConfigureAwait(false);
             }
             finally
             {
                 // Settled whether the handler completed or faulted: a hold must never outlive
                 // its scope's report.
+                // Kept by #575: the dispatcher's own settle and handler await, not the host-call chain.
                 await scope.FinishWhenSettled().ConfigureAwait(false);
             }
         }

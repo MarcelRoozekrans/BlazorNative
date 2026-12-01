@@ -32,10 +32,16 @@ public interface IBiometrics
     /// <see cref="BiometricStatus"/> — a failure / cancellation / lockout / no-hardware
     /// outcome is DATA, never a throw. Returns no token and no secret: the status is
     /// the whole answer.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<BiometricStatus> AuthenticateAsync(string reason, CancellationToken ct = default);
 
     /// <summary>Reads whether biometric authentication is available (hardware present
     /// AND at least one biometric enrolled) WITHOUT prompting — for a UI that wants to
     /// show state before offering a biometric action.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<bool> IsAvailableAsync(CancellationToken ct = default);
 }

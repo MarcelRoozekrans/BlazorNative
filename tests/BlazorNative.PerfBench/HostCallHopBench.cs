@@ -14,18 +14,20 @@ namespace BlazorNative.PerfBench;
 // later calls blazornative_host_call_complete, whose managed core is
 // NativeShellBridge.CompleteHostCall. The timed region runs from just before
 // CompleteHostCall to the first line of the awaiting method's continuation. In
-// between is #575's path: the host-call TCS runs its continuations asynchronously,
-// InvokeHostCallAsync awaits it with ConfigureAwait(false), and the facade method
-// awaits InvokeHostCallAsync with ConfigureAwait(false) too, so the completion
-// reaches a pool thread before it is posted back to the render thread.
+// between is #575's path. Before the 19.4 fix, InvokeHostCallAsync and the facade
+// method awaited with ConfigureAwait(false), so the completion reached a pool thread
+// before it was posted back to the render thread. Since the fix both await on the
+// caller's context: the host-call TCS, which runs its continuations asynchronously,
+// posts the completion straight to the render thread, with no pool thread in
+// between. So the idle case now measures one post, the same as the control.
 //
 // THE PIECES. The render thread is a dedicated thread pumping a
 // SynchronizationContext, which is what the awaiting code sees on the real render
 // thread. The call is CheckGeolocationPermissionAsync, a real facade method with the
-// same two ConfigureAwait(false) awaits as CapturePhotoAsync (the one #575 names) and
-// no payload to parse. The shell is a HostCallBegin callback that records the request
-// id and returns; no other slot is set. CompleteHostCall runs on the bench's main
-// thread, which is not a pool thread, as the shell's thread is not.
+// same two awaits as CapturePhotoAsync (the one #575 names) and no payload to parse.
+// The shell is a HostCallBegin callback that records the request id and returns; no
+// other slot is set. CompleteHostCall runs on the bench's main thread, which is not a
+// pool thread, as the shell's thread is not.
 //
 // THE CASES.
 //   idle: nothing else runs. Before the case, a pool probe must run within 1 s, so
@@ -41,16 +43,18 @@ namespace BlazorNative.PerfBench;
 //         The gate is released 50 ms after the completion, by the main thread, so
 //         the expected result is a latency just over 50 ms. The bench also reports
 //         the time from release to continuation, and how many continuations ran
-//         before the release (none, while #575's mechanism holds).
+//         before the release. Before the fix that was none; since it, a
+//         continuation needs no pool thread, so all of them can.
 //   control-no-pool-hop: the idle case's shape, but the awaited task is a bare
 //         TaskCompletionSource with RunContinuationsAsynchronously, completed from the
 //         main thread: one post to the stand-in and no pool hop, the shape #575's
-//         option A would give. idle minus control is the pool hop's share.
+//         option A gives the facade call. idle minus control was the pool hop's
+//         share before the fix; since it, it is what the facade's own awaits add.
 //
-// IDLE AND CONTROL INTERLEAVED. The difference idle minus control is only the pool
-// hop's share if both see the same host. Run as two blocks, a drift in the host's
-// thread-wake latency between the blocks would land in the difference. So the two
-// run as one case, RunIdleAndControl: repetition i, warm-up and timed alike, takes
+// IDLE AND CONTROL INTERLEAVED. The difference idle minus control only measures the
+// facade path's own cost if both see the same host. Run as two blocks, a drift in the
+// host's thread-wake latency between the blocks would land in the difference. So the
+// two run as one case, RunIdleAndControl: repetition i, warm-up and timed alike, takes
 // one control sample and one idle sample, control first when i is even and idle
 // first when i is odd. The order is fixed by i, not random, and each row's note
 // states it. held runs as its own case: it is not part of the difference.

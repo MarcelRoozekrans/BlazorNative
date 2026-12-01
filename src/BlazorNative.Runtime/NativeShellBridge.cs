@@ -348,6 +348,7 @@ public sealed class NativeShellBridge : IMobileBridge
                 pending.TrySetCanceled(token);
         }, (id, tcs, ct));
 
+        // Kept by #575: HttpClient's own awaits resume on the pool, so this one would not change a fetch result.
         return await tcs.Task.ConfigureAwait(false);
     }
 
@@ -439,14 +440,14 @@ public sealed class NativeShellBridge : IMobileBridge
     public async ValueTask<GeolocationResult> GetCurrentPositionAsync(CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Geolocation, GeolocationRequestArgs, ct).ConfigureAwait(false);
+            HostCallOp.Geolocation, GeolocationRequestArgs, ct);
         return ParseGeolocationResult(in result);
     }
 
     public async ValueTask<GeolocationStatus> CheckGeolocationPermissionAsync(CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Geolocation, GeolocationCheckArgs, ct).ConfigureAwait(false);
+            HostCallOp.Geolocation, GeolocationCheckArgs, ct);
         return ToGeolocationStatus(result.Status);
     }
 
@@ -501,7 +502,7 @@ public sealed class NativeShellBridge : IMobileBridge
                 pending.TrySetCanceled(token);
         }, (id, tcs, ct));
 
-        HostCallResult result = await tcs.Task.ConfigureAwait(false);
+        HostCallResult result = await tcs.Task;
         // #201 developer trace (Debug, IsEnabled-guarded) — the capability round-trip.
         // op + request id + the terminal wire status ONLY; never PayloadJson, which can
         // carry the fix (e.g. GPS coordinates) or other capability data.
@@ -663,6 +664,7 @@ public sealed class NativeShellBridge : IMobileBridge
     {
         try
         {
+            // Kept by #575: a notice observer, off the render thread on purpose since 16.7.
             await call.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -734,35 +736,35 @@ public sealed class NativeShellBridge : IMobileBridge
     public async ValueTask<NotificationStatus> ScheduleNotificationAsync(NotificationSpec spec, CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Notifications, BuildNotificationArgs("schedule", spec), ct).ConfigureAwait(false);
+            HostCallOp.Notifications, BuildNotificationArgs("schedule", spec), ct);
         return ToNotificationStatus(result.Status);
     }
 
     public async ValueTask<NotificationStatus> ShowNotificationAsync(NotificationSpec spec, CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Notifications, BuildNotificationArgs("show", spec), ct).ConfigureAwait(false);
+            HostCallOp.Notifications, BuildNotificationArgs("show", spec), ct);
         return ToNotificationStatus(result.Status);
     }
 
     public async ValueTask<NotificationStatus> CancelNotificationAsync(int id, CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Notifications, BuildNotificationActionArgs("cancel", id), ct).ConfigureAwait(false);
+            HostCallOp.Notifications, BuildNotificationActionArgs("cancel", id), ct);
         return ToNotificationStatus(result.Status);
     }
 
     public async ValueTask<NotificationStatus> RequestNotificationPermissionAsync(CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Notifications, NotificationRequestArgs, ct).ConfigureAwait(false);
+            HostCallOp.Notifications, NotificationRequestArgs, ct);
         return ToNotificationStatus(result.Status);
     }
 
     public async ValueTask<NotificationStatus> CheckNotificationPermissionAsync(CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Notifications, NotificationCheckArgs, ct).ConfigureAwait(false);
+            HostCallOp.Notifications, NotificationCheckArgs, ct);
         return ToNotificationStatus(result.Status);
     }
 
@@ -826,7 +828,7 @@ public sealed class NativeShellBridge : IMobileBridge
     public async ValueTask<BiometricStatus> AuthenticateAsync(string reason, CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Biometrics, BuildBiometricArgs("authenticate", reason), ct).ConfigureAwait(false);
+            HostCallOp.Biometrics, BuildBiometricArgs("authenticate", reason), ct);
         return ToBiometricStatus(result.Status);
     }
 
@@ -835,7 +837,7 @@ public sealed class NativeShellBridge : IMobileBridge
         // The read-only availability check (never prompts) — geolocation's `check`
         // sibling. Authenticated means "present + enrolled + ready" (no auth ran).
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Biometrics, BiometricCheckArgs, ct).ConfigureAwait(false);
+            HostCallOp.Biometrics, BiometricCheckArgs, ct);
         return ToBiometricStatus(result.Status);
     }
 
@@ -848,14 +850,14 @@ public sealed class NativeShellBridge : IMobileBridge
             return SecureStorageStatus.Error;
 
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.SecureStorage, BuildSecretSetArgs(key, value, requireAuth), ct).ConfigureAwait(false);
+            HostCallOp.SecureStorage, BuildSecretSetArgs(key, value, requireAuth), ct);
         return ToSecureStorageStatus(result.Status);
     }
 
     public async ValueTask<SecretResult> GetSecretAsync(string key, CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.SecureStorage, BuildSecretGetArgs("get", key, reason: null), ct).ConfigureAwait(false);
+            HostCallOp.SecureStorage, BuildSecretGetArgs("get", key, reason: null), ct);
         return ParseSecretResult(in result);
     }
 
@@ -866,14 +868,14 @@ public sealed class NativeShellBridge : IMobileBridge
         // as plain get. A denied/failed gate returns AuthFailed (no value) — the OS
         // refuses the plaintext, and that refusal is DATA.
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.SecureStorage, BuildSecretGetArgs("getWithAuth", key, reason), ct).ConfigureAwait(false);
+            HostCallOp.SecureStorage, BuildSecretGetArgs("getWithAuth", key, reason), ct);
         return ParseSecretResult(in result);
     }
 
     public async ValueTask<SecureStorageStatus> DeleteSecretAsync(string key, CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.SecureStorage, BuildSecretDeleteArgs(key), ct).ConfigureAwait(false);
+            HostCallOp.SecureStorage, BuildSecretDeleteArgs(key), ct);
         return ToSecureStorageStatus(result.Status);
     }
 
@@ -978,7 +980,7 @@ public sealed class NativeShellBridge : IMobileBridge
     public async ValueTask<PhotoResult> CapturePhotoAsync(CaptureOptions options, CancellationToken ct = default)
     {
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Camera, BuildCaptureArgs(options), ct).ConfigureAwait(false);
+            HostCallOp.Camera, BuildCaptureArgs(options), ct);
         return ParsePhotoResult(in result);
     }
 
@@ -988,7 +990,7 @@ public sealed class NativeShellBridge : IMobileBridge
         // UI) — geolocation's `check` sibling. Captured means "present + usable" (no
         // capture ran); Unavailable is the honest no-camera answer (the iOS simulator).
         HostCallResult result = await InvokeHostCallAsync(
-            HostCallOp.Camera, CameraCheckArgs, ct).ConfigureAwait(false);
+            HostCallOp.Camera, CameraCheckArgs, ct);
         return ToCameraStatus(result.Status);
     }
 
