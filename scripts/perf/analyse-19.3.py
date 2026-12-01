@@ -626,7 +626,7 @@ def analyse(root, shown_root=None):
         for s in SIDES:
             w(f"| {pd.label} | {s} | {pd.metas[s]['sdk']} | {pd.metas[s]['commit']} |")
     w("")
-    w("| input file | SHA-256 |")
+    w("| input file | SHA-256, CRLF read as LF |")
     w("|---|---|")
     files = []
     for (run, lane), rd in sorted(runs.items()):
@@ -637,7 +637,8 @@ def analyse(root, shown_root=None):
         w(f"| {label} | `{sha256(path)}` |")
     w("")
     checked = sum(rd.checked for rd in runs.values()) + sum(pd.checked for pd in phones)
-    w(f"Self-check: {checked} figures (every pooled row's n, median, Q1, Q3 and IQR, and every per-process click median) "
+    w("The hashes read CRLF as LF, as git stores these files, so they are independent of the checkout: an LF and a CRLF copy hash the same. "
+      f"Self-check: {checked} figures (every pooled row's n, median, Q1, Q3 and IQR, and every per-process click median) "
       "were recomputed from `samples.csv` and match each input's `summary.md` to its printed precision.")
     w("")
 
