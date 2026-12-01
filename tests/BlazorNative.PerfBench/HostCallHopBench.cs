@@ -107,13 +107,12 @@ internal static class HostCallHopBench
 
     /// <summary>The idle and control cases, interleaved per repetition: even repetitions run
     /// control then idle, odd ones idle then control, warm-ups included.</summary>
-    public static IReadOnlyList<BenchRow> RunIdleAndControl() => WithCase("idle and control", probeIdle: true, (bridge, renderThread) =>
+    public static IReadOnlyList<BenchRow> RunIdleAndControl() => WithCase("idle and control", probeIdle: true, (bridge, renderThread, samples) =>
     {
         for (int i = 0; i < Reps.WarmUp; i++)
             OncePair(bridge, renderThread, i);
         var idle = new double[Reps.HostCall];
         var control = new double[Reps.HostCall];
-        var samples = new List<HopSample>(2 * idle.Length);
         for (int i = 0; i < idle.Length; i++)
         {
             var (c, d) = OncePair(bridge, renderThread, i);
@@ -123,7 +122,6 @@ internal static class HostCallHopBench
             samples.Add(new HopSample("control-no-pool-hop", i, first, control[i], null, null));
             samples.Add(new HopSample("idle", i, first, idle[i], null, null));
         }
-        s_samples.AddRange(samples);
         int controlFirst = (idle.Length + 1) / 2;
         string Order(string other) => $"measured interleaved with {other}: repetition i runs control first when i is even, "
             + $"idle first when i is odd, warm-ups included ({controlFirst} of {idle.Length} timed repetitions control first)";
@@ -140,14 +138,13 @@ internal static class HostCallHopBench
     });
 
     /// <summary>The held case, run as its own block.</summary>
-    public static IReadOnlyList<BenchRow> RunHeld() => WithCase("held", probeIdle: false, (bridge, renderThread) =>
+    public static IReadOnlyList<BenchRow> RunHeld() => WithCase("held", probeIdle: false, (bridge, renderThread, samples) =>
     {
         for (int i = 0; i < Reps.WarmUp; i++)
             Once(bridge, renderThread, Mode.Held);
         var latency = new double[Reps.HostCall];
         var afterRelease = new double[Reps.HostCall];
         int beforeRelease = 0;
-        var samples = new List<HopSample>(latency.Length);
         for (int i = 0; i < latency.Length; i++)
         {
             Sample s = Once(bridge, renderThread, Mode.Held);
@@ -157,7 +154,6 @@ internal static class HostCallHopBench
                 beforeRelease++;
             samples.Add(new HopSample("held", i, "", latency[i], afterRelease[i], s.ContinuationAt < s.ReleasedAt));
         }
-        s_samples.AddRange(samples);
         return
         [
             new BenchRow("#575", "held", 0, "us", Stats.Compute(latency), latency.Length,
@@ -182,9 +178,11 @@ internal static class HostCallHopBench
     }
 
     /// <summary>A case's setup and its checks after: the stand-in, the shell, the idle-pool
-    /// probe before the case when asked, and after it the pool's limits and no pending call.</summary>
+    /// probe before the case when asked, and after it the pool's limits and no pending call.
+    /// The body fills a list of samples that is published to <see cref="Samples"/> only once
+    /// every check after the case has passed, so a failed case leaves no samples.</summary>
     private static IReadOnlyList<BenchRow> WithCase(string name, bool probeIdle,
-        Func<NativeShellBridge, SingleThreadContext, IReadOnlyList<BenchRow>> body)
+        Func<NativeShellBridge, SingleThreadContext, List<HopSample>, IReadOnlyList<BenchRow>> body)
     {
         ThreadPool.GetMinThreads(out int minW, out int minIo);
         ThreadPool.GetMaxThreads(out int maxW, out int maxIo);
@@ -200,7 +198,8 @@ internal static class HostCallHopBench
                 throw new BenchSetupException($"#575 {name} setup: a pool probe did not run within 1 s ({probe.Describe()}), so the pool is not idle");
         }
 
-        IReadOnlyList<BenchRow> rows = body(bridge, renderThread);
+        var samples = new List<HopSample>();
+        IReadOnlyList<BenchRow> rows = body(bridge, renderThread, samples);
 
         ThreadPool.GetMinThreads(out int minW2, out int minIo2);
         ThreadPool.GetMaxThreads(out int maxW2, out int maxIo2);
@@ -209,6 +208,7 @@ internal static class HostCallHopBench
                 $"#575 {name}: the pool's limits changed across the case: min {minW}/{minIo} -> {minW2}/{minIo2}, max {maxW}/{maxIo} -> {maxW2}/{maxIo2}");
         if (NativeShellBridge.PendingHostCallCountForTests != 0)
             throw new BenchSetupException($"#575 {name}: {NativeShellBridge.PendingHostCallCountForTests} host calls are still pending after the case");
+        s_samples.AddRange(samples);
         return rows;
     }
 
