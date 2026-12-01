@@ -4125,9 +4125,10 @@ the app's handler through a forwarding hook.
 **Surface:** Infra
 **HelpWanted:** no
 
-#### Phase 19.3: Baseline run and report [status: active]
+#### Phase 19.3: Baseline run and report [status: complete]
 **Goal:** Run HEAD and `v0.15.0` on the emulator and simulator lanes and an Android phone, publish the report, and name each real regression and the verdict data for #12, #13 and #575. iOS verdicts stay provisional until 19.7's iPhone pass.
 **Plan:** `docs/superpowers/plans/2026-11-30-phase-19.3-baseline-run.md`
+**Completed:** 2026-12-01
 **Surface:** Docs
 **HelpWanted:** no
 
