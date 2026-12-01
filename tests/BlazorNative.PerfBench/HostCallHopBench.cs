@@ -423,7 +423,26 @@ internal sealed class SingleThreadContext : SynchronizationContext, IDisposable
 
     public int ManagedThreadId => _thread.ManagedThreadId;
 
-    public override void Post(SendOrPostCallback d, object? state) => _queue.Add((d, state));
+    private static int s_droppedPosts;
+
+    /// <summary>Posts that arrived after a stand-in was disposed and were dropped. Only a
+    /// continuation of a call whose case already failed can arrive that late: Once throws
+    /// when a continuation misses its 5 s bound, and the case's stand-in is disposed next.</summary>
+    public static int DroppedPosts => Volatile.Read(ref s_droppedPosts);
+
+    /// <summary>Queues the callback, or drops and counts it when the queue is closed, so a
+    /// late continuation cannot throw on a pool thread and end the bench before it reports.</summary>
+    public override void Post(SendOrPostCallback d, object? state)
+    {
+        try
+        {
+            _queue.Add((d, state));
+        }
+        catch (InvalidOperationException) when (_queue.IsAddingCompleted)
+        {
+            Interlocked.Increment(ref s_droppedPosts);
+        }
+    }
 
     public override void Send(SendOrPostCallback d, object? state)
         => throw new NotSupportedException("the render-thread stand-in only takes posts");

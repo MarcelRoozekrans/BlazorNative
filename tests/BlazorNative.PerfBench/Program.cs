@@ -78,6 +78,8 @@ internal static class Program
             Console.Write(md);
 
             int failed = results.Count(r => r.Failure is not null);
+            if (SingleThreadContext.DroppedPosts > 0)
+                Console.Error.WriteLine($"{SingleThreadContext.DroppedPosts} late continuation posts were dropped after their failed #575 case closed its render-thread stand-in");
             Console.WriteLine();
             Console.WriteLine(failed == 0
                 ? $"PerfBench: {results.Count} cases, every setup check passed. Output: {outDir}"
@@ -211,14 +213,19 @@ internal static class Program
         => Run(results, issue, [name], n, run);
 
     /// <summary>Runs one measurement that yields the rows of every case in
-    /// <paramref name="names"/>. Its rows are recorded under the first name; a failed setup
-    /// check is recorded under each name, so every case it covers reads FAILED.</summary>
+    /// <paramref name="names"/>. Each name gets one result on both paths, so the case totals
+    /// count the same schedule whether it passes or fails: a passed measurement records each
+    /// row under the name it carries (a row matching no name goes under the first), and a
+    /// failed setup check is recorded under each name, so every case it covers reads FAILED.</summary>
     private static void Run(List<CaseResult> results, string issue, string[] names, int n, Func<IReadOnlyList<BenchRow>> run)
     {
         Console.Error.WriteLine($"running {issue} {string.Join(" + ", names)} n={n}");
         try
         {
-            results.Add(new CaseResult(issue, names[0], n, null, run()));
+            IReadOnlyList<BenchRow> rows = run();
+            foreach (string name in names)
+                results.Add(new CaseResult(issue, name, n, null,
+                    [.. rows.Where(r => r.Case == name || (name == names[0] && !names.Contains(r.Case)))]));
         }
         catch (BenchSetupException ex)
         {
