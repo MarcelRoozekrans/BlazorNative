@@ -699,9 +699,9 @@ public sealed class FaultNoticeTests
         // on the render thread's context would post its continuation to that blocked thread and
         // deadlock, which since #575 is the documented contract for a blocking wait there. The
         // JVM BackNoticeTest and both device back tests drive this probe; this fact is the
-        // bounded .NET pin. Under such a deadlock it reds within its budget, and its finally abandons the deadlocked session
-        // through HostSession.AbandonForTests instead of disposing it, so the next fact gets a
-        // fresh session and the rest of the run completes. Only the deadlocked render thread
+        // bounded .NET pin. Under such a deadlock it reds within its budget, and its finally
+        // abandons the deadlocked session through HostSession.AbandonForTests instead of
+        // disposing it, so the next fact gets a fresh session and the rest of the run completes. Only the deadlocked render thread
         // stays blocked, a background thread left until the test process exits. The dispatch
         // worker is released: AbandonForTests shuts the dispatcher down with a zero join
         // budget, the join fails, and CancelPending cancels the post the worker waits on, so

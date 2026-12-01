@@ -29,8 +29,8 @@ namespace BlazorNative.SampleApp;
 //
 // WHY Task.Run. The capture starts on a thread-pool thread, which has no
 // SynchronizationContext, so its awaits capture none and its continuations run on the
-// pool, never on the render thread. The render thread blocks only on the finished task,
-// so the shell's answer, from its own thread, releases it. Blocking the render thread on
+// pool, never on the render thread. The render thread blocks only on the pool-started
+// task, so the shell's answer, from its own thread, releases it. Blocking the render thread on
 // a call started ON the render thread would deadlock: since #575 a capability call
 // resumes on its caller's context, so its continuation is posted to the render thread,
 // which is blocked waiting for it. That is the documented #575 behaviour change.

@@ -495,6 +495,7 @@ public sealed class NativeShellBridge : IMobileBridge
         // completion has already removed the id, so cancel is a no-op; on cancel
         // whoever removes the id wins, and a completion arriving after finds nothing
         // and takes the unknown-id path (CompleteHostCall returns 1).
+        // #575: after shutdown the dropped resume leaves ctr undisposed; benign, its callback's TryRemove finds nothing.
         using CancellationTokenRegistration ctr = ct.Register(static state =>
         {
             var (rid, pending, token) = ((long, TaskCompletionSource<HostCallResult>, CancellationToken))state!;

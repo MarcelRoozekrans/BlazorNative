@@ -40,11 +40,13 @@ namespace BlazorNative.PerfBench;
 //         tests/BlazorNative.Runtime.Tests/PoolStarvationTests.cs, copied, not
 //         referenced) from before the completion. A PoolProbe queued after the
 //         hold must stay unrun for 100 ms, or the repetition fails its setup check.
-//         The gate is released 50 ms after the completion, by the main thread, so
-//         the expected result is a latency just over 50 ms. The bench also reports
-//         the time from release to continuation, and how many continuations ran
-//         before the release. Before the fix that was none; since it, a
-//         continuation needs no pool thread, so all of them can.
+//         The gate is released 50 ms after the completion, by the main thread.
+//         Before #575's fix the continuation needed a pool thread, so the latency
+//         was just over 50 ms and none ran before the release. Since the fix it
+//         needs none, so the expected latency is the idle case's, well under the
+//         50 ms, and every continuation runs before the release. The bench reports
+//         the latency, the time from release to continuation, which is negative
+//         when the continuation ran first, and how many ran before the release.
 //   control-no-pool-hop: the idle case's shape, but the awaited task is a bare
 //         TaskCompletionSource with RunContinuationsAsynchronously, completed from the
 //         main thread: one post to the stand-in and no pool hop, the shape #575's
@@ -133,7 +135,7 @@ internal static class HostCallHopBench
         [
             new BenchRow("#575", "control-no-pool-hop", 0, "us", Stats.Compute(control), control.Length,
                 "a TaskCompletionSource with RunContinuationsAsynchronously, awaited on the stand-in and completed from the main thread: "
-                + $"one post to the stand-in, no pool hop; same {ProbeWindow.TotalMilliseconds:F0} ms gap. idle minus this is the pool hop's share; "
+                + $"one post to the stand-in, no pool hop; same {ProbeWindow.TotalMilliseconds:F0} ms gap. idle minus this is the facade call's residual cost over a bare post, which before #575 was the pool hop; "
                 + Order("idle")),
             new BenchRow("#575", "idle", 0, "us", Stats.Compute(idle), idle.Length,
                 $"CompleteHostCall to continuation on the render-thread stand-in, idle pool, completed {ProbeWindow.TotalMilliseconds:F0} ms after the call parked; "
