@@ -23,7 +23,7 @@ namespace BlazorNative.PerfBench;
 // reflection; a missing field fails the count instead of reading as zero.
 //
 // THE RULE, per page:
-//   buckets             the live slot-list buckets, what #12's bucket scan reads;
+//   buckets             the live slot-list buckets, what #12's pre-19.4 bucket scan read;
 //   sibling components  the most component slots in one bucket, #12's N and #13's width;
 //   chain               the longest component-slot chain, the levels HostBaseOffset
 //                       walks: a component counts 1 when its slot sits in an element
@@ -124,7 +124,7 @@ internal static class ScaleCount
         var sb = new StringBuilder("## Realistic scale\n\n");
         sb.Append(CultureInfo.InvariantCulture, $"Counted live on this run from the {scale.Pages.Count} rows of `SampleAppPages.All`. ");
         sb.Append("Each page is mounted through `HostSession.TryMount`, the production mount path, and the renderer's `NativeWidgetTree` is read on its render thread after the first render; no page is clicked or scrolled. ");
-        sb.Append("Per page: **buckets** is the live slot-list buckets, what #12's bucket scan reads; **sibling components** is the most component slots in one bucket, #12's N and #13's width; ");
+        sb.Append("Per page: **buckets** is the live slot-list buckets, what #12's pre-19.4 bucket scan read; **sibling components** is the most component slots in one bucket, #12's N and #13's width; ");
         sb.Append("**chain** is the longest component-slot chain, the levels `HostBaseOffset` walks: a component counts 1 when its slot sits in an element bucket, plus 1 for each ancestor level whose slot sits in its parent's root bucket. ");
         sb.Append(CultureInfo.InvariantCulture, $"The realistic scale is the maximum of each figure over all pages, with the bucket total of the page that has the most. Re-count alone with `{RerunCommand}`. {scale.UnansweredCalls} capability calls began during the count and were left unanswered, as a shell leaves them until its user responds.\n\n");
         sb.Append("| page | route | buckets | sibling components | chain |\n|---|---|---|---|---|\n");
