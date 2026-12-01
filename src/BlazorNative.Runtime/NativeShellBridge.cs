@@ -503,13 +503,30 @@ public sealed class NativeShellBridge : IMobileBridge
         // completion has already removed the id, so cancel is a no-op; on cancel
         // whoever removes the id wins, and a completion arriving after finds nothing
         // and takes the unknown-id path (CompleteHostCall returns 1).
-        // #575: after shutdown a capability call's dropped resume leaves ctr undisposed; benign, its callback's TryRemove finds nothing.
-        using CancellationTokenRegistration ctr = ct.Register(static state =>
+        //
+        // The registration is released when the TCS completes, never by this method's
+        // resume. A capability call resumes on its caller's context (#575), and after
+        // render-thread shutdown that post is dropped, so code after the await never runs.
+        // An undisposed registration keeps its state, and so the completed TCS and its
+        // result, reachable from the token's source for the token's lifetime; for a secret
+        // read that result is the plaintext. The continuation below runs on the pool,
+        // because the TCS runs its continuations asynchronously, so it never waits on the
+        // caller's context and never runs inside the registration's own callback: a cancel
+        // completes the TCS from the callback, and Dispose then waits on the pool for that
+        // callback to return. A completion that won the race leaves a later cancel a no-op,
+        // since its TryRemove finds nothing. A token that cannot be cancelled registers nothing.
+        if (ct.CanBeCanceled)
         {
-            var (rid, pending, token) = ((long, TaskCompletionSource<HostCallResult>, CancellationToken))state!;
-            if (s_pendingHostCalls.TryRemove(rid, out _))
-                pending.TrySetCanceled(token);
-        }, (id, tcs, ct));
+            CancellationTokenRegistration ctr = ct.Register(static state =>
+            {
+                var (rid, pending, token) = ((long, TaskCompletionSource<HostCallResult>, CancellationToken))state!;
+                if (s_pendingHostCalls.TryRemove(rid, out _))
+                    pending.TrySetCanceled(token);
+            }, (id, tcs, ct));
+            _ = tcs.Task.ContinueWith(
+                static (_, registration) => ((CancellationTokenRegistration)registration!).Dispose(),
+                ctr, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
 
         // #575: a capability call resumes on its caller's context. A notice passes
         // resumeOnCaller false, so it never posts to its sender's context: a late answer on
