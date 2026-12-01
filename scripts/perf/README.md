@@ -216,6 +216,8 @@ line of at most 200 characters, so every entry stays one line. The parser ignore
 a `perf.yml` run built for both sides, installs them, runs `interleave.ps1` (`q1,boot,click`, 30 runs) and
 PerfReport, and writes `device.txt`. The session that prepared it never touches the phone: the owner runs it.
 
+The wrapper's device steps, steps 3 to 7 in `phone-run.ps1`, have never run against a phone: device selection and the `arm64-v8a` check, the uninstall, install and battery whitelist, the `interleave.ps1` call, PerfReport and `device.txt`. Task 4's dry run stopped at `PHONE RUN FAILED: no device attached`, and the 19.3 phone passes ran `interleave.ps1` directly, outside the wrapper. Tracked in #754. Treat the first pass through it as the proof, and fix whatever breaks.
+
 ### Prerequisites
 
 - pwsh 7, `adb` on PATH, `gh` logged in (`gh auth status`), the .NET SDK 11.
@@ -229,7 +231,7 @@ PerfReport, and writes `device.txt`. The session that prepared it never touches 
 2. Stay awake while charging on.
 3. Screen unlocked, on charge, and nothing else running.
 
-The wrapper takes care of the rest on the phone. It uninstalls earlier builds of the four packages
+The wrapper is meant to take care of the rest on the phone, though this has not yet run on one (#754). It uninstalls earlier builds of the four packages
 (`io.blazornative.shell`, `io.blazornative.shell.test`, `io.blazornative.shell.v015`,
 `io.blazornative.shell.v015.test`) before it installs, because `adb install -r` fails across debug keys with
 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`. After the install it runs `adb shell dumpsys deviceidle whitelist +<package>`
@@ -250,10 +252,14 @@ run), and `-Out <dir>` (default `./perf-phone-<id>`). The wrapper builds PerfRep
 
 ### Expected duration
 
-The phone's duration has not been measured. The only figure is the emulator's: the Collect step of the
-`emulator` job in perf.yml run 45211320588 took 7 min 43 s at `runs=20` with all three phases. Boot and click
-scale with the run count, so 30 runs is about 12 min on the emulator (scaled, not measured). Expect a phone to
-need longer, plus the download, uninstall and installs. Record the real time from this first run.
+The only phone timings are the owner's two 19.3 passes, which ran `interleave.ps1` directly with the `boot`
+and `click` phases at `-Runs 20`, without q1 and outside the wrapper. In their `load.txt`
+(`docs/plans/perf-data/2026-11-30-phase-19.3/phone/pass-*/load.txt`), the first boot line to the last
+click-process line runs from 18:16:49 to 18:18:42 in pass 1 and from 18:22:12 to 18:24:06 in pass 2,
+1 min 53 s and 1 min 54 s at 20 runs. That leaves out the last click process, which starts at that last line, and the
+install. The emulator's figure: the Collect step of the `emulator` job in perf.yml run 45211320588 took
+7 min 43 s at `runs=20` with all three phases. Expect the wrapper's 30 runs with q1 to take longer than the
+owner's passes, plus the download, uninstall and installs. Record the real time from the first wrapper run.
 
 ### What to send back
 
@@ -271,3 +277,26 @@ A failed run leaves its `-Out` behind, and the wrapper refuses to start in a fol
 the cause, then run again with a new `-Out` or after removing the old folder. Do not rerun with a weaker
 check: no lower `-Runs`, no skipped phase and no edited `meta.json`. A gate failure (PerfReport exits 1) is a
 result too: send the folder back as it is.
+
+## Cost harness
+
+`tests/BlazorNative.PerfBench` is phase 19.3's .NET cost harness for #12, #13 and #575. It runs on a host, not
+on a device, and measures HEAD only.
+
+```
+dotnet run --project tests/BlazorNative.PerfBench -c Release -- --out <dir>
+dotnet run --project tests/BlazorNative.PerfBench -c Release -- --count-scale
+```
+
+`--out <dir>` runs every case and writes `<dir>/bench.csv` and `<dir>/bench.md`. `--count-scale` only counts
+the realistic scale from the sample app and prints it; every full run does that count first. Run it in
+Release on a quiet host. The exit codes, as the header of `Program.cs` documents them:
+
+- 0: every case ran and every setup check passed.
+- 1: a setup check failed. That case prints no numbers, and the others still run. A Debug build also exits 1.
+- 2: bad arguments.
+- 3: the whole bench passed its 10-minute deadline.
+- 4: an unexpected error in a case or while writing the output. The output may be missing or partial.
+
+`--count-scale` uses the same codes: 0 counted, 1 the count's setup check failed, 3 the deadline passed and
+4 an unexpected error.
