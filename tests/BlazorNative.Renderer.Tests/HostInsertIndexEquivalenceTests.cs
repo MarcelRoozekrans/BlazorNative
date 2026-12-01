@@ -10,6 +10,12 @@ namespace BlazorNative.Renderer.Tests;
 // first later view. These tests pin that the result is identical to the frozen
 // reference for every generated tree, that empty components never count as a
 // later view, and that the work is linear in depth.
+//
+// DOES NOT COVER:
+//   - the ContractWarning fallback for a component whose slot is gone from its
+//     recorded parent; no generated tree trims a slot;
+//   - generated trees past depth 30 or width 50; only the two chain facts go deeper;
+//   - the cost of a mid-list insert, which still counts the views before it.
 // ─────────────────────────────────────────────────────────────────────────────
 
 public sealed class HostInsertIndexEquivalenceTests

@@ -11,6 +11,12 @@ namespace BlazorNative.Renderer.Tests;
 // buckets. These tests pin that cost, the unchanged observable behaviour
 // (same buckets dropped, same node ids reported) and that the index never
 // drifts from the real bucket dictionary.
+//
+// DOES NOT COVER:
+//   - the renderer's disposal passes that call RemoveComponent; these facts drive
+//     NativeWidgetTree directly;
+//   - the order in which onNodePurged fires across buckets. It is set order now and
+//     was dictionary order before; the facts compare the purged ids as a set.
 // ─────────────────────────────────────────────────────────────────────────────
 
 public sealed class ComponentBucketIndexTests
