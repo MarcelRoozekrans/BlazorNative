@@ -20,12 +20,14 @@ public sealed class HostInsertIndexEquivalenceTests
     //   0-9   markup slot
     //   10-19 empty component (registered child that owns no slots)
     //   20-59 node slot; 25% of these also get a child ELEMENT bucket (see
-    //         FillElement), once budget remains
+    //         Fill with a node container), once budget remains
     //   60-99 component; it descends while the per-tree budget lasts, with
     //         probability 40%, otherwise it stays EMPTY. So the real empty
-    //         rate is the 10% above plus the non-descending components,
-    //         roughly 25-30% overall.
-    // One slot of every bucket above maxDepth is forced to be a component
+    //         rate is the 10% above plus the non-descending components:
+    //         60% of the 40% component slots, which is 24%. That is about a
+    //         third of all slots while the budget lasts, and higher after,
+    //         because every later component then stays empty.
+    // One slot of every root bucket below maxDepth is forced to be a component
     // that always descends, whatever is left of the budget, so the chain
     // reaches the drawn depth (1 to 30). The budget only limits the side
     // branches and the width, never the chain.
