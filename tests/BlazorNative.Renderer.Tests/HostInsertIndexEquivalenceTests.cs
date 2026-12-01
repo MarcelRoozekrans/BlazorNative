@@ -16,46 +16,78 @@ public sealed class HostInsertIndexEquivalenceTests
 {
     private static readonly int? Root = null;
 
-    // Fills component `id`'s root bucket and, recursively, its child components.
-    private static void Build(NativeWidgetTree tree, Random rng, int id, int depth, int maxDepth,
-        ref int nextComponent, ref int nextNode, ref int budget, List<int> components)
+    // Generator mix, per slot of a component root bucket (parentNodeId null):
+    //   0-9   markup slot
+    //   10-19 empty component (registered child that owns no slots)
+    //   20-59 node slot; 25% of these also get a child ELEMENT bucket (see
+    //         FillElement), once budget remains
+    //   60-99 component; it descends while the per-tree budget lasts, with
+    //         probability 40%, otherwise it stays EMPTY. So the real empty
+    //         rate is the 10% above plus the non-descending components,
+    //         roughly 25-30% overall.
+    // One slot of every bucket above maxDepth is forced to be a component
+    // that always descends, whatever is left of the budget, so the chain
+    // reaches the drawn depth (1 to 30). The budget only limits the side
+    // branches and the width, never the chain.
+    private sealed class Gen
     {
-        var width = Math.Min(rng.Next(1, 51), Math.Max(1, budget));
-        budget -= width;
-        var chained = false;
+        public required Random Rng;
+        public required NativeWidgetTree Tree;
+        public int MaxDepth;
+        public int NextComponent = 2;
+        public int NextNode = 1;
+        public int Budget = 400;
+        public readonly List<(int Component, int? Node)> Buckets = new() { (1, null) };
+        public int ElementBuckets;
+    }
+
+    private static int NewChild(Gen g, int parent, int? container)
+    {
+        var child = g.NextComponent++;
+        g.Buckets.Add((child, null));
+        g.Tree.RegisterComponentParent(child, parent, container);
+        g.Tree.AppendSlot(parent, container, Slot.ForComponent(child));
+        return child;
+    }
+
+    // Fills bucket (id, container); container null = component root level.
+    private static void Fill(Gen g, int id, int? container, int depth)
+    {
+        var width = Math.Min(g.Rng.Next(1, container is null ? 51 : 9), Math.Max(1, g.Budget));
+        g.Budget -= width;
+        var forced = container is null && depth < g.MaxDepth ? g.Rng.Next(width) : -1;
         for (var i = 0; i < width; i++)
         {
-            var roll = rng.Next(100);
+            if (i == forced)
+            {
+                Fill(g, NewChild(g, id, container), null, depth + 1);
+                continue;
+            }
+            var roll = g.Rng.Next(100);
             if (roll < 10)
             {
-                tree.AppendSlot(id, Root, Slot.ForMarkup());
+                g.Tree.AppendSlot(id, container, Slot.ForMarkup());
             }
             else if (roll < 20)
             {
-                // Empty component: registered as a child, owns no slots at all.
-                var empty = nextComponent++;
-                components.Add(empty);
-                tree.RegisterComponentParent(empty, id, Root);
-                tree.AppendSlot(id, Root, Slot.ForComponent(empty));
+                NewChild(g, id, container); // empty component
             }
-            else if (roll < 60 || depth >= maxDepth)
+            else if (roll < 60 || depth >= g.MaxDepth)
             {
-                tree.AppendSlot(id, Root, Slot.ForNode(nextNode++));
+                var node = g.NextNode++;
+                g.Tree.AppendSlot(id, container, Slot.ForNode(node));
+                if (g.Budget > 0 && g.Rng.Next(100) < 25)
+                {
+                    g.Buckets.Add((id, node));
+                    g.ElementBuckets++;
+                    Fill(g, id, node, depth);
+                }
             }
             else
             {
-                var child = nextComponent++;
-                components.Add(child);
-                tree.RegisterComponentParent(child, id, Root);
-                tree.AppendSlot(id, Root, Slot.ForComponent(child));
-                // The first child of each bucket always descends, so the tree
-                // reaches maxDepth; the rest descend only while the per-tree
-                // slot budget lasts, which keeps wide trees from exploding.
-                if (!chained || (budget > 0 && rng.Next(100) < 15))
-                {
-                    chained = true;
-                    Build(tree, rng, child, depth + 1, maxDepth, ref nextComponent, ref nextNode, ref budget, components);
-                }
+                var child = NewChild(g, id, container);
+                if (g.Budget > 0 && g.Rng.Next(100) < 40)
+                    Fill(g, child, null, depth + 1);
             }
         }
     }
@@ -65,27 +97,27 @@ public sealed class HostInsertIndexEquivalenceTests
     {
         const int Seed = 1904;
         var rng = new Random(Seed);
+        var elementBuckets = 0;
         for (var t = 0; t < 500; t++)
         {
-            var tree = new NativeWidgetTree();
-            var maxDepth = rng.Next(1, 31);
-            int nextComponent = 2, nextNode = 1;
-            var components = new List<int> { 1 };
-            var budget = 400;
-            Build(tree, rng, 1, 1, maxDepth, ref nextComponent, ref nextNode, ref budget, components);
+            var g = new Gen { Rng = rng, Tree = new NativeWidgetTree(), MaxDepth = rng.Next(1, 31) };
+            Fill(g, 1, null, 1);
+            elementBuckets += g.ElementBuckets;
 
-            foreach (var c in components)
+            foreach (var (c, node) in g.Buckets)
             {
-                var count = tree.GetSlotCount(c, Root);
+                var count = g.Tree.GetSlotCount(c, node);
                 for (var s = 0; s <= count; s++)
                 {
-                    var expected = ReferenceHostInsertIndex.Translate(tree, c, Root, s);
-                    var actual = tree.TranslateToHostInsertIndex(c, Root, s);
+                    var expected = ReferenceHostInsertIndex.Translate(g.Tree, c, node, s);
+                    var actual = g.Tree.TranslateToHostInsertIndex(c, node, s);
                     Assert.True(expected == actual,
-                        $"seed {Seed}, tree {t}, component {c}, slotIndex {s}: expected {expected}, got {actual}");
+                        $"seed {Seed}, tree {t}, component {c}, container {node?.ToString() ?? "root"}, slotIndex {s}: expected {expected}, got {actual}");
                 }
             }
         }
+        // The element-bucket stop must really be exercised.
+        Assert.True(elementBuckets > 500, $"only {elementBuckets} element buckets generated");
     }
 
     [Fact]
@@ -130,5 +162,43 @@ public sealed class HostInsertIndexEquivalenceTests
         Assert.Equal(-1, index);
         Assert.True(tree.SlotsVisitedForTests <= 1000,
             $"tail insert visited {tree.SlotsVisitedForTests} slots at depth {Depth}");
+    }
+
+    [Fact]
+    public void TailInsert_WithEmptyComponentChainsAfterEachLevel_StaysLinear()
+    {
+        // Component d holds [component d + 1][empty-chain head]. The head is
+        // the top of K nested empty components, each holding one component
+        // slot, so HasAnyRootView has to descend K - 1 slots to find nothing.
+        // Per level the scan examines 1 slot (the head) plus K - 1 inside the
+        // chain: K slots. The climb passes 99 levels, so the total is
+        // 99 * K = 495 for K = 5. The bound allows one extra slot per level
+        // (99 * (K + 1) = 594). The old total > before form expanded every
+        // later subtree at every level, which is quadratic.
+        var tree = new NativeWidgetTree();
+        const int Depth = 100, K = 5;
+        var next = Depth + 1;
+        for (var d = 1; d < Depth; d++)
+        {
+            tree.RegisterComponentParent(d + 1, d, Root);
+            tree.AppendSlot(d, Root, Slot.ForComponent(d + 1));
+            var parent = d;
+            for (var k = 0; k < K; k++)
+            {
+                var empty = next++;
+                tree.RegisterComponentParent(empty, parent, Root);
+                tree.AppendSlot(parent, Root, Slot.ForComponent(empty));
+                parent = empty;
+            }
+        }
+        tree.AppendSlot(Depth, Root, Slot.ForNode(1));
+
+        tree.SlotsVisitedForTests = 0;
+        var index = tree.TranslateToHostInsertIndex(Depth, Root, 1);
+
+        Assert.Equal(-1, index);
+        Assert.Equal(-1, ReferenceHostInsertIndex.Translate(tree, Depth, Root, 1));
+        Assert.True(tree.SlotsVisitedForTests <= 99 * (K + 1),
+            $"tail insert visited {tree.SlotsVisitedForTests} slots, bound {99 * (K + 1)}");
     }
 }
