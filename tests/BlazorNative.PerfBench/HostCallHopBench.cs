@@ -50,11 +50,13 @@ namespace BlazorNative.PerfBench;
 //   control-no-pool-hop: the idle case's shape, but the awaited task is a bare
 //         TaskCompletionSource with RunContinuationsAsynchronously, completed from the
 //         main thread: one post to the stand-in and no pool hop, the shape #575's
-//         option A gives the facade call. idle minus control was the pool hop's
-//         share before the fix; since it, it is what the facade's own awaits add.
+//         option A gives the facade call. The idle timer starts before
+//         CompleteHostCall, so idle minus control is the full host-call path's
+//         residual cost over a bare post, including CompleteHostCall's processing,
+//         which before #575 was the pool hop.
 //
 // IDLE AND CONTROL INTERLEAVED. The difference idle minus control only measures the
-// facade path's own cost if both see the same host. Run as two blocks, a drift in the
+// full host-call path's residual cost if both see the same host. Run as two blocks, a drift in the
 // host's thread-wake latency between the blocks would land in the difference. So the
 // two run as one case, RunIdleAndControl: repetition i, warm-up and timed alike, takes
 // one control sample and one idle sample, control first when i is even and idle
@@ -135,7 +137,7 @@ internal static class HostCallHopBench
         [
             new BenchRow("#575", "control-no-pool-hop", 0, "us", Stats.Compute(control), control.Length,
                 "a TaskCompletionSource with RunContinuationsAsynchronously, awaited on the stand-in and completed from the main thread: "
-                + $"one post to the stand-in, no pool hop; same {ProbeWindow.TotalMilliseconds:F0} ms gap. idle minus this is the facade call's residual cost over a bare post, which before #575 was the pool hop; "
+                + $"one post to the stand-in, no pool hop; same {ProbeWindow.TotalMilliseconds:F0} ms gap. idle minus this is the full host-call path's residual cost over a bare post, including CompleteHostCall's processing, which before #575 was the pool hop; "
                 + Order("idle")),
             new BenchRow("#575", "idle", 0, "us", Stats.Compute(idle), idle.Length,
                 $"CompleteHostCall to continuation on the render-thread stand-in, idle pool, completed {ProbeWindow.TotalMilliseconds:F0} ms after the call parked; "
