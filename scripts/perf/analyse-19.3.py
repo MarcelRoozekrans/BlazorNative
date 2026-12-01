@@ -646,9 +646,11 @@ def analyse(root, shown_root=None):
     w("## Verdicts")
     w("")
     w(f"Each cell is `median [IQR] n` in ms, run 0 excluded. A call per run is `worse` when HEAD's median exceeds v015's by more "
-      f"than the larger IQR, `better` under the mirror rule, else `noise`. n under {MIN_N} on any side of a CI run, or under "
-      f"{PHONE_MIN_N} in a phone pass, gives no call and no verdict. The phone counts only on Android, and only for direction: "
-      "every pass must point the way both CI runs do. Calls use the unrounded values; the table prints 3 decimals.")
+      f"than the larger IQR, `better` under the mirror rule, else `noise`. n under {MIN_N} on any side of a CI run gives no call and "
+      f"the verdict `setup check failed`. The phone counts only on Android, and only for a `regression` or `improvement` candidate, "
+      f"and only for direction: every pass must point the way both CI runs do. A phone pass with n under {PHONE_MIN_N}, a missing "
+      "pass or a row missing from a pass voids that candidate with `setup check failed`; a phone not yet present leaves it "
+      "`not confirmed`. A row that is `noise` in both CI runs takes no verdict from the phone. Calls use the unrounded values; the table prints 3 decimals.")
     w("")
     w(f"n counts samples, as PerfReport's --min-runs does. Click rows have n 35 from {CLICK_PROCESSES_PER_RUN} processes of 5 clicks "
       "each; the independent processes are listed in the H1 table below.")
