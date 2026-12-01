@@ -186,9 +186,10 @@ internal static class Program
             Run(results, "#13", "width-frame", width, () => [TranslateBench.RunPerFrame(1, width)]);
         }
 
-        Run(results, "#575", "control-no-pool-hop", 0, () => HostCallHopBench.Run(HostCallHopBench.Mode.Control));
-        Run(results, "#575", "idle", 0, () => HostCallHopBench.Run(HostCallHopBench.Mode.Idle));
-        Run(results, "#575", "held", 0, () => HostCallHopBench.Run(HostCallHopBench.Mode.Held));
+        // control-no-pool-hop and idle are one interleaved measurement, so a failed setup
+        // check fails both; each keeps its own name in the results.
+        Run(results, "#575", ["control-no-pool-hop", "idle"], 0, HostCallHopBench.RunIdleAndControl);
+        Run(results, "#575", "held", 0, HostCallHopBench.RunHeld);
         return scale;
     }
 
@@ -205,16 +206,23 @@ internal static class Program
     }
 
     private static void Run(List<CaseResult> results, string issue, string name, int n, Func<IReadOnlyList<BenchRow>> run)
+        => Run(results, issue, [name], n, run);
+
+    /// <summary>Runs one measurement that yields the rows of every case in
+    /// <paramref name="names"/>. Its rows are recorded under the first name; a failed setup
+    /// check is recorded under each name, so every case it covers reads FAILED.</summary>
+    private static void Run(List<CaseResult> results, string issue, string[] names, int n, Func<IReadOnlyList<BenchRow>> run)
     {
-        Console.Error.WriteLine($"running {issue} {name} n={n}");
+        Console.Error.WriteLine($"running {issue} {string.Join(" + ", names)} n={n}");
         try
         {
-            results.Add(new CaseResult(issue, name, n, null, run()));
+            results.Add(new CaseResult(issue, names[0], n, null, run()));
         }
         catch (BenchSetupException ex)
         {
             Console.Error.WriteLine($"  setup check FAILED: {ex.Message}");
-            results.Add(new CaseResult(issue, name, n, ex.Message, []));
+            foreach (string name in names)
+                results.Add(new CaseResult(issue, name, n, ex.Message, []));
         }
     }
 
@@ -276,7 +284,7 @@ internal static class Program
         sb.Append(CultureInfo.InvariantCulture, $"`depth-tail-frame` runs only up to depth {TranslateBench.TailFrameMaxDepth}: beyond it, {Reps.WarmUp + Reps.Scan} repetitions of {TranslateBench.FrameSize} quadratic calls would not fit the 10-minute deadline. ");
         sb.Append(CultureInfo.InvariantCulture, $"`*-frame` rows time {TranslateBench.FrameSize} identical warm translations against an unchanged tree in one region: a hypothetical insert-heavy frame of PerfProbe's patch count, not the click's cost, since the click's patches are all ReplaceText, and not a bound in either direction, since a real frame of inserts lengthens the lists as it goes and runs on colder caches.\n");
         sb.Append("- **#575** times `NativeShellBridge.CompleteHostCall` to the awaiting method's continuation on a single-threaded SynchronizationContext standing in for the render thread, through `CheckGeolocationPermissionAsync`. ");
-        sb.Append(CultureInfo.InvariantCulture, $"`idle` has a free pool and completes {HostCallHopBench.ProbeWindow.TotalMilliseconds:F0} ms after the call parks, so the threads involved have gone idle. `held` holds every pool worker from before the completion and releases them {HostCallHopBench.ReleaseAfter.TotalMilliseconds:F0} ms after it; `held-after-release` is the release-to-continuation part of the same repetitions. `control-no-pool-hop` awaits a bare TaskCompletionSource on the stand-in with the idle case's gap: one post and no pool hop, so `idle` minus it is the pool hop's share. The `idle` and `control-no-pool-hop` figures are this host's thread-wake latencies, which vary with the machine and its load: quote `idle - control-no-pool-hop`, the cost of the pool hop, not either figure alone.\n");
+        sb.Append(CultureInfo.InvariantCulture, $"`idle` has a free pool and completes {HostCallHopBench.ProbeWindow.TotalMilliseconds:F0} ms after the call parks, so the threads involved have gone idle. `held` holds every pool worker from before the completion and releases them {HostCallHopBench.ReleaseAfter.TotalMilliseconds:F0} ms after it; `held-after-release` is the release-to-continuation part of the same repetitions. `control-no-pool-hop` awaits a bare TaskCompletionSource on the stand-in with the idle case's gap: one post and no pool hop, so `idle` minus it is the pool hop's share. `idle` and `control-no-pool-hop` are measured interleaved, one sample of each per repetition, control first in even repetitions and idle first in odd ones, warm-ups included, so a drift in the host's wake latency over the run reaches both alike; `held` runs as its own block after them. The `idle` and `control-no-pool-hop` figures are this host's thread-wake latencies, which vary with the machine and its load: quote `idle - control-no-pool-hop`, the cost of the pool hop, not either figure alone.\n");
 
         sb.Append("\n## Results\n\n| issue | case | n | unit | median | Q1 | Q3 | IQR | reps | setup |\n|---|---|---|---|---|---|---|---|---|---|\n");
         foreach (CaseResult c in results)
@@ -364,13 +372,45 @@ internal static class Program
         foreach (string argument in arguments)
             psi.ArgumentList.Add(argument);
         using Process p = Process.Start(psi) ?? throw new InvalidOperationException("git did not start");
-        string output = p.StandardOutput.ReadToEnd();
-        p.StandardError.ReadToEnd();
-        if (!p.WaitForExit(10_000))
+        // Both pipes are drained at once, so a full stderr pipe cannot block git while
+        // stdout is read, and one deadline covers the reads and the exit: a git that keeps
+        // a pipe open past it is killed with its children. This runs after the watchdog
+        // has stood down, so nothing else would end a hang here.
+        var clock = Stopwatch.StartNew();
+        Task<string> stdout = p.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = p.StandardError.ReadToEndAsync();
+        bool done;
+        try
         {
-            p.Kill();
+            done = Task.WhenAll(stdout, stderr).Wait(GitTimeout)
+                && p.WaitForExit(Math.Max(0, (int)(GitTimeout - clock.Elapsed).TotalMilliseconds));
+        }
+        catch (AggregateException ex)
+        {
+            KillQuietly(p);
+            throw new InvalidOperationException("git's output could not be read", ex);
+        }
+        if (!done)
+        {
+            KillQuietly(p);
             throw new InvalidOperationException("git timed out");
         }
-        return p.ExitCode == 0 ? output : null;
+        return p.ExitCode == 0 ? stdout.Result : null;
+    }
+
+    private static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Kills git and its children. It may have exited since the check, or be
+    /// beyond reach; either way the caller reports git as unavailable, so a failed kill
+    /// is not an error of its own.</summary>
+    private static void KillQuietly(Process p)
+    {
+        try
+        {
+            p.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+        }
     }
 }

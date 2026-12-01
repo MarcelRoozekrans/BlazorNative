@@ -47,6 +47,20 @@ namespace BlazorNative.PerfBench;
 //         main thread: one post to the stand-in and no pool hop, the shape #575's
 //         option A would give. idle minus control is the pool hop's share.
 //
+// IDLE AND CONTROL INTERLEAVED. The difference idle minus control is only the pool
+// hop's share if both see the same host. Run as two blocks, a drift in the host's
+// thread-wake latency between the blocks would land in the difference. So the two
+// run as one case, RunIdleAndControl: repetition i, warm-up and timed alike, takes
+// one control sample and one idle sample, control first when i is even and idle
+// first when i is odd. The order is fixed by i, not random, and each row's note
+// states it. The bench writes no per-sample data, only the summary rows. held runs
+// as its own case: it is not part of the difference.
+//
+// NO CASE LEAVES A HOST CALL REGISTERED. Each repetition (Once) posts the call to the
+// stand-in and waits, bounded, for it to park. The posted callback and the main
+// thread decide through Pending.State who owns the start, so a callback that the
+// main thread gave up on never starts a call later; see Once.
+//
 // NEVER A HANG. Every wait is bounded. The hold is disposed in a finally, and it is
 // published to Program's watchdog, which disposes it before it exits 3 at the
 // whole-bench deadline. PoolHold caps the pool's maximum at its minimum to make the
@@ -70,13 +84,83 @@ internal static class HostCallHopBench
 
     private static long s_lastRequestId;
 
-    /// <summary>The three cases: the facade call with a free pool, the same call with every
-    /// pool worker held, and the hop-free control.</summary>
+    /// <summary>The three shapes one repetition can take: the facade call with a free pool,
+    /// the same call with every pool worker held, and the hop-free control.</summary>
     public enum Mode { Idle, Held, Control }
 
-    public static IReadOnlyList<BenchRow> Run(Mode mode)
+    /// <summary>The idle and control cases, interleaved per repetition: even repetitions run
+    /// control then idle, odd ones idle then control, warm-ups included.</summary>
+    public static IReadOnlyList<BenchRow> RunIdleAndControl() => WithCase("idle and control", probeIdle: true, (bridge, renderThread) =>
     {
-        bool held = mode == Mode.Held;
+        for (int i = 0; i < Reps.WarmUp; i++)
+            OncePair(bridge, renderThread, i);
+        var idle = new double[Reps.HostCall];
+        var control = new double[Reps.HostCall];
+        for (int i = 0; i < idle.Length; i++)
+        {
+            var (c, d) = OncePair(bridge, renderThread, i);
+            control[i] = Stats.TicksToUs(c.ContinuationAt - c.CompletedAt);
+            idle[i] = Stats.TicksToUs(d.ContinuationAt - d.CompletedAt);
+        }
+        int controlFirst = (idle.Length + 1) / 2;
+        string Order(string other) => $"measured interleaved with {other}: repetition i runs control first when i is even, "
+            + $"idle first when i is odd, warm-ups included ({controlFirst} of {idle.Length} timed repetitions control first)";
+        return
+        [
+            new BenchRow("#575", "control-no-pool-hop", 0, "us", Stats.Compute(control), control.Length,
+                "a TaskCompletionSource with RunContinuationsAsynchronously, awaited on the stand-in and completed from the main thread: "
+                + $"one post to the stand-in, no pool hop; same {ProbeWindow.TotalMilliseconds:F0} ms gap. idle minus this is the pool hop's share; "
+                + Order("idle")),
+            new BenchRow("#575", "idle", 0, "us", Stats.Compute(idle), idle.Length,
+                $"CompleteHostCall to continuation on the render-thread stand-in, idle pool, completed {ProbeWindow.TotalMilliseconds:F0} ms after the call parked; "
+                + Order("control-no-pool-hop")),
+        ];
+    });
+
+    /// <summary>The held case, run as its own block.</summary>
+    public static IReadOnlyList<BenchRow> RunHeld() => WithCase("held", probeIdle: false, (bridge, renderThread) =>
+    {
+        for (int i = 0; i < Reps.WarmUp; i++)
+            Once(bridge, renderThread, Mode.Held);
+        var latency = new double[Reps.HostCall];
+        var afterRelease = new double[Reps.HostCall];
+        int beforeRelease = 0;
+        for (int i = 0; i < latency.Length; i++)
+        {
+            Sample s = Once(bridge, renderThread, Mode.Held);
+            latency[i] = Stats.TicksToUs(s.ContinuationAt - s.CompletedAt);
+            afterRelease[i] = Stats.TicksToUs(s.ContinuationAt - s.ReleasedAt);
+            if (s.ContinuationAt < s.ReleasedAt)
+                beforeRelease++;
+        }
+        return
+        [
+            new BenchRow("#575", "held", 0, "us", Stats.Compute(latency), latency.Length,
+                $"every pool worker held, released {ReleaseAfter.TotalMilliseconds:F0} ms after CompleteHostCall; "
+                + $"{beforeRelease} of {latency.Length} continuations ran before the release"),
+            new BenchRow("#575", "held-after-release", 0, "us", Stats.Compute(afterRelease), afterRelease.Length,
+                "release of the gate to continuation, same repetitions"),
+        ];
+    });
+
+    /// <summary>One control sample and one idle sample, in the order repetition
+    /// <paramref name="i"/> fixes: control first when i is even, idle first when it is odd.</summary>
+    private static (Sample Control, Sample Idle) OncePair(NativeShellBridge bridge, SingleThreadContext renderThread, int i)
+    {
+        if (i % 2 == 0)
+        {
+            Sample c = Once(bridge, renderThread, Mode.Control);
+            return (c, Once(bridge, renderThread, Mode.Idle));
+        }
+        Sample d = Once(bridge, renderThread, Mode.Idle);
+        return (Once(bridge, renderThread, Mode.Control), d);
+    }
+
+    /// <summary>A case's setup and its checks after: the stand-in, the shell, the idle-pool
+    /// probe before the case when asked, and after it the pool's limits and no pending call.</summary>
+    private static IReadOnlyList<BenchRow> WithCase(string name, bool probeIdle,
+        Func<NativeShellBridge, SingleThreadContext, IReadOnlyList<BenchRow>> body)
+    {
         ThreadPool.GetMinThreads(out int minW, out int minIo);
         ThreadPool.GetMaxThreads(out int maxW, out int maxIo);
 
@@ -84,66 +168,36 @@ internal static class HostCallHopBench
         RegisterShell();
         var bridge = new NativeShellBridge();
 
-        if (!held)
+        if (probeIdle)
         {
             var probe = PoolProbe.Queue();
             if (!probe.WaitRun(TimeSpan.FromSeconds(1)))
-                throw new BenchSetupException($"#575 {mode} setup: a pool probe did not run within 1 s ({probe.Describe()}), so the pool is not idle");
+                throw new BenchSetupException($"#575 {name} setup: a pool probe did not run within 1 s ({probe.Describe()}), so the pool is not idle");
         }
 
-        for (int i = 0; i < Reps.WarmUp; i++)
-            Once(bridge, renderThread, mode);
-        var latency = new double[Reps.HostCall];
-        var afterRelease = new double[Reps.HostCall];
-        int beforeRelease = 0;
-        for (int i = 0; i < latency.Length; i++)
-        {
-            Sample s = Once(bridge, renderThread, mode);
-            latency[i] = Stats.TicksToUs(s.ContinuationAt - s.CompletedAt);
-            if (held)
-            {
-                afterRelease[i] = Stats.TicksToUs(s.ContinuationAt - s.ReleasedAt);
-                if (s.ContinuationAt < s.ReleasedAt)
-                    beforeRelease++;
-            }
-        }
+        IReadOnlyList<BenchRow> rows = body(bridge, renderThread);
 
         ThreadPool.GetMinThreads(out int minW2, out int minIo2);
         ThreadPool.GetMaxThreads(out int maxW2, out int maxIo2);
         if ((minW2, minIo2, maxW2, maxIo2) != (minW, minIo, maxW, maxIo))
             throw new BenchSetupException(
-                $"#575: the pool's limits changed across the case: min {minW}/{minIo} -> {minW2}/{minIo2}, max {maxW}/{maxIo} -> {maxW2}/{maxIo2}");
+                $"#575 {name}: the pool's limits changed across the case: min {minW}/{minIo} -> {minW2}/{minIo2}, max {maxW}/{maxIo} -> {maxW2}/{maxIo2}");
         if (NativeShellBridge.PendingHostCallCountForTests != 0)
-            throw new BenchSetupException($"#575: {NativeShellBridge.PendingHostCallCountForTests} host calls are still pending after the case");
-
-        return mode switch
-        {
-            Mode.Idle =>
-            [
-                new BenchRow("#575", "idle", 0, "us", Stats.Compute(latency), latency.Length,
-                    $"CompleteHostCall to continuation on the render-thread stand-in, idle pool, completed {ProbeWindow.TotalMilliseconds:F0} ms after the call parked"),
-            ],
-            Mode.Control =>
-            [
-                new BenchRow("#575", "control-no-pool-hop", 0, "us", Stats.Compute(latency), latency.Length,
-                    "a TaskCompletionSource with RunContinuationsAsynchronously, awaited on the stand-in and completed from the main thread: "
-                    + $"one post to the stand-in, no pool hop; same {ProbeWindow.TotalMilliseconds:F0} ms gap. idle minus this is the pool hop's share"),
-            ],
-            _ =>
-            [
-                new BenchRow("#575", "held", 0, "us", Stats.Compute(latency), latency.Length,
-                    $"every pool worker held, released {ReleaseAfter.TotalMilliseconds:F0} ms after CompleteHostCall; "
-                    + $"{beforeRelease} of {latency.Length} continuations ran before the release"),
-                new BenchRow("#575", "held-after-release", 0, "us", Stats.Compute(afterRelease), afterRelease.Length,
-                    "release of the gate to continuation, same repetitions"),
-            ],
-        };
+            throw new BenchSetupException($"#575 {name}: {NativeShellBridge.PendingHostCallCountForTests} host calls are still pending after the case");
+        return rows;
     }
 
     private readonly record struct Sample(long CompletedAt, long ReleasedAt, long ContinuationAt);
 
     private sealed class Pending
     {
+        /// <summary>Who owns the start of the call: <see cref="New"/> until the posted
+        /// callback claims it (<see cref="Started"/>) or the main thread gives up on it
+        /// (<see cref="Abandoned"/>). Only one compare-exchange from New can win.</summary>
+        public int State = New;
+        public const int New = 0;
+        public const int Started = 1;
+        public const int Abandoned = 2;
         public readonly ManualResetEventSlim Parked = new(false);
         public readonly ManualResetEventSlim Done = new(false);
         public readonly TaskCompletionSource<GeolocationStatus> Control =
@@ -160,30 +214,56 @@ internal static class HostCallHopBench
         bool control = mode == Mode.Control;
         Interlocked.Exchange(ref s_lastRequestId, 0);
         var pending = new Pending();
+        // The handshake on pending.State keeps the invariant that no repetition leaves a
+        // host call registered, or an await running, once it returns or throws:
+        // - The callback starts the call only if it moves State from New to Started. If
+        //   the main thread got there first (Abandoned), the callback returns without
+        //   calling anything, however late the stand-in runs it; SingleThreadContext
+        //   still runs queued callbacks after Dispose, so this check is what stops them.
+        // - When the main thread's wait for Parked times out, it tries New to Abandoned.
+        //   Winning means no call was or will be started: nothing to answer, so it can
+        //   throw the setup check. Losing means the callback holds Started and is starting
+        //   the call; the main thread waits for Parked again and goes on as usual.
+        // - From Parked on, every check runs inside the try, whose finally answers a call
+        //   that was not answered yet, so a failed check cannot leave the call parked.
+        // - If the callback holds Started but does not park within a second bound, the
+        //   call may or may not be registered and its id may not be known, so the main
+        //   thread cannot answer it. That is not a setup check: it throws an
+        //   InvalidOperationException, which Program does not catch per case, so the bench
+        //   exits 4 and no later case runs beside the stray call.
         renderThread.Post(static state =>
         {
             var (b, p, c) = ((NativeShellBridge, Pending, bool))state!;
+            if (Interlocked.CompareExchange(ref p.State, Pending.Started, Pending.New) != Pending.New)
+                return;
             p.Awaiting = c ? AwaitControl(p) : AwaitOnRenderThread(b, p);
             p.Parked.Set();
         }, (bridge, pending, control));
 
         if (!pending.Parked.Wait(StepBudget))
-            throw new BenchSetupException("#575 setup: the render-thread stand-in did not start the call within 5 s");
-        if (pending.Awaiting!.IsCompleted)
-            throw new BenchSetupException($"#575 setup: the call completed before the shell answered ({pending.Awaiting.Status})");
-        long id = Interlocked.Read(ref s_lastRequestId);
-        if (!control)
         {
-            if (id <= 0)
-                throw new BenchSetupException("#575 setup: HostCallBegin never saw the call");
-            if (NativeShellBridge.PendingHostCallCountForTests != 1)
-                throw new BenchSetupException($"#575 setup: {NativeShellBridge.PendingHostCallCountForTests} host calls pending, expected 1");
+            if (Interlocked.CompareExchange(ref pending.State, Pending.Abandoned, Pending.New) == Pending.New)
+                throw new BenchSetupException("#575 setup: the render-thread stand-in did not start the call within 5 s; the call was abandoned unstarted");
+            if (!pending.Parked.Wait(StepBudget))
+                throw new InvalidOperationException(
+                    "#575: the render-thread stand-in began the call after 5 s and did not park it within 5 s more, so the call cannot be answered");
         }
 
+        long id = Interlocked.Read(ref s_lastRequestId);
         PoolHold? hold = null;
         bool answered = false;
         try
         {
+            if (pending.Awaiting!.IsCompleted)
+                throw new BenchSetupException($"#575 setup: the call completed before the shell answered ({pending.Awaiting.Status})");
+            if (!control)
+            {
+                if (id <= 0)
+                    throw new BenchSetupException("#575 setup: HostCallBegin never saw the call");
+                if (NativeShellBridge.PendingHostCallCountForTests != 1)
+                    throw new BenchSetupException($"#575 setup: {NativeShellBridge.PendingHostCallCountForTests} host calls pending, expected 1");
+            }
+
             long released = 0;
             if (!held)
             {
