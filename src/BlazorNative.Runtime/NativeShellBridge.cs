@@ -462,10 +462,12 @@ public sealed class NativeShellBridge : IMobileBridge
     /// <paramref name="markDispatch"/> is false only for a notice .NET sends itself, through
     /// <see cref="SendNotice"/>: that is not a shell call the handler began, so it must never
     /// mark the dispatch (16.7). Every capability call keeps the default.
-    /// <paramref name="resumeOnCaller"/> is false only for that same notice: its observer,
-    /// <see cref="AwaitNotice"/>, must run off the render thread, so the result resumes on
-    /// the pool. Every capability call keeps the default and resumes on its caller's
-    /// context (#575).</summary>
+    /// <paramref name="resumeOnCaller"/> is false only for that same notice, so a notice
+    /// never posts to its sender's context: a late answer or a timeout resumes on the pool,
+    /// and an answer inside begin, as the shipping shells give, completes the await
+    /// synchronously, so <see cref="AwaitNotice"/> runs inline on the sending thread and
+    /// nothing is posted. Every capability call keeps the default and resumes on its
+    /// caller's context (#575).</summary>
     private static async ValueTask<HostCallResult> InvokeHostCallAsync(
         HostCallOp op, string argsJson, CancellationToken ct, bool markDispatch = true,
         bool resumeOnCaller = true)
@@ -510,8 +512,9 @@ public sealed class NativeShellBridge : IMobileBridge
         }, (id, tcs, ct));
 
         // #575: a capability call resumes on its caller's context. A notice passes
-        // resumeOnCaller false: a notice sent on the render thread would otherwise resume
-        // there, and after shutdown that post is dropped with its timeout warning.
+        // resumeOnCaller false, so it never posts to its sender's context: a late answer on
+        // a notice sent from the render thread would otherwise post there, and after
+        // shutdown that post is dropped with its timeout warning.
         HostCallResult result = await tcs.Task.ConfigureAwait(resumeOnCaller);
         // #201 developer trace (Debug, IsEnabled-guarded) — the capability round-trip.
         // op + request id + the terminal wire status ONLY; never PayloadJson, which can
@@ -676,8 +679,11 @@ public sealed class NativeShellBridge : IMobileBridge
     {
         try
         {
-            // Off the render thread on purpose since 16.7: SendNotice passes resumeOnCaller
-            // false, so the call completes on the pool, and this await stays there.
+            // A notice never posts to its sender's context: SendNotice passes resumeOnCaller
+            // false, so a late answer or a timeout resumes on the pool and this await stays
+            // there. An answer inside begin, as the shipping shells give, completes the call
+            // synchronously, so this runs inline on the sending thread, which for BackState
+            // is the render thread, as before #575; nothing is posted.
             await call.ConfigureAwait(false);
         }
         catch (OperationCanceledException)

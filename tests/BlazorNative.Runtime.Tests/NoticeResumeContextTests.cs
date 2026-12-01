@@ -7,11 +7,14 @@ namespace BlazorNative.Runtime.Tests;
 // Phase 19.4, #575 — a notice .NET sends itself does not resume on the sender's context.
 //
 // Since #575 a capability call resumes on its caller's context. A notice is the
-// exception: NativeNavigationManager sends BackState on the render thread, inside the
-// navigation swap and the replacing-mount unit, and the notice's observer, AwaitNotice,
-// must stay off the render thread. If the notice resumed on the render thread, a shell
-// that answers after begin would post the observer there; after shutdown that post is
-// dropped, with the "not answered within" warning and the timeout's disposal.
+// exception, and its invariant is that it never posts to its sender's context: a late
+// answer or a timeout resumes on the pool. NativeNavigationManager sends BackState on the
+// render thread, inside the navigation swap and the replacing-mount unit. If the notice
+// resumed on its sender's context, a shell that answers after begin would post the
+// observer, AwaitNotice, to the render thread; after shutdown that post is dropped, with
+// the "not answered within" warning and the timeout's disposal. An answer inside begin,
+// as the shipping shells give, completes the call synchronously, so AwaitNotice runs
+// inline on the sending thread and nothing is posted; that was so before #575 too.
 //
 // Each fact sends a BackState notice from inside a single-threaded SynchronizationContext
 // stand-in that counts every post it gets, and answers or times it out from elsewhere:
@@ -31,7 +34,10 @@ namespace BlazorNative.Runtime.Tests;
 //   - the real render thread. RenderThreadDispatcher's context is a different type from
 //     the stand-in; its post-after-shutdown drop is pinned by ShutdownQuiescenceTests;
 //   - FaultNotice and BackUnhandled. They share SendNotice with BackState, so one op
-//     stands for the three.
+//     stands for the three;
+//   - an answer inside begin, the shipping shells' path. AutoCompleteHostCall is off in
+//     both facts; that path posts nothing by construction and runs the observer inline
+//     on the sender.
 // ─────────────────────────────────────────────────────────────────────────────
 
 [Collection(PoolStarvationCollection.Name)]
