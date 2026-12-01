@@ -2,66 +2,46 @@
 
 **Last session:** 2026-12-01
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
-**Phase:** 19.3, Baseline run and report, `[status: complete]`, merged to `main` as `00071128` (PR #749) on 2026-12-01. Next is 19.4, Performance fixes, `[status: pending]`, with no design spec and no plan yet.
-**Branch:** `feat/19.4-performance-fixes`, cut from `main` at `00071128`. It holds only this handoff; 19.4's work goes on it. Another worktree may hold that branch name; if so, work under a local alias and push with `git push origin HEAD:feat/19.4-performance-fixes`.
-**Frozen measurement head:** `perf/19.3-head` at `8e015ffd`. Never move it; the 19.3 report's data is tied to it.
-**Backport branch:** `perf/v0.15.0-marks` at `c34a5dfc`, which adds the `-PciAbi` port. It is never merged and has no PR.
-**Next step:** `resume-work`, then `start-next-phase`, which routes 19.4 to brainstorming because it has no design spec.
+**Phase:** 19.4, Performance fixes, `[status: active]`. The design is approved, the plan is approved, and execution has not started.
+**Branch:** `feat/19.4-performance-fixes`. Another worktree holds that branch name, so work detached at the branch tip and push with `git push origin HEAD:feat/19.4-performance-fixes`.
+**Spec:** `docs/superpowers/specs/2026-12-01-phase-19.4-design.md` (approved 2026-12-01).
+**Plan:** `docs/superpowers/plans/2026-12-01-phase-19.4-performance-fixes.md` (owner confirmed 2026-12-01). No task is started and every box is unticked.
+**Frozen measurement head:** `perf/19.3-head` at `8e015ffd`. Never move it.
+**Next step:** subagent-driven execution of the plan, from Task 1.
 
 ## Current Position
 
-- **The 19.3 report** is `docs/plans/2026-11-30-phase-19.3-perf-report.md`, and **the record** is `docs/plans/2026-11-30-phase-19.3-record.md`. The data is under `docs/plans/perf-data/2026-11-30-phase-19.3/`: `ci-1/`, `ci-2/`, `phone/`, `bench/`, `net10/` and the generated `analysis.md`.
-- **Verdicts:** no Android regression. iOS `dispatch` `total` and `click_to_content` `total` regress in both CI runs and are `provisional until 19.7`, tracked in #753. H1 is untested on Android, because the load range is under 2x, and does not hold on iOS.
-- **Standing costs, with proposed readings for 19.4 to decide:**
-  - #12, #13 and #575: accept as debt at realistic scale, each with caveats.
-  - #13 has a new finding: a tail insert is O(depth²), 16.1 ms per patch at depth 1000.
-  - #575's idle-pool hop, 145.634 microseconds or 0.87% of a frame, came from fixed-order blocks and is marked in the report as not order-controlled. The held-pool half of #575 is open.
-- **The PerfBench #575 case changed in #749's review**, after the frozen head:
-  - control and idle now run interleaved per repetition;
-  - per-repetition timings and order go to `hop-samples.csv` next to `bench.csv`;
-  - a late render-thread start can no longer leave a host call pending;
-  - a late continuation post to a closed stand-in is dropped and counted;
-  - the git call is bounded at 10 s;
-  - the case total is still 79.
-  - A smoke run on the final code gave idle minus control of about 147 microseconds. It is not committed data.
-- **The issue comments** on #12, #13 and #575, and the #753 body, now link the report at `00071128`. The #575 comment carries the order caveat.
-- **The .NET 10 run of HEAD could not build** (#752), so the iOS rows cannot yet be split into an SDK effect and a framework effect.
-- **The .NET asserted count** is 3048.
-- **Lanes at #749's merge head `92725b0a`:** every check green. CodeRabbit approved after six findings were fixed, all in the PR. The iOS simulator lane needed two reruns on earlier heads:
-  - #453 recurred: the LAContext cold start took 41.6 s.
-  - Once the runner lost its simulator destination ("Unable to find a device matching the provided destination specifier"). That was seen once; no issue is filed. File one if it recurs.
-
-## Decisions (owner)
-
-- 2026-11-30: freeze `perf/19.3-head` despite two pre-existing lane flakes. They are fixed in 19.6: #750, a GeneratorRunTests flake, and #395, the iOS split-line count.
-- 2026-11-30 and 2026-12-01: the phone pass's deviations are all accepted and recorded.
-- 2026-12-01: close #751 as superseded by #749.
-- 2026-12-01: CodeRabbit's fixed-order finding: fix the bench, keep the frozen 19.3 data with a caveat, and re-measure in 19.4. The analysis text was corrected to say the phone voids only a candidate; the verdict logic was kept.
+- **Owner's choices, 2026-12-01:**
+  - fix all three issues, none accepted as debt:
+    - #12: index the slot buckets by component;
+    - #13: early exit in `HasHostViewsAfter`, with no memoization;
+    - #575: option A, drop `ConfigureAwait(false)` along the host-call chain;
+  - #752 stays out of 19.4;
+  - the #575 behaviour change, that blocking the render thread on a capability call now deadlocks, is documented in XML remarks and a commit-body note, and ships as a `fix:` with no breaking marker.
+- **The #575 re-measure with the interleaved bench is done,** at `2693e0ee`:
+  - idle minus control by medians is 150.5 µs, 0.90% of a frame;
+  - the paired median is 141.5 µs: 146.7 µs with control first, 140.8 µs with idle first;
+  - held pool: 0 of 200 continuations ran before the release;
+  - the data is committed at `docs/plans/perf-data/2026-12-01-phase-19.4/before/`.
+- **The pass criteria** for the after-measure, and the merge gate, are in the spec's "Pass criteria" and "Merge gate" paragraphs.
 
 ## Open Decisions
 
-- 19.4 decides the #12, #13 and #575 verdicts, each fixed or kept as owner-accepted debt with its measured cost. iOS regressions (#753) are worked only after 19.7 confirms them.
+- None. A shutdown test that has to change in Task 3 goes to the owner (see the plan's Global Constraints).
 
 ## Blockers
 
 - None.
 
-## For 19.4
-
-- Re-measure #575's idle-pool hop with the interleaved bench, `dotnet run --project tests/BlazorNative.PerfBench -c Release -- --out <dir outside the repo>`, before deciding it.
-- #13's tail insert is O(depth²): weigh it in the #13 verdict.
-- #752 blocks any SDK-versus-framework split.
-- #754 should be done on the next phone pass.
-- #453 should be fixed in 19.6: the LAContext warm-up can exceed 40 s on the simulator runner.
-
 ## Recommended Next Step
 
-1. `resume-work`, then `start-next-phase` for 19.4. It routes to brainstorming because 19.4 has no design spec. Then writing-plans, list-phase-assumptions and subagent-driven execution.
-2. Standing rules:
+1. `resume-work`, then `start-next-phase`. The phase is active with a plan, so `list-phase-assumptions` comes next. The owner already confirmed the plan on 2026-12-01, so go straight to `superpowers:subagent-driven-development` from Task 1.
+2. Every dispatch names its model: Tasks 1 and 2 on sonnet, Task 3 on opus. Tasks 4 and 5 are the controller's.
+3. Standing rules:
    - no Claude signature, `Co-Authored-By` trailer or session link;
    - no closing keywords unless intended;
    - ask with AskUserQuestion, giving options with one marked (Recommended);
-   - execution is subagent-driven, and every dispatch names a model;
-   - subagents never dispatch CI or run test suites in parallel;
+   - subagents never dispatch CI and never run test suites in parallel;
    - never `pkill -f`, and never `&` in Bash;
-   - run one `dotnet test` at a time.
+   - run one `dotnet test` at a time;
+   - iOS regressions (#753) are worked only after 19.7 confirms them.
