@@ -115,6 +115,10 @@ see the measurement in
 [`docs/plans/2026-09-27-phase-16.3-record.md`](https://github.com/MarcelRoozekrans/BlazorNative/blob/main/docs/plans/2026-09-27-phase-16.3-record.md).
 There is no back-pressure and no timeout; the next event simply waits as long as you do.
 
+Blocking on a capability call (camera, geolocation, biometrics, secure storage or
+notifications) is worse than slow: it deadlocks. The call's result resumes on the render
+thread, the thread you are blocking, so the wait never ends.
+
 ```csharp bn-sample=statements
 // Anti-pattern — never do this inside a handler. It blocks the render thread until the
 // work finishes, and the dispatch lane — and every event queued behind it — wait with it.

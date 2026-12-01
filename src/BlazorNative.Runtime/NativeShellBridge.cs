@@ -348,7 +348,8 @@ public sealed class NativeShellBridge : IMobileBridge
                 pending.TrySetCanceled(token);
         }, (id, tcs, ct));
 
-        // Kept by #575: HttpClient's own awaits resume on the pool, so this one would not change a fetch result.
+        // Kept: fetch is out of #575's scope; this await still sends the result through a pool thread
+        // before BridgeHttpHandler's await posts it back. See #755.
         return await tcs.Task.ConfigureAwait(false);
     }
 
