@@ -40,6 +40,7 @@
 - After #749 merges, re-point the report links in the comments on #12, #13, #575 and #753 from `blob/d26ccf9d…` to the merged commit on main.
 - #752 blocks any SDK-versus-framework split.
 - #754 should be done on the next phone pass.
+- Re-measure #575's idle-pool hop with the interleaved bench before deciding it. The 19.3 figure, 145.634 microseconds, came from fixed-order blocks.
 
 ## Recommended Next Step
 
