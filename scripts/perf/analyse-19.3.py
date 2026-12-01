@@ -497,7 +497,7 @@ def git(*args):
 def script_identity():
     path = os.path.abspath(__file__)
     with open(path, "rb") as f:
-        body = f.read()
+        body = lf(f.read())
     blob = hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest()
     here = os.path.dirname(path)
     commit = git("-C", here, "log", "-1", "--format=%H", "--", path)
@@ -563,9 +563,15 @@ def check_same_builds(inputs, phone_inputs=None):
     return notes
 
 
+def lf(body):
+    """body with every CRLF turned into LF, as git stores a text=auto file, so a hash does not depend on the checkout."""
+    return body.replace(b"\r\n", b"\n")
+
+
 def sha256(path):
+    """SHA-256 of the file's content with CRLF normalised to LF: a Windows copy and a clean checkout hash the same."""
     with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
+        return hashlib.sha256(lf(f.read())).hexdigest()
 
 
 def analyse(root, shown_root=None):
@@ -971,6 +977,14 @@ def self_test():
         eq("analyse unavailable q1 load is ignored", unav_q1[2], [("android", "holds"), ("ios", "holds")])
         extra = run(tree("extra", ci(same, same), extra_proc_row=True))
         eq("analyse extra per-process summary row", extra[0].startswith("SetupError: summary.md self-check failed"), True)
+        # A Windows copy of a file and a clean LF checkout of it hash the same; a real content change does not.
+        crlf, lfile, other = (os.path.join(tmp, n) for n in ("crlf.json", "lf.json", "other.json"))
+        for path, body in ((crlf, b'{\r\n  "sdk": "11.0.100"\r\n}\r\n'), (lfile, b'{\n  "sdk": "11.0.100"\n}\n'), (other, b'{\n  "sdk": "11.0.101"\n}\n')):
+            with open(path, "wb") as f:
+                f.write(body)
+        eq("hash CRLF equals LF", sha256(crlf), sha256(lfile))
+        eq("hash LF is the plain SHA-256", sha256(lfile), hashlib.sha256(b'{\n  "sdk": "11.0.100"\n}\n').hexdigest())
+        eq("hash content change differs", sha256(lfile) != sha256(other), True)
     finally:
         shutil.rmtree(tmp)
 
