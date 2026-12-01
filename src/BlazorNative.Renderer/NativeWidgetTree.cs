@@ -189,8 +189,11 @@ internal sealed class NativeWidgetTree
     /// Complexity: O(subtree slots) per call — each component slot before
     /// <paramref name="slotIndex"/> is expanded recursively (acyclic by
     /// Blazor's tree guarantee, so termination is safe). Called once per
-    /// mid-list insert. RE-LEDGERED — Phase 4.2 triage item 6 (ledger of
-    /// record: docs/plans/2026-07-11-phase-4.2-hardening-triage.md): memoize
+    /// mid-list insert. The tail-insert check (HasHostViewsAfter) no longer
+    /// calls this over later slots: it stops at the first later host view and
+    /// never expands later subtrees (#13). RE-LEDGERED — Phase 4.2 triage
+    /// item 6 (ledger of record:
+    /// docs/plans/2026-07-11-phase-4.2-hardening-triage.md): memoize
     /// per-diff only when a mid-list-insert-heavy profile makes this
     /// measurable.</summary>
     public int TranslateToViewIndex(int componentId, int? parentNodeId, int slotIndex)
@@ -202,6 +205,7 @@ internal sealed class NativeWidgetTree
         for (var i = 0; i < upTo; i++)
         {
             var slot = slots[i];
+            SlotsVisitedForTests++;
             viewIndex += slot.Kind switch
             {
                 SlotKind.Component => RootViewCount(slot.ComponentId),
@@ -213,6 +217,11 @@ internal sealed class NativeWidgetTree
         }
         return viewIndex;
     }
+
+    /// <summary>Test seam: slots examined by <see cref="TranslateToViewIndex"/>
+    /// and by the tail-insert scan, one per slot. Tests reset it to 0 before
+    /// the call they measure.</summary>
+    internal long SlotsVisitedForTests { get; set; }
 
     /// <summary>How many host views a component contributes at its parent's
     /// level: its root-level node slots plus, recursively, the root views of
@@ -249,13 +258,24 @@ internal sealed class NativeWidgetTree
 
     /// <summary>Whether any host view sits AFTER the given slot position in
     /// the shared host container (own bucket, then — for root-level buckets —
-    /// the enclosing component-slot chain).</summary>
+    /// the enclosing component-slot chain). Stops at the first later view: a
+    /// node slot, or a component slot whose subtree has a root view. It never
+    /// counts views, so later subtrees are not expanded past that first hit.</summary>
     private bool HasHostViewsAfter(int componentId, int? parentNodeId, int slotIndex)
     {
-        var total = TranslateToViewIndex(componentId, parentNodeId, int.MaxValue);
-        var before = TranslateToViewIndex(componentId, parentNodeId, slotIndex);
-        if (total > before)
-            return true;
+        if (_slotLists.TryGetValue(SlotKey(componentId, parentNodeId), out List<Slot>? slots))
+        {
+            for (var i = Math.Max(slotIndex, 0); i < slots.Count; i++)
+            {
+                var slot = slots[i];
+                SlotsVisitedForTests++;
+                if (slot.Kind == SlotKind.Node)
+                    return true;
+                if (slot.Kind == SlotKind.Component && HasAnyRootView(slot.ComponentId))
+                    return true;
+                // Markup slots own no host view — skipped.
+            }
+        }
         // An element bucket IS the complete host container — stop here.
         if (parentNodeId is not null)
             return false;
@@ -276,6 +296,25 @@ internal sealed class NativeWidgetTree
             return false;
         }
         return HasHostViewsAfter(parent.ParentComponentId, parent.ParentNodeId, slotPos + 1);
+    }
+
+    /// <summary>True as soon as the component contributes one root-level host
+    /// view: a node slot, or a component slot that itself has a root view.
+    /// Markup slots count as nothing, so a component holding only markup or
+    /// empty components answers false.</summary>
+    private bool HasAnyRootView(int componentId)
+    {
+        if (!_slotLists.TryGetValue(SlotKey(componentId, null), out List<Slot>? slots))
+            return false;
+        foreach (var slot in slots)
+        {
+            SlotsVisitedForTests++;
+            if (slot.Kind == SlotKind.Node)
+                return true;
+            if (slot.Kind == SlotKind.Component && HasAnyRootView(slot.ComponentId))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Host child index at which the component's root-level views
