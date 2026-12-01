@@ -851,13 +851,14 @@ public sealed class PerfCollectorTests
     {
         string yml = File.ReadAllText(Path.Combine(BnRepo.Root(), ".github", "workflows", "perf.yml"));
         const string Template = "name: perf-apk-arm64-${{ matrix.side }}";
-        Assert.Contains(Template, yml);
         // The sides are the "- side: x" matrix entries of the build-android-arm64 job, up to the next job.
         int start = yml.IndexOf("\n  build-android-arm64:", StringComparison.Ordinal);
         Assert.True(start >= 0, "perf.yml has no build-android-arm64 job");
         System.Text.RegularExpressions.Match next = System.Text.RegularExpressions.Regex.Match(yml[(start + 1)..], @"\n  [A-Za-z0-9_-]+:\s*\n");
         string job = next.Success ? yml.Substring(start, next.Index + 1) : yml[start..];
         string[] matrix = [.. System.Text.RegularExpressions.Regex.Matches(job, @"- side:\s*(\S+)").Select(m => m.Groups[1].Value)];
+        // The upload name is the arm64 job's own, not some other job's in the same file.
+        Assert.Contains(Template, job);
         string[] expected = [.. matrix.Select(side => Template["name: ".Length..].Replace("${{ matrix.side }}", side))];
 
         // Read the way the wrapper does, through @(): the nested shape of `return , @(...)` has one element.
@@ -877,8 +878,11 @@ public sealed class PerfCollectorTests
         JsonElement[] r = await RunAsync("common", new Call("Get-LoadSample", "windows"), new Call("Get-HostPlatform"));
 
         Assert.Equal("unavailable: no load average on Windows", r[0].GetString());
-        // The default platform is decided without throwing, on this host.
-        Assert.Contains(r[1].GetString(), new[] { "linux", "macos", "windows" });
+        // The default platform is this host's OS, so the sampler picks the right branch on every host.
+        string host = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ? "windows"
+            : System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX) ? "macos"
+            : "linux";
+        Assert.Equal(host, r[1].GetString());
     }
 
     // An unexpected error text, as the owner's Windows pass produced, must stay one line and bounded.
