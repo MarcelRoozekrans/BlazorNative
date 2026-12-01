@@ -206,4 +206,97 @@ collection's error is the one reported. Click blocks are 5 clicks by default
 (`-Clicks`), and there are `ceil(Runs / Clicks) + 1` blocks after the warm-up block 0, so `runs=20` gives
 25 samples per side from 5 measured processes. Before every collector call it appends one line to
 `<Out>/load.txt`: the UTC time, side, kind, run, and the host's load average, `/proc/loadavg` on Linux and
-`sysctl -n vm.loadavg` on macOS. The parser ignores files at the root of `<Out>`.
+`sysctl -n vm.loadavg` on macOS. Windows has no load average, and none is made up from CPU use, so a Windows
+host writes `load=unavailable: no load average on Windows`. Any other `unavailable` reason is collapsed to one
+line of at most 200 characters, so every entry stays one line. The parser ignores files at the root of `<Out>`.
+
+## Phone run
+
+`scripts/perf/phone-run.ps1` is the one-command pass for a real Android phone. It downloads the arm64 APKs
+a `perf.yml` run built for both sides, installs them, runs `interleave.ps1` (`q1,boot,click`, 30 runs) and
+PerfReport, and writes `device.txt`. The session that prepared it never touches the phone: the owner runs it.
+
+The wrapper's device steps, steps 3 to 7 in `phone-run.ps1`, have never run against a phone: device selection and the `arm64-v8a` check, the uninstall, install and battery whitelist, the `interleave.ps1` call, PerfReport and `device.txt`. Task 4's dry run stopped at `PHONE RUN FAILED: no device attached`, and the 19.3 phone passes ran `interleave.ps1` directly, outside the wrapper. Tracked in #754. Treat the first pass through it as the proof, and fix whatever breaks.
+
+### Prerequisites
+
+- pwsh 7, `adb` on PATH, `gh` logged in (`gh auth status`), the .NET SDK 11.
+- A clone checked out at the run's head commit (the run's `head_sha`), so PerfReport and the scripts match
+  the APKs.
+- The id of a `perf.yml` run whose `build-android-arm64 head` and `build-android-arm64 v015` jobs passed.
+
+### Phone setup
+
+1. Developer options on, USB debugging on, and the RSA prompt accepted for this PC.
+2. Stay awake while charging on.
+3. Screen unlocked, on charge, and nothing else running.
+
+The wrapper is meant to take care of the rest on the phone, though this has not yet run on one (#754). It uninstalls earlier builds of the four packages
+(`io.blazornative.shell`, `io.blazornative.shell.test`, `io.blazornative.shell.v015`,
+`io.blazornative.shell.v015.test`) before it installs, because `adb install -r` fails across debug keys with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`. After the install it runs `adb shell dumpsys deviceidle whitelist +<package>`
+for all four, which takes them out of battery optimisation, and fails if any call fails. You need not set
+either by hand. The uninstall removes those apps' data from the phone.
+
+The phone must report `arm64-v8a` in `ro.product.cpu.abilist`; the wrapper refuses one that does not.
+
+### The command
+
+```
+pwsh scripts/perf/phone-run.ps1 -RunId <id>
+```
+
+Optional: `-Serial <adb serial>` when more than one device is attached (without it, two devices fail the
+run), and `-Out <dir>` (default `./perf-phone-<id>`). The wrapper builds PerfReport first and refuses an
+`-Out` that already exists and is not empty.
+
+### Expected duration
+
+The only phone timings are the owner's two 19.3 passes, which ran `interleave.ps1` directly with the `boot`
+and `click` phases at `-Runs 20`, without q1 and outside the wrapper. In their `load.txt`
+(`docs/plans/perf-data/2026-11-30-phase-19.3/phone/pass-*/load.txt`), the first boot line to the last
+click-process line runs from 18:16:49 to 18:18:42 in pass 1 and from 18:22:12 to 18:24:06 in pass 2,
+1 min 53 s and 1 min 54 s at 20 runs. That leaves out the last click process, which starts at that last line, and the
+install. The emulator's figure: the Collect step of the `emulator` job in perf.yml run 45211320588 took
+7 min 43 s at `runs=20` with all three phases. Expect the wrapper's 30 runs with q1 to take longer than the
+owner's passes, plus the download, uninstall and installs. Record the real time from the first wrapper run.
+
+### What to send back
+
+The whole `<Out>` folder: `data/` (the logs and `load.txt`), `report/`, `apk/*/meta.json` and `device.txt`.
+
+### Failures
+
+The last line says which way it went: `PHONE RUN PASSED: <out>` or `PHONE RUN FAILED: <reason>`. The reason
+names the step: a missing tool, the PerfReport build, a download or artifact check, the device (none attached,
+several attached, no arm64-v8a), an uninstall, an install, the battery whitelist, `interleave.ps1` or PerfReport.
+`PerfReport exited with N` means the gate failed, because the build is checked before any phone step.
+
+A failed run leaves its `-Out` behind, and the wrapper refuses to start in a folder that is not empty
+(`PHONE RUN FAILED: <out> exists; pass a new -Out or remove it`): a run is repeated whole, never spliced. Fix
+the cause, then run again with a new `-Out` or after removing the old folder. Do not rerun with a weaker
+check: no lower `-Runs`, no skipped phase and no edited `meta.json`. A gate failure (PerfReport exits 1) is a
+result too: send the folder back as it is.
+
+## Cost harness
+
+`tests/BlazorNative.PerfBench` is phase 19.3's .NET cost harness for #12, #13 and #575. It runs on a host, not
+on a device, and measures HEAD only.
+
+```
+dotnet run --project tests/BlazorNative.PerfBench -c Release -- --out <dir>
+dotnet run --project tests/BlazorNative.PerfBench -c Release -- --count-scale
+```
+
+`--out <dir>` runs every case and writes `<dir>/bench.csv`, `<dir>/bench.md` and `<dir>/hop-samples.csv` (the #575 cases' per-repetition timings and pair order). `--count-scale` only counts
+the realistic scale from the sample app and prints it; every full run does that count first. Run it in
+Release on a quiet host. The exit codes, as the header of `Program.cs` documents them:
+
+- 0: every case ran and every setup check passed.
+- 1: a setup check failed. That case prints no numbers, and the others still run. A Debug build also exits 1.
+- 2: bad arguments.
+- 3: the whole bench passed its 10-minute deadline.
+- 4: an unexpected error in a case or while writing the output. The output may be missing or partial.
+
+`--count-scale` uses the same codes: 0 counted, 1 the count's setup check failed, 3 the deadline passed and
+4 an unexpected error.

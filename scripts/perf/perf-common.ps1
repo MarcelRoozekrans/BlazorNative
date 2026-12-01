@@ -239,3 +239,75 @@ function Select-RunningAppJobs {
     $label = 'UIKitApplication:' + [regex]::Escape($BundleId) + '\['
     return @($Lines | Where-Object { $_ -match ('^\s*\d+\s+\S+\s+' + $label) })
 }
+
+# Task 19.3: the phone wrapper's pure checks. The artifacts build-android-arm64 in perf.yml uploads, one per
+# side, in the order the wrapper downloads them: head first, then v015. One list gives the artifact name and
+# its side, so the wrapper has no second table. PerfCollectorTests pins the names to perf.yml and the
+# shape, a flat array the wrapper's @() keeps at two elements, which a `return , @(...)` would nest into one.
+function Get-PhoneArtifacts {
+    return @(
+        [pscustomobject]@{ Name = 'perf-apk-arm64-head'; Side = 'head' },
+        [pscustomobject]@{ Name = 'perf-apk-arm64-v015'; Side = 'v015' })
+}
+
+# The phone must run arm64-v8a code: the shells carry only the arm64 runtime. $AbiList is the comma-separated
+# ro.product.cpu.abilist. Returns the error, or $null.
+function Test-PhoneAbiList {
+    param([string]$AbiList)
+    $abis = @(([string]$AbiList).Split(',') | ForEach-Object { $_.Trim() })
+    if ($abis -contains 'arm64-v8a') { return $null }
+    return "the phone's ABI list '$AbiList' does not hold arm64-v8a, so the arm64 APKs cannot load on it"
+}
+
+# A downloaded side directory is usable when it holds app.apk, test.apk and a meta.json with a valid sdk and
+# commit (the rule the parser applies, Test-MetaValue). Returns the error, or $null.
+function Test-PhoneArtifactDir {
+    param([string]$Dir, [string]$Side)
+    foreach ($f in 'app.apk', 'test.apk', 'meta.json') {
+        if (-not (Test-Path -LiteralPath (Join-Path $Dir $f) -PathType Leaf)) { return "side ${Side}: $f is missing from $Dir" }
+    }
+    try { $meta = Get-Content -LiteralPath (Join-Path $Dir 'meta.json') -Raw | ConvertFrom-Json }
+    catch { return "side ${Side}: meta.json is not valid JSON: $($_.Exception.Message)" }
+    foreach ($k in 'sdk', 'commit') {
+        $value = $null
+        if ($null -ne $meta -and $meta.PSObject.Properties.Name -contains $k) { $value = [string]$meta.$k }
+        $err = Test-MetaValue $k $value
+        if ($err) { return "side ${Side}: meta.json $k is bad: $err" }
+    }
+    return $null
+}
+
+# An unavailable reason as one line: CR, LF and whitespace runs collapse to one space, and the text is capped
+# at $Max characters, so an unexpected error can never break load.txt's one-line-per-entry format.
+function Format-UnavailableReason {
+    param([string]$Reason, [int]$Max = 200)
+    $one = ([regex]::Replace([string]$Reason, '\s+', ' ')).Trim()
+    if ($one.Length -eq 0) { $one = 'unknown' }
+    if ($one.Length -gt $Max) { $one = $one.Substring(0, $Max).TrimEnd() + '...' }
+    return "unavailable: $one"
+}
+
+function Get-HostPlatform {
+    # Windows PowerShell 5.1 (Desktop) is Windows only and has no $IsWindows or $IsMacOS, which StrictMode
+    # makes an error; the variables are read only on PowerShell 6+.
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return 'windows' }
+    if ($IsWindows) { return 'windows' }
+    if ($IsMacOS) { return 'macos' }
+    return 'linux'
+}
+
+# The host's load average as one line: /proc/loadavg on Linux, vm.loadavg on macOS. Windows has no load
+# average and none is faked from CPU use: the 1-minute field is what H1 reads, so it says so. Never throws:
+# a missing sample is written as `unavailable` with a one-line reason, and does not stop a collection.
+# -Platform is windows, macos or linux, defaulting to the host's, so a fact reaches each branch anywhere.
+function Get-LoadSample {
+    param([string]$Platform = (Get-HostPlatform))
+    try {
+        if ($Platform -eq 'windows') { return 'unavailable: no load average on Windows' }
+        if (Test-Path -LiteralPath '/proc/loadavg') { return (Get-Content -LiteralPath '/proc/loadavg' -TotalCount 1).Trim() }
+        $out = & sysctl -n vm.loadavg 2>&1
+        if ($LASTEXITCODE -eq 0) { return ((@($out) -join ' ').Trim()) }
+        return Format-UnavailableReason "sysctl exit $LASTEXITCODE"
+    }
+    catch { return Format-UnavailableReason $_.Exception.Message }
+}

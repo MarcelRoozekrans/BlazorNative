@@ -15,6 +15,11 @@
 #   validate       checks the inputs (runs 20 to 50) and turns metrics into phases.
 #   publish-so     [head, v015] windows: the linux-bionic-x64 .so, as android-instrumented.yml.
 #   build-android  [head, v015] ubuntu: Gradle assembles the app and test APKs with the .so.
+#   publish-so-arm64, build-android-arm64
+#                  [head, v015] the same two steps for linux-bionic-arm64 with -PciAbi=arm64-v8a.
+#                  They exist for the owner's phone pass: they feed no CI lane (neither emulator
+#                  nor simulator needs them) and the phone wrapper downloads perf-apk-arm64-head
+#                  and perf-apk-arm64-v015 (app.apk, test.apk, meta.json).
 #   build-ios      [head, v015] macos: publish, Yoga, XcodeGen and build-for-testing, as ios.yml.
 #   emulator       installs both sides, q1 per side, alternating boot runs and click
 #                  blocks, the parser; uploads perf-android.
@@ -318,6 +323,236 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: perf-apk-${{ matrix.side }}
+          path: ${{ runner.temp }}/perf-apk
+          if-no-files-found: error
+
+  # ── Android arm64: the linux-bionic-arm64 .so per side, for the phone pass ──
+  publish-so-arm64:
+    name: publish-so-arm64 ${{ matrix.side }}
+    needs: validate
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [head, v015]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.side == 'head' && github.sha || needs.validate.outputs.baseline_sha }}
+
+      - name: Pin HEAD's SDK (head_sdk input)
+        if: ${{ matrix.side == 'head' && inputs.head_sdk != '' }}
+        env:
+          HEAD_SDK: ${{ inputs.head_sdk }}
+        run: |
+          $j = Get-Content global.json -Raw | ConvertFrom-Json
+          $j.sdk.version = $env:HEAD_SDK
+          $j | ConvertTo-Json -Depth 5 | Set-Content global.json
+          Get-Content global.json
+
+      - name: Setup .NET SDK (the side's global.json)
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      - name: Setup JDK 25 (Temurin — sdkmanager)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Resolve toolchain paths (NDK root)
+        run: |
+          if (-not $env:ANDROID_HOME) { throw "ANDROID_HOME is not set on the runner image" }
+          "ANDROID_NDK_ROOT=$env:ANDROID_HOME\ndk\$env:NDK_PIN" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Check for pinned NDK on the runner image
+        id: check-ndk
+        run: |
+          $props = Join-Path $env:ANDROID_NDK_ROOT "source.properties"
+          $present = (Test-Path $props) -and
+            ((Get-Content $props -Raw) -match ('(?m)^\s*Pkg\.Revision\s*=\s*' + [regex]::Escape($env:NDK_PIN) + '\s*$'))
+          "present=$present" | Out-File $env:GITHUB_OUTPUT -Append
+          Write-Host "NDK $env:NDK_PIN preinstalled: $present"
+
+      - name: Cache NDK ${{ env.NDK_PIN }}
+        if: steps.check-ndk.outputs.present != 'True'
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.ANDROID_NDK_ROOT }}
+          key: ndk-${{ runner.os }}-${{ env.NDK_PIN }}
+
+      - name: Install NDK ${{ env.NDK_PIN }} (sdkmanager, on cache miss)
+        if: steps.check-ndk.outputs.present != 'True'
+        run: |
+          # A restore is reused only when it is the pinned revision, the check-ndk test; anything else
+          # at the path is removed and the pin installed.
+          $props = Join-Path $env:ANDROID_NDK_ROOT "source.properties"
+          $pattern = '(?m)^\s*Pkg\.Revision\s*=\s*' + [regex]::Escape($env:NDK_PIN) + '\s*$'
+          if ((Test-Path $props) -and ((Get-Content $props -Raw) -match $pattern)) { Write-Host "NDK $env:NDK_PIN restored from cache — skipping sdkmanager"; exit 0 }
+          if (Test-Path $env:ANDROID_NDK_ROOT) {
+            Write-Host "NDK at $env:ANDROID_NDK_ROOT is not revision $env:NDK_PIN — removing it before sdkmanager"
+            Remove-Item -LiteralPath $env:ANDROID_NDK_ROOT -Recurse -Force
+          }
+          $sdkmanager = Join-Path $env:ANDROID_HOME "cmdline-tools\latest\bin\sdkmanager.bat"
+          if (-not (Test-Path $sdkmanager)) { throw "sdkmanager not found at $sdkmanager" }
+          "y" | & $sdkmanager --install "ndk;$env:NDK_PIN"
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager failed to install ndk;$env:NDK_PIN (exit $LASTEXITCODE)" }
+
+      - name: Verify NDK revision pin
+        run: |
+          $props = Join-Path $env:ANDROID_NDK_ROOT "source.properties"
+          if (-not (Test-Path $props)) { throw "NDK $env:NDK_PIN missing at $env:ANDROID_NDK_ROOT" }
+          $pattern = '(?m)^\s*Pkg\.Revision\s*=\s*' + [regex]::Escape($env:NDK_PIN) + '\s*$'
+          if ((Get-Content $props -Raw) -notmatch $pattern) {
+            throw "NDK at $env:ANDROID_NDK_ROOT is not revision $env:NDK_PIN (source.properties mismatch)"
+          }
+          Write-Host "NDK revision $env:NDK_PIN verified at $env:ANDROID_NDK_ROOT"
+
+      - name: Publish linux-bionic-arm64
+        run: |
+          dotnet publish samples/BlazorNative.SampleApp -c Release -r linux-bionic-arm64 -tl:off -nologo
+          if ($LASTEXITCODE -ne 0) { throw "linux-bionic-arm64 publish failed (exit $LASTEXITCODE)" }
+
+      - name: Stage the .so, the route resource and meta.json
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'perf-so-arm64'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $so = 'samples/BlazorNative.SampleApp/bin/Release/net10.0/linux-bionic-arm64/publish/BlazorNative.Runtime.so'
+          # e_machine is the little-endian u16 at ELF offset 18: 0xB7 is AArch64, 0x3E is x86_64. A .so of
+          # another architecture would still build into an arm64-labelled APK that cannot load on the phone.
+          $head = [byte[]]::new(20)
+          $fs = [System.IO.File]::OpenRead((Resolve-Path $so).Path)
+          try { $n = $fs.Read($head, 0, 20) } finally { $fs.Dispose() }
+          $magic = '{0:X2}{1:X2}{2:X2}{3:X2}' -f $head[0], $head[1], $head[2], $head[3]
+          $machine = [int]$head[18] + 256 * [int]$head[19]
+          if ($n -lt 20 -or $magic -ne '7F454C46' -or $machine -ne 0xB7) {
+            Write-Host ("::error::$so is not an aarch64 ELF: read $n bytes, magic $magic, e_machine 0x{0:X}" -f $machine)
+            throw "the runtime .so is not an aarch64 ELF"
+          }
+          Write-Host "ELF e_machine 0xB7 (AArch64) verified"
+          Copy-Item samples/BlazorNative.SampleApp/bin/Release/net10.0/linux-bionic-arm64/publish/BlazorNative.Runtime.so $dir
+          Copy-Item src/BlazorNative.Jni/src/androidMain/res/raw/blazornative_routes.json $dir
+          # The side's SDK as the build used it, and its commit: the parser's meta.json.
+          $meta = [ordered]@{ sdk = (dotnet --version).Trim(); commit = (git rev-parse HEAD).Trim() } | ConvertTo-Json
+          [System.IO.File]::WriteAllText((Join-Path $dir 'meta.json'), $meta, (New-Object System.Text.UTF8Encoding($false)))
+          Get-ChildItem $dir | Format-Table Name, Length | Out-String | Write-Host
+          Get-Content (Join-Path $dir 'meta.json')
+
+      - name: Upload the side's .so
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-so-arm64-${{ matrix.side }}
+          path: ${{ runner.temp }}/perf-so-arm64
+          if-no-files-found: error
+
+  # ── Android arm64: the app and test APKs per side, for the phone pass ───────
+  build-android-arm64:
+    name: build-android-arm64 ${{ matrix.side }}
+    needs: [validate, publish-so-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: head
+            jdk: '25'
+            app_id: io.blazornative.shell
+          - side: v015
+            # The v0.15.0 tag's android-instrumented.yml sets up JDK 25 for sdkmanager and Gradle, as main's does.
+            jdk: '25'
+            app_id: io.blazornative.shell.v015
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.side == 'head' && github.sha || needs.validate.outputs.baseline_sha }}
+
+      - name: Setup JDK ${{ matrix.jdk }} (Temurin — Gradle daemon)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.jdk }}
+
+      - name: Download the side's .so
+        uses: actions/download-artifact@v8
+        with:
+          name: perf-so-arm64-${{ matrix.side }}
+          path: ${{ runner.temp }}/ci-so
+
+      - name: Place the generated deep-link route resource
+        run: |
+          # res/raw is generated, not committed, so the directory may not exist in a fresh checkout.
+          mkdir -p src/BlazorNative.Jni/src/androidMain/res/raw
+          cp "$RUNNER_TEMP/ci-so/blazornative_routes.json" src/BlazorNative.Jni/src/androidMain/res/raw/blazornative_routes.json
+
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-perf-arm64-${{ matrix.side }}-${{ runner.os }}-${{ hashFiles('src/BlazorNative.Jni/**/*.gradle.kts', 'src/BlazorNative.Jni/gradle/wrapper/gradle-wrapper.properties', 'src/BlazorNative.Jni/gradle.properties') }}
+
+      - name: Assemble the app and test APKs
+        working-directory: src/BlazorNative.Jni
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest -PperfOnly "-PciSoDir=$RUNNER_TEMP/ci-so" -PciAbi=arm64-v8a
+
+      - name: Stage the APKs and check their package ids
+        env:
+          APP_ID: ${{ matrix.app_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          out="$RUNNER_TEMP/perf-apk"
+          mkdir -p "$out"
+          app=(src/BlazorNative.Jni/build/outputs/apk/debug/*.apk)
+          tst=(src/BlazorNative.Jni/build/outputs/apk/androidTest/debug/*.apk)
+          if [ "${#app[@]}" -ne 1 ] || [ "${#tst[@]}" -ne 1 ]; then
+            echo "::error::expected one app and one test APK, got ${#app[@]} and ${#tst[@]}" >&2
+            find src/BlazorNative.Jni/build/outputs/apk -name '*.apk' >&2 || true
+            exit 1
+          fi
+          cp "${app[0]}" "$out/app.apk"
+          cp "${tst[0]}" "$out/test.apk"
+          cp "$RUNNER_TEMP/ci-so/meta.json" "$out/meta.json"
+          aapt2="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/aapt2"
+          got_app=$("$aapt2" dump packagename "$out/app.apk")
+          got_test=$("$aapt2" dump packagename "$out/test.apk")
+          echo "app=$got_app test=$got_test"
+          if [ "$got_app" != "$APP_ID" ] || [ "$got_test" != "$APP_ID.test" ]; then
+            echo "::error::side ${{ matrix.side }} must build $APP_ID and $APP_ID.test, got $got_app and $got_test" >&2
+            exit 1
+          fi
+          # Gradle stages the runtime as jniLibs/<abi>/libBlazorNative.Runtime.so (copyRuntimeSo renames it),
+          # so that is the entry the APK must list, and the x86_64 directory must be absent.
+          listing=$(unzip -l "$out/app.apk")
+          if ! grep -qE ' lib/arm64-v8a/libBlazorNative\.Runtime\.so$' <<<"$listing"; then
+            echo "::error::app.apk lacks lib/arm64-v8a/libBlazorNative.Runtime.so" >&2
+            grep ' lib/' <<<"$listing" >&2 || true
+            exit 1
+          fi
+          if grep -q ' lib/x86_64/' <<<"$listing"; then
+            echo "::error::app.apk holds a lib/x86_64/ entry; the arm64 build must be arm64-v8a only" >&2
+            grep ' lib/' <<<"$listing" >&2
+            exit 1
+          fi
+          ls -la "$out"; cat "$out/meta.json"
+
+      - name: Upload the side's APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-apk-arm64-${{ matrix.side }}
           path: ${{ runner.temp }}/perf-apk
           if-no-files-found: error
 

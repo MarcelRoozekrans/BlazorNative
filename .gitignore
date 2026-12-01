@@ -83,3 +83,4 @@ src/BlazorNative.Apple/DerivedData/
 
 # Test results and coverage reports
 TestResults/
+perf-phone-*/

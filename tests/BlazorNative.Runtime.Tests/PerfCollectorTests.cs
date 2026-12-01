@@ -784,4 +784,123 @@ public sealed class PerfCollectorTests
         Assert.Null(r[7].Error);
         Assert.Equal(["head", "v015"], Strings(r[8].Value));
     }
+
+    // The phone wrapper refuses a phone that cannot load the arm64 libraries before it installs anything.
+    [Fact]
+    public async Task PhoneAbiList_AcceptsArm64_AndRedsAnX86OrA32BitOnlyPhone()
+    {
+        JsonElement[] r = await RunAsync("common",
+            new Call("Test-PhoneAbiList", "arm64-v8a,armeabi-v7a,armeabi"),
+            new Call("Test-PhoneAbiList", "armeabi-v7a,armeabi"),
+            new Call("Test-PhoneAbiList", "x86_64"));
+
+        Assert.Equal(JsonValueKind.Null, r[0].ValueKind);
+        Assert.Contains("arm64-v8a", r[1].GetString());
+        Assert.Contains("x86_64", r[2].GetString());
+    }
+
+    [Fact]
+    public async Task PhoneArtifactDir_AcceptsACompleteSide_AndRedsAMissingFileOrABadMeta()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bn-phone-artifact-" + Guid.NewGuid().ToString("N"));
+        const string GoodMeta = "{\"sdk\":\"36\",\"commit\":\"abc1234\"}";
+        // name -> the file contents, null omits the file.
+        (string Name, string? App, string? Test, string? Meta)[] cases =
+        [
+            ("complete", "apk", "apk", GoodMeta),
+            ("no-app", null, "apk", GoodMeta),
+            ("no-test", "apk", null, GoodMeta),
+            ("no-meta", "apk", "apk", null),
+            ("bad-sdk", "apk", "apk", "{\"sdk\":\"1,0\",\"commit\":\"abc1234\"}"),
+            ("bad-commit", "apk", "apk", "{\"sdk\":\"36\",\"commit\":\"a|b\"}"),
+            ("no-commit", "apk", "apk", "{\"sdk\":\"36\"}"),
+            ("not-json", "apk", "apk", "this is not json"),
+        ];
+        try
+        {
+            foreach (var c in cases)
+            {
+                string d = Path.Combine(root, c.Name);
+                Directory.CreateDirectory(d);
+                if (c.App is not null) File.WriteAllText(Path.Combine(d, "app.apk"), c.App);
+                if (c.Test is not null) File.WriteAllText(Path.Combine(d, "test.apk"), c.Test);
+                if (c.Meta is not null) File.WriteAllText(Path.Combine(d, "meta.json"), c.Meta);
+            }
+
+            JsonElement[] r = await RunAsync("common",
+                [.. cases.Select(c => new Call("Test-PhoneArtifactDir", Path.Combine(root, c.Name), "head"))]);
+
+            Assert.Equal(JsonValueKind.Null, r[0].ValueKind);
+            Assert.Contains("app.apk", r[1].GetString());
+            Assert.Contains("test.apk", r[2].GetString());
+            Assert.Contains("meta.json", r[3].GetString());
+            Assert.Contains("sdk", r[4].GetString());
+            Assert.Contains("commit", r[5].GetString());
+            Assert.Contains("commit", r[6].GetString());
+            Assert.Contains("not valid JSON", r[7].GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Pins the wrapper's download names to the artifacts perf.yml uploads for each side of the arm64 matrix.
+    [Fact]
+    public async Task PhoneArtifacts_AreTheArm64ArtifactsPerfYmlUploads_AsAFlatPairList()
+    {
+        string yml = File.ReadAllText(Path.Combine(BnRepo.Root(), ".github", "workflows", "perf.yml"));
+        const string Template = "name: perf-apk-arm64-${{ matrix.side }}";
+        // The sides are the "- side: x" matrix entries of the build-android-arm64 job, up to the next job.
+        int start = yml.IndexOf("\n  build-android-arm64:", StringComparison.Ordinal);
+        Assert.True(start >= 0, "perf.yml has no build-android-arm64 job");
+        System.Text.RegularExpressions.Match next = System.Text.RegularExpressions.Regex.Match(yml[(start + 1)..], @"\n  [A-Za-z0-9_-]+:\s*\n");
+        string job = next.Success ? yml.Substring(start, next.Index + 1) : yml[start..];
+        string[] matrix = [.. System.Text.RegularExpressions.Regex.Matches(job, @"- side:\s*(\S+)").Select(m => m.Groups[1].Value)];
+        // The upload name is the arm64 job's own, not some other job's in the same file.
+        Assert.Contains(Template, job);
+        string[] expected = [.. matrix.Select(side => Template["name: ".Length..].Replace("${{ matrix.side }}", side))];
+
+        // Read the way the wrapper does, through @(): the nested shape of `return , @(...)` has one element.
+        JsonElement[] r = await RunAsync("common", new Call("Invoke-Command", Block(
+            "$a = @(Get-PhoneArtifacts); @{ count = $a.Count; names = @($a | ForEach-Object { $_.Name }); sides = @($a | ForEach-Object { $_.Side }) }")));
+
+        Assert.Equal(2, expected.Length);
+        Assert.Equal(2, r[0].GetProperty("count").GetInt32());
+        Assert.Equal(expected, Strings(r[0].GetProperty("names")));
+        Assert.Equal(matrix, Strings(r[0].GetProperty("sides")));
+    }
+
+    // Windows has no load average: the sampler says so in one line, rather than failing on a missing sysctl.
+    [Fact]
+    public async Task LoadSample_OnWindows_IsTheDeliberateOneLineUnavailable()
+    {
+        JsonElement[] r = await RunAsync("common", new Call("Get-LoadSample", "windows"), new Call("Get-HostPlatform"));
+
+        Assert.Equal("unavailable: no load average on Windows", r[0].GetString());
+        // The default platform is this host's OS, so the sampler picks the right branch on every host.
+        string host = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ? "windows"
+            : System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX) ? "macos"
+            : "linux";
+        Assert.Equal(host, r[1].GetString());
+    }
+
+    // An unexpected error text, as the owner's Windows pass produced, must stay one line and bounded.
+    [Fact]
+    public async Task UnavailableReason_IsOneBoundedLine_WhateverTheErrorSaid()
+    {
+        string multiLine = "The term 'sysctl' is not recognized as a name of a cmdlet.\r\nCheck the spelling of the name,\n\n   or if a path was included.";
+        JsonElement[] r = await RunAsync("common",
+            new Call("Format-UnavailableReason", multiLine),
+            new Call("Format-UnavailableReason", new string('x', 5000)),
+            new Call("Format-UnavailableReason", ""),
+            new Call("Format-UnavailableReason", " \r\n\t "));
+
+        Assert.Equal("unavailable: The term 'sysctl' is not recognized as a name of a cmdlet. Check the spelling of the name, or if a path was included.", r[0].GetString());
+        Assert.DoesNotContain('\n', r[1].GetString());
+        Assert.InRange(r[1].GetString()!.Length, 1, 220);
+        // An empty or blank reason still says something.
+        Assert.Equal("unavailable: unknown", r[2].GetString());
+        Assert.Equal("unavailable: unknown", r[3].GetString());
+    }
 }

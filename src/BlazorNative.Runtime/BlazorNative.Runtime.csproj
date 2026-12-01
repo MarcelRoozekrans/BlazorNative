@@ -81,6 +81,9 @@
     <!-- Phase 3.0d Gate 1: FrameArena/FrameEncoder are internal; host-CLR tests
          exercise them directly. -->
     <InternalsVisibleTo Include="BlazorNative.Runtime.Tests" />
+    <!-- 19.3 Task 6: the non-shipping cost harness (tests/BlazorNative.PerfBench) registers
+         bridge callbacks and completes a host call through CompleteHostCall, for #575. -->
+    <InternalsVisibleTo Include="BlazorNative.PerfBench" />
   </ItemGroup>
 
   <ItemGroup>

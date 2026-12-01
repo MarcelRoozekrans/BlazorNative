@@ -1,77 +1,54 @@
 # Session State
 
-**Last session:** 2026-11-23
+**Last session:** 2026-12-01
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
-**Phase:** 19.2, Measurement harness, `[status: complete]` on this branch, 2026-11-23. All 11 plan
-tasks are done and reviewed. The final whole-branch review's fix wave and its residuals are fixed.
-**Branch:** `docs/19.2-measurement-harness`, PR #740, head at the commit that adds this file. Another
-worktree holds that branch name, so check it out under a local alias and push with
-`git push origin HEAD:docs/19.2-measurement-harness`.
-**Backport branch:** `perf/v0.15.0-marks` at fe4a8bf3. It is never merged and has no PR.
-**Next step:** get PR #740 through CodeRabbit and merged, then start 19.3.
+**Phase:** 19.3, Baseline run and report, `[status: complete]` on this branch, 2026-12-01. All 14 plan tasks are done and reviewed, and the final whole-branch review's fix wave is in.
+**Branch:** `docs/19.3-baseline-run`, PR #749. Another worktree may hold that branch name; if so, work under a local alias and push with `git push origin HEAD:docs/19.3-baseline-run`.
+**Frozen measurement head:** `perf/19.3-head` at `8e015ffd`. Never move it; the report's data is tied to it.
+**Backport branch:** `perf/v0.15.0-marks` at `c34a5dfc`, which adds the `-PciAbi` port. It is never merged and has no PR.
+**Next step:** get PR #749's lanes green on its final head, mark it ready, and merge it (the owner's call). Then start 19.4.
 
 ## Current Position
 
-- **PR #740:** CodeRabbit's first review gave 16 findings. All 16 are fixed, and the threads are answered
-  and resolved; see the record's "CodeRabbit fix wave". main is merged in. A second review gave 19 more; 16 are fixed and 3 rejected, one of them filed as #744.
-  .NET baseline is now 3038.
-- **Backport:** `perf/v0.15.0-marks` is at 4532a353, which ports the `BnPerfMarks` monotonic-clock fix. Its lanes,
-  android-instrumented 45239122674 and ios 45239128173, are green.
-- **Lanes at 43a3442c:** ci green with .NET 2966, android-instrumented green with 273, and ios green
-  with 315. The JVM count is 216.
-- **Backport lanes at fe4a8bf3:** android-instrumented green with 226, and ios green with 270. The
-  .NET count is 1115, run locally only, because ci.yml at the tag has no `workflow_dispatch`.
-- **perf.yml:**
-  - It runs on `workflow_dispatch` only; the temporary push trigger is removed.
-  - Last full run: 45211320588 at 03379cff, green on all 9 jobs, with 25 click samples per side from
-    5 processes and none dropped.
-  - Earlier full runs, now void because the workload changed: 45155603687, 45171629275, 45181266672
-    and 45190626287.
-- **Record:** `docs/plans/2026-11-22-phase-19.2-record.md`. Its "For 19.3" section holds the facts
-  19.3 must explain.
+- **The report** is `docs/plans/2026-11-30-phase-19.3-perf-report.md`, and **the record** is `docs/plans/2026-11-30-phase-19.3-record.md`. The data is under `docs/plans/perf-data/2026-11-30-phase-19.3/`: `ci-1/`, `ci-2/`, `phone/`, `bench/`, `net10/` and the generated `analysis.md`.
+- **Verdicts:** no Android regression. iOS `dispatch` `total` and `click_to_content` `total` regress in both CI runs and are `provisional until 19.7`, tracked in #753. H1 is untested on Android, because the load range is under 2x, and does not hold on iOS.
+- **Standing costs, with proposed readings for 19.4 to decide:**
+  - #12, #13 and #575: accept as debt at realistic scale, each with caveats.
+  - #13 has a new finding: a tail insert is O(depth²), 16.1 ms per patch at depth 1000.
+  - The held-pool half of #575 is open.
+- **The .NET 10 run of HEAD could not build:** the libraries' `net11.0` inner builds fail on the .NET 10 SDK. This is filed as #752, so the iOS rows cannot yet be split into an SDK effect and a framework effect.
+- **The phone pass** was owner-run, two passes outside `phone-run.ps1`. Every deviation is owner-accepted and listed identically in `phone/README.md`, the report and the record. #751 is closed as superseded. #754 tracks proving `phone-run.ps1` end to end on the next phone pass.
+- **The .NET asserted count** is 3048, up from 3038: phone-wrapper facts plus load-sampler facts.
+- **Lanes:** at `d26ccf9d`, every PR check was green: ci, android-instrumented 273 and ios 315. The final head after the fix wave still needs its lanes.
 
-## Owner decisions in 19.2, all 2026-11-23
+## Decisions (owner)
 
-1. iOS cold boot launches PerfProbe through a new shipped env seam, `BN_LAUNCH_COMPONENT`, because
-   `simctl openurl` raises the "Open in" sheet on iOS 26. The seam is ported to the backport.
-2. The backport installs a background-queued `BnLog.Sink` shaped like HEAD's `BnLogQueue`. Without it,
-   v0.15.0 writes its Verbose lines synchronously on the measured thread.
-3. Every PerfProbe row tracks the counter, so one click is 51 ReplaceText patches.
-4. `BnPerfMarks` is `internal` on HEAD, so it adds nothing to the 1.0 API. The backport copy differs
-   only by its access lines.
-
-## Facts for 19.3, from the record
-
-- iOS HEAD dispatch was slow in all 5 click processes in run 45211320588, and v015 was slow in none.
-  The macOS runner's load average was 45-318 during that run.
-- Android shows no such split.
-- Both shells are Debug builds, and .NET is Release NativeAOT.
-- The first click of every process is a cold outlier, and it is included in the samples.
+- 2026-11-30: freeze `perf/19.3-head` despite two pre-existing lane flakes. They are fixed in 19.6: #750, a GeneratorRunTests flake, and #395, the iOS split-line count.
+- 2026-11-30 and 2026-12-01: the phone pass's deviations are all accepted and recorded.
+- 2026-12-01: close #751 as superseded by #749.
 
 ## Open Decisions
 
-- None.
+- None for 19.3. 19.4 decides the #12, #13 and #575 verdicts and works iOS regressions only after 19.7 confirms them.
 
 ## Blockers
 
 - None.
 
-## Filed during 19.2
+## For 19.4
 
-- #743: iOS `BnImageDemoTests.testCleartextLoopbackIsPermittedByATS` failed once with errno 32 from the
-  fixture server. It is unrelated to 19.2.
+- After #749 merges, re-point the report links in the comments on #12, #13, #575 and #753 from `blob/d26ccf9d…` to the merged commit on main.
+- #752 blocks any SDK-versus-framework split.
+- #754 should be done on the next phone pass.
+- Re-measure #575's idle-pool hop with the interleaved bench before deciding it. The 19.3 figure, 145.634 microseconds, came from fixed-order blocks.
 
 ## Recommended Next Step
 
-1. Wait for CodeRabbit on PR #740. Read `reviewDecision`, the unresolved threads and its review body.
-   Fix genuine findings on the branch.
-2. Update the branch if it is still behind main, and keep every lane green. Device lanes must pass at
-   attempt 1 on the final head.
-3. The owner merges, or says "Merged ?", which is a standing approval. After the merge, read the
-   milestone state from `origin/main`.
-4. Start 19.3, the baseline run and report: run `resume-work`, then `start-next-phase`.
-5. Standing rules:
-   - no Claude signature or `Co-Authored-By` trailer, and no closing keywords;
-   - ask with AskUserQuestion;
-   - execution is subagent-driven;
-   - never `pkill -f`, and never `&`.
+1. Push, wait for PR #749's lanes, mark it ready, and let the owner merge it. A squash-merge must keep the PR title `docs(19.3): baseline run and report`.
+2. Then `resume-work` and `start-next-phase` for 19.4. Standing rules:
+   - no Claude signature, `Co-Authored-By` trailer or session link;
+   - no closing keywords unless intended;
+   - ask with AskUserQuestion, giving options with one marked (Recommended);
+   - execution is subagent-driven, and every dispatch names a model;
+   - never `pkill -f`, and never `&` in Bash;
+   - run one `dotnet test` at a time.
