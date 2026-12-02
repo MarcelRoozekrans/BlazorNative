@@ -47,8 +47,9 @@ for the tier table and the compatibility statement.
   device façades, the capability result types, `BlazorNativeApp`) is what freezes at 1.0.
 - **Render faults log-and-continue** (`rc 0`) — crashing a running app over one bad click
   handler would be worse — except a parameter-binding fault, which aborts the mount with
-  `rc 2` instead of reporting success over a half-rendered screen. There is no *programmatic*
-  error channel beyond those return codes yet.
+  `rc 2` instead of reporting success over a half-rendered screen. That abort drops the
+  frame it was building, so after it the host's view tree is undefined until the next
+  successful mount. There is no *programmatic* error channel beyond those return codes yet.
 
 ## Quick start
 

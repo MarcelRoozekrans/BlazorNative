@@ -1272,11 +1272,15 @@ public sealed class FaultNoticeTests
     //     so it is only logged under LateFaultLogLabel and reaches no rc and no notice; before
     //     18.2 it was D's rc. 17.1's nested edge for B's own code behaves the same way. Not
     //     pinned;
-    //   - a batch that a fault ends early, such as the #164 binding abort. Its disposed components
-    //     are cleaned up at the next batch, which AComponentDisposedInABatchAFaultEnded_IsDroppedFromTheLiveSet pins,
-    //     but the batch never delivers their remove patches, so those views stay on the host.
-    //     That is #593. The call sites of the batch's disposed handler ids are forgotten before
-    //     the rethrow; DroppedBatchCallSiteTests pins that for the #164 abort;
+    //   - a batch that a fault ends early. Since 19.5 (#593) a strict render or dispose fault
+    //     inside a batch no longer ends it: the fault parks, the batch is delivered with its
+    //     removes, and the fault then surfaces; StrictBatchDeliveryTests and
+    //     StrictParkingEdgeTests pin that. The #164 binding abort still drops its batch, in strict
+    //     mode too, by design: its disposed components are cleaned up at the next batch, which
+    //     AComponentDisposedInABatchAFaultEnded_IsDroppedFromTheLiveSet pins, but their remove
+    //     patches are never delivered, so the host's view tree is undefined until the next
+    //     successful mount. The call sites of a dropped batch's disposed handler ids are removed
+    //     before the rethrow; DroppedBatchCallSiteTests pins that for the #164 abort;
     //   - a throw from that cleanup. It runs inside UpdateDisplayAsync's try, so it is routed
     //     like any other frame fault, but no public path makes the cleanup throw. Not pinned;
     //   - the self-tag check in HandleException. It is defence in depth: EnterSegment never

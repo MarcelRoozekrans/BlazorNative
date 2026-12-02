@@ -396,6 +396,13 @@ public static class Exports
     /// <c>BlazorInterop.ParameterBindingFrames</c> for the exact boundary.
     /// </para>
     /// <para>
+    /// AFTER A PARAMETER-BINDING rc 2, THE HOST'S VIEW TREE IS UNDEFINED until
+    /// the next successful mount (19.5, #593). The abort drops the render batch
+    /// it ends, so that batch's frame, its creates, diffs and removes, never
+    /// reaches the shell, while the renderer's own trees have moved on. Mount
+    /// again before relying on the screen. This holds in strict mode too.
+    /// </para>
+    /// <para>
     /// NO NEW rc, DELIBERATELY: <c>BlazorNativeRuntime.kt</c>'s mount <c>when</c>
     /// ends in <c>else -&gt; throw</c>, so an unknown rc is fatal — a "non-fatal
     /// rc 4" would hard-crash every consumer still on an older COPIED shell.

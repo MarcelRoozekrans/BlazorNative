@@ -18,12 +18,8 @@ namespace BlazorNative.Runtime.Tests;
 // nor the diffs of the components it had already rendered, while the renderer's own trees had
 // moved on. Every later diff then described a tree the host never had.
 //
-// DOES NOT COVER (Task 3 of 19.5 pins these):
-//   - the window's edges: an OnAfterRender fault and an event-handler fault still rethrow at
-//     once, and a dispose fault inside the batch parks;
-//   - Invariant 1's other exits: a parked fault followed by an aborting fault, and a parked
-//     fault released through the _dropDeliveryOfReplacedRoot return;
-//   - Invariant 2, the unchanged log count on a HostSession mount and on a direct mount.
+// DOES NOT COVER, here: StrictParkingEdgeTests pins the window's edges, the other exits of
+// Invariant 1, Invariant 2's unchanged log count, and the first-fault-wins rule.
 // ─────────────────────────────────────────────────────────────────────────────
 
 [Collection("host-session")]

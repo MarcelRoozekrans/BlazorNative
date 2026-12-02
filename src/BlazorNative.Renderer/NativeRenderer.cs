@@ -108,10 +108,11 @@ public sealed class NativeRenderer : BlazorRenderer
     /// frame, in strict mode too, and after that abort the host's tree is undefined until the
     /// next successful mount. A fault outside that window, such as an OnAfterRender or an
     /// event-handler fault, still rethrows at once. See <see cref="InParkingWindow"/>.
-    /// The surfacing fault leaves Blazor's ProcessRenderQueue before it calls
-    /// InvokeRenderCompletedCalls, so the components of the delivered batch get no OnAfterRender
-    /// for that frame; no test pins this, it is a known gap.
-    /// Pinned by StrictBatchDeliveryTests.
+    /// Pinned by StrictBatchDeliveryTests, and its edges by StrictParkingEdgeTests.
+    /// One consequence: the surfacing fault leaves Blazor's
+    /// ProcessRenderQueue before it calls InvokeRenderCompletedCalls, so the components of the
+    /// delivered batch get no OnAfterRender for that frame. Pinned by
+    /// StrictParkingEdgeTests.AReleasedFault_SkipsOnAfterRenderForItsFrame.
     /// ALL test harnesses enable it: this silent
     /// swallow hid Bug A, Bug B, and the 3.2 diff-cursor bug for days each.
     /// Threading: set before mount, or from the renderer thread; the property
@@ -575,8 +576,10 @@ public sealed class NativeRenderer : BlazorRenderer
     /// batch's own disposals: a batch that only disposes, as RemoveRootComponent starts, runs
     /// ProcessDisposalQueueInExistingBatch there, which reports a Dispose fault. Those faults
     /// belong to the batch, and the spec parks them, so opening early parks nothing that is not
-    /// the batch's. Not pinned yet: Task 3 of 19.5 adds
-    /// StrictParkingEdgeTests.ADisposeFaultInABatch_Parks_AndTheBatchIsDelivered. The recursive batch has no hook,
+    /// the batch's. Pinned by StrictParkingEdgeTests.ADisposeFaultInAnUnmount_Parks_AndTheRemovesAreDelivered,
+    /// and a dispose fault inside a render batch by
+    /// StrictParkingEdgeTests.ADisposeFaultInABatch_Parks_AndTheBatchIsDelivered.
+    /// The recursive batch has no hook,
     /// but it runs only when the render queue is not empty, so its first act is a render, and
     /// Blazor raises its RenderingComponent event at the top of every render, before the
     /// component's code runs. <see cref="NoteRenderingComponent"/> opens the window there. The
@@ -593,7 +596,9 @@ public sealed class NativeRenderer : BlazorRenderer
     /// <see cref="ReleaseParkedStrictFault"/> throws, which ends the batch too.</para>
     /// <para>Pinned by StrictBatchDeliveryTests: AStrictRenderFault_DeliversItsBatch_ThenSurfaces
     /// for a batch started through ProcessPendingRender, and
-    /// AFaultInABatchAnOnAfterRenderQueued_ParksToo for the recursive batch.</para>
+    /// AFaultInABatchAnOnAfterRenderQueued_ParksToo for the recursive batch. The close is pinned
+    /// by StrictParkingEdgeTests.AnOnAfterRenderFault_StillRethrowsAtOnce, and the batch Blazor
+    /// abandons by StrictParkingEdgeTests.ABlazorAbortWithNothingParked_SurfacesOnce_AndForgetsItsDisposedHandlers.</para>
     /// </summary>
     private bool InParkingWindow => _parkingWindowOpen;
 
@@ -1025,7 +1030,8 @@ public sealed class NativeRenderer : BlazorRenderer
                     {
                         // #164 keeps its own line, and the parked fault surfaces in its place.
                         // ReleaseParkedStrictFault always throws here, since a fault is parked,
-                        // so a binding fault never reaches the log line below.
+                        // so a binding fault never reaches the log line below. Pinned by
+                        // StrictParkingEdgeTests.AParkedFault_ThenABindingAbort_SurfacesTheParkedOne.
                         ReportBindingFaultOnce(exception);
                         ReleaseParkedStrictFault();
                         return; // unreachable
