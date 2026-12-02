@@ -516,17 +516,22 @@ public sealed class NativeRenderer : BlazorRenderer
     /// <para><b>The original fault wins.</b> The caller rethrows the mount's fault unchanged. A
     /// fault the removal raises itself is logged once, under
     /// <see cref="FailedMountCleanupFaultLogLabel"/>, and dropped. The removal logs nothing
-    /// otherwise, so the mount's fault still adds no log line of its own (invariant 2).</para>
+    /// otherwise, so the mount's fault still adds no log line of its own (invariant 2). A Frames
+    /// subscriber fault still pending when the removal's batch is delivered does not end that
+    /// batch: <see cref="DrainAsyncFramesFault"/> drops it, since it was logged at its capture.</para>
     /// <para>Pinned by StrictFailedMountTests: AFailedStrictTryMount_RemovesWhatItDelivered,
     /// AFailedStrictDirectMount_RemovesWhatItDelivered,
     /// AFailedStrictMountAsync_RemovesWhatItDelivered,
     /// ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch,
-    /// ANonStrictBindingAbortInAMount_RemovesItsRoot and
+    /// ANonStrictBindingAbortInAMount_RemovesItsRoot,
+    /// APendingSubscriberFault_StillLetsTheRemovalDeliver and
     /// ACleanupFault_IsLoggedOnce_AndTheMountsFaultSurfaces; the log count by
     /// StrictParkingEdgeTests.AStrictFault_LogsAsBeforeParking.</para>
     /// </summary>
     private void RemoveFailedRoot(int componentId)
     {
+        bool outer = _removingFailedRoot;
+        _removingFailedRoot = true;
         try
         {
             Unmount(componentId);
@@ -535,7 +540,15 @@ public sealed class NativeRenderer : BlazorRenderer
         {
             BnLog.Error("BlazorNative.Renderer", FailedMountCleanupFaultLogLabel, cleanupFault);
         }
+        finally
+        {
+            _removingFailedRoot = outer;
+        }
     }
+
+    /// <summary>19.5 (#593): true while <see cref="RemoveFailedRoot"/> runs its unmount, so
+    /// <see cref="DrainAsyncFramesFault"/> does not end the removal's batch. Render thread only.</summary>
+    private bool _removingFailedRoot;
 
     // ── The render-owner check (Phase 13.2, made an assertion in 16.1) ───────
     //
@@ -992,14 +1005,19 @@ public sealed class NativeRenderer : BlazorRenderer
     /// touched only from where it is safe, and a strict-mode rethrow surfaces at a real
     /// boundary instead of on a pool thread nobody is awaiting.
     /// </summary>
+    /// <remarks>19.5 (#593): during <see cref="RemoveFailedRoot"/> a drained fault is dropped
+    /// instead of routed. Routed, it would rethrow in strict mode and end the removal's batch,
+    /// so the failed root's removes would never reach the host while the renderer forgot the
+    /// root. The fault was logged once when the pool thread captured it, and the failed mount's
+    /// own fault surfaces in its place, as a drained fault behind a parked one does. Pinned by
+    /// StrictFailedMountTests.APendingSubscriberFault_StillLetsTheRemovalDeliver.</remarks>
     private void DrainAsyncFramesFault()
     {
         Exception? fault = Interlocked.Exchange(ref _asyncFramesFault, null);
-        if (fault is not null)
-        {
-            _drainedAsyncFramesFault = fault;
-            HandleException(fault);
-        }
+        if (fault is null || _removingFailedRoot)
+            return;
+        _drainedAsyncFramesFault = fault;
+        HandleException(fault);
     }
 
     protected override void HandleException(Exception exception)
