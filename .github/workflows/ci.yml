@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3080 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3088 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2418,7 +2418,8 @@ jobs:
       # 3044 -> 3048 (19.3 load sampler fix, +2 facts on each of two target frameworks, 2026-11-30): Runtime 1348 -> 1350, measured with dotnet test of the Runtime tests project on net10.0 and net11.0. PerfCollectorTests +2: Windows has no load average and the sampler says so in one line, and an unavailable reason collapses line breaks and whitespace and is capped.
       # 3048 -> 3078 (19.4 performance fixes, +15 facts on each of two target frameworks, 2026-12-01): Renderer 147 -> 157 and Runtime 1350 -> 1355, measured with dotnet test of the solution on net10.0 and net11.0. Renderer +10: ComponentBucketIndexTests +5 for the #12 per-component bucket index, HostInsertIndexEquivalenceTests +5 for the #13 tail-insert early exit against a frozen reference. Runtime +5: HostCallResumeContextTests +3 for #575 resuming a host-call result on the caller context, NoticeResumeContextTests +2 for notices never posting to their sender context.
       # 3078 -> 3080 (19.4 CodeRabbit fix, +1 fact on each of two target frameworks, 2026-12-01): Runtime 1355 -> 1356, measured with dotnet test of the Runtime tests project on net10.0 and net11.0. HostCallRegistrationReleaseTests +1: a secret read answered after its context stopped does not keep the payload on its token.
-      - name: .NET tests (assert 3080 passed / 0 skipped)
+      # 3080 -> 3088 (19.5 Tasks 1 and 2, +4 facts on each of two target frameworks, 2026-12-02): Runtime 1356 -> 1360, measured with dotnet test of the solution on net10.0 and net11.0. DroppedBatchCallSiteTests +2 for #593: a #164 binding abort forgets the call sites of the handler ids its dropped batch disposed, and the sample's DroppedBatchProbe echoes the prune's line through the exports. StrictBatchDeliveryTests +2 for #593: a strict render fault delivers its batch and then surfaces, and a fault in a batch an OnAfterRender queued parks too.
+      - name: .NET tests (assert 3088 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2436,8 +2437,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3080 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3080 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3088 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3088 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It
