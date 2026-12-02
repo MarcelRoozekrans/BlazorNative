@@ -286,7 +286,8 @@ class AndroidShellBridge(
      * AndroidHostCallContractTest's 18.4 section.
      * An auth-bound storage request completes on its executor whether the prompt is granted or
      * denied, while biometrics' authenticate completes from the prompt's own callback, because
-     * it does no work after the prompt. Daemon, so neither blocks process exit. */
+     * it does no work after the prompt, or since 19.5 (#600) from a final destroy's deny, see
+     * [PendingAuth]. Daemon, so neither blocks process exit. */
     private val biometricsExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "BlazorNative-Biometrics").apply { isDaemon = true }
     }
@@ -323,8 +324,58 @@ class AndroidShellBridge(
 
     /** 18.3 (#506): set when the Activity this bridge prompts on was destroyed for good, not by a
      * configuration change. That Activity never comes back, since a new Activity builds a new
-     * bridge, so from then on [runBiometricGate] denies at once, as it does with no Activity. */
+     * bridge, so from then on [runBiometricGate] denies at once, as it does with no Activity.
+     * 19.5 (#600): written only under [authRegistrationLock]; see [PendingAuth] for why. */
     @Volatile private var hostActivityDestroyed = false
+
+    /** 19.5 (#600): a biometrics authenticate request that has not answered yet, registered in
+     * [pendingAuths] by [authenticate] on [biometricsExecutor] before it calls [runBiometricGate].
+     * [deny] completes it Cancelled. [prompt] is the real prompt once main has built it; it stays
+     * null under [biometricGateHook].
+     * Answers once. Every completion path wins [claimed] through [claimAuth], which also removes
+     * the entry, or does nothing: the prompt's success and error callbacks, the hook gate's
+     * succeed and deny, [runBiometricGate]'s own denials, the destroyed-Activity check at its
+     * entry and the late-gate checks on main among them, and the final destroy's deny in
+     * [onHostActivityDestroyed]. A throw out of the gate completes Error through runJob only after
+     * [authenticate] won the claim. So a late answer after the deny, the ERROR_CANCELED that
+     * cancelAuthentication on the real prompt makes androidx deliver included, finds the claim
+     * taken and completes nothing. Pinned through the hook by
+     * BiometricsDestroyDenyTest.a_final_destroy_cancels_a_pending_authenticate_and_ignores_its_late_answer,
+     * whose late deny and succeed add no completion; the real prompt's cancel takes the same
+     * onDenied path and is unpinned, since a real prompt needs a real fingerprint sheet.
+     * Ordering against a final destroy: [authenticate] puts the entry, and
+     * [onHostActivityDestroyed] sets [hostActivityDestroyed], each under [authRegistrationLock].
+     * If the registration takes the lock first, its unlock happens-before the destroy's lock, so
+     * before the flag write, before the deny task the destroy queues on [secureStorageExecutor],
+     * and that deny finds the entry. If the destroy takes the lock first, its unlock
+     * happens-before the registration's lock, so the flag is visible to [runBiometricGate]'s entry
+     * check, which reads it after the registration on the same thread and denies Cancelled.
+     * Pinned in that order by BiometricsDestroyDenyTest.a_destroy_before_the_gate_cancels_the_authenticate,
+     * and in the first by the late-answer pin above. The lock itself is unpinned: those pins order
+     * the two sides by waiting, and no seam holds a thread between the put and the flag read, so
+     * a pin cannot force the race the lock closes. */
+    private class PendingAuth(val requestId: Long, val deny: () -> Unit) {
+        val claimed = AtomicBoolean(false)
+        @Volatile var prompt: BiometricPrompt? = null
+    }
+
+    /** 19.5 (#600): this bridge's unanswered authenticate requests, by request id. Concurrent,
+     * since it is written on [biometricsExecutor] and by every answer's thread, main or the
+     * hook's, and read by a final destroy's deny on [secureStorageExecutor], for this bridge or
+     * for the bridge that took it over. */
+    private val pendingAuths = ConcurrentHashMap<Long, PendingAuth>()
+
+    /** 19.5 (#600): orders an authenticate's registration against [hostActivityDestroyed]'s
+     * write; see [PendingAuth]. */
+    private val authRegistrationLock = Any()
+
+    /** 19.5 (#600): true for exactly one caller per [entry], which must then complete it; it
+     * removes the entry, unless the id was registered again since. False for everyone else. */
+    private fun claimAuth(entry: PendingAuth): Boolean {
+        if (!entry.claimed.compareAndSet(false, true)) return false
+        pendingAuths.remove(entry.requestId, entry)
+        return true
+    }
 
     /** 19.5 (#621): the bridge this one took over through a configuration change, or null. A
      * configuration change destroys the predecessor's Activity, and androidx keeps that bridge's
@@ -477,19 +528,43 @@ class AndroidShellBridge(
      * links. A request on a predecessor that drains after the cut reaches [runBiometricGate],
      * whose destroyed-Activity check denies it at once, pinned by AndroidHostCallContractTest's
      * a_prompt_on_an_activity_destroyed_by_a_configuration_change_is_denied_at_once.
-     * Biometrics' authenticate prompt holds no key and is not denied here; see record §6. */
+     * 19.5 (#600): a pending biometrics authenticate is denied here too, though it holds no key,
+     * because its answer is dropped the same way and the request would hang. Every unanswered
+     * [PendingAuth] of every bridge in the same [chain] completes Cancelled, and its real prompt
+     * is cancelled on main; the claim makes the cancel's own error answer a no-op. Pinned by
+     * BiometricsDestroyDenyTest.a_final_destroy_cancels_a_pending_authenticate_and_ignores_its_late_answer,
+     * and for the chain by
+     * BiometricsDestroyDenyTest.a_rotated_authenticate_is_cancelled_by_its_chain_not_by_an_unrelated_destroy.
+     * A crypto gate, a secure-storage prompt, keeps AuthFailed through its [PendingPrompt]. The
+     * record of 18.3 §6 called this gap #600; 19.5 closes it. */
     internal fun onHostActivityDestroyed(isChangingConfigurations: Boolean) {
         if (isChangingConfigurations) return
-        hostActivityDestroyed = true
+        // 19.5 (#600): under the lock an authenticate registers under, so either this destroy's
+        // deny finds the entry or the gate's entry check sees the flag; see PendingAuth.
+        synchronized(authRegistrationLock) { hostActivityDestroyed = true }
         secureStorageExecutor.execute {
+            // 19.5 (#621, #600): the chain is walked ONCE, here, before the cut below, and both
+            // denies use this list. A second walk after the cut would see this bridge alone, so a
+            // rotated authenticate would hang: pinned by BiometricsDestroyDenyTest's
+            // a_rotated_authenticate_is_cancelled_by_its_chain_not_by_an_unrelated_destroy.
             val owners = chain()
             val lost = pendingPrompts.values.filter { pending -> owners.any { it === pending.shownBy } }
             // 19.5 (#621): the chain's prompts are denied below, so cut every link in it.
             for (each in owners) each.predecessor = null
-            if (lost.isEmpty()) return@execute
+            // 19.5 (#600): each auth's owner claims it, so a racing answer or a second destroy
+            // completes nothing more.
+            val deniedAuths = ArrayList<PendingAuth>()
+            for (owner in owners) {
+                for (auth in owner.pendingAuths.values) {
+                    if (owner.claimAuth(auth)) deniedAuths.add(auth)
+                }
+            }
+            if (lost.isEmpty() && deniedAuths.isEmpty()) return@execute
             for (pending in lost) pending.deny()
+            for (auth in deniedAuths) auth.deny()
             ContextCompat.getMainExecutor(appContext).execute {
                 for (pending in lost) pending.prompt?.cancelAuthentication()
+                for (auth in deniedAuths) auth.prompt?.cancelAuthentication()
             }
         }
     }
@@ -988,17 +1063,35 @@ class AndroidShellBridge(
         val args = FlatJson.parse(argsJson)
         when (val action = args["action"] ?: "authenticate") {
             "check" -> completeHostCall(requestId, canAuthenticateStatus(), null)
-            "authenticate" -> runBiometricGate(
-                reason = args["reason"] ?: "Authenticate",
-                crypto = null,
-                onAuthenticated = { completeHostCall(requestId, BiometricStatus.AUTHENTICATED, null) },
-                onDenied = { status -> completeHostCall(requestId, status, null) },
-            )
+            "authenticate" -> authenticate(requestId, args["reason"] ?: "Authenticate")
             else -> {
                 onError("biometrics: unknown action '$action' (request $requestId)",
                     IllegalArgumentException("unsupported biometric action $action"))
                 completeHostCall(requestId, BiometricStatus.ERROR, null)
             }
+        }
+    }
+
+    /** 19.5 (#600): action=authenticate, on [biometricsExecutor]. Registers a [PendingAuth]
+     * before the gate, so a final destroy can deny it, then routes every answer through
+     * [claimAuth], so it completes once. If the gate throws, the throw goes on to runJob, which
+     * completes Error, only when this request had not answered yet; otherwise it is reported and
+     * dropped, since a second completion must not follow. A registration skipped reds
+     * BiometricsDestroyDenyTest's late-answer pin and its rotated-chain pin. */
+    private fun authenticate(requestId: Long, reason: String) {
+        val entry = PendingAuth(requestId) { completeHostCall(requestId, BiometricStatus.CANCELLED, null) }
+        synchronized(authRegistrationLock) { pendingAuths[requestId] = entry }
+        try {
+            runBiometricGate(
+                reason = reason,
+                crypto = null,
+                onAuthenticated = { if (claimAuth(entry)) completeHostCall(requestId, BiometricStatus.AUTHENTICATED, null) },
+                onDenied = { status -> if (claimAuth(entry)) completeHostCall(requestId, status, null) },
+                auth = entry,
+            )
+        } catch (t: Throwable) {
+            if (claimAuth(entry)) throw t
+            onError("biometrics: the gate threw after request $requestId had answered", t)
         }
     }
 
@@ -1194,6 +1287,14 @@ class AndroidShellBridge(
      * 18.3 (#506): a secure-storage gate passes its [pending] entry, so main can record the real
      * prompt for [onHostActivityDestroyed] to cancel. After that destroy no prompt can show, so
      * the gate denies at once, before the hook as well, since the hook stands in for a prompt.
+     * 19.5 (#600): an authenticate gate passes its [auth] entry for the same reason. A gate denied
+     * because this bridge's Activity was destroyed for good, at the entry check or on main,
+     * completes Cancelled, the status the final destroy's deny gives a gate already up, so the
+     * outcome does not depend on which side of the destroy the gate fell; pinned at the entry by
+     * BiometricsDestroyDenyTest.a_destroy_before_the_gate_cancels_the_authenticate, unpinned on
+     * main, which needs a real prompt. A crypto gate keeps AuthFailed, and every other denial
+     * keeps its status: no FragmentActivity, a stopped or finishing Activity, or one a
+     * configuration change destroyed, is Error.
      */
     private fun runBiometricGate(
         reason: String,
@@ -1201,10 +1302,11 @@ class AndroidShellBridge(
         onAuthenticated: (BiometricPrompt.AuthenticationResult?) -> Unit,
         onDenied: (Int) -> Unit,
         pending: PendingPrompt? = null,
+        auth: PendingAuth? = null,
     ) {
         gateThrowForTest?.invoke()
         if (hostActivityDestroyed) {
-            onDenied(if (crypto != null) SecureStorageStatus.AUTH_FAILED else BiometricStatus.ERROR)
+            onDenied(if (crypto != null) SecureStorageStatus.AUTH_FAILED else BiometricStatus.CANCELLED)
             return
         }
         val hook = biometricGateHook
@@ -1231,10 +1333,16 @@ class AndroidShellBridge(
             // That covers a gate that reaches main after onHostActivityDestroyed, a request begun
             // or drained while the app is in the background, and a request drained after a
             // configuration change, which leaves this bridge on the old Activity.
-            if (hostActivityDestroyed || activity.supportFragmentManager.isStateSaved ||
+            // 19.5 (#600): read once, so the condition and the status below agree.
+            val destroyed = hostActivityDestroyed
+            if (destroyed || activity.supportFragmentManager.isStateSaved ||
                 activity.isDestroyed || activity.isFinishing
             ) {
-                onDenied(if (crypto != null) SecureStorageStatus.AUTH_FAILED else BiometricStatus.ERROR)
+                onDenied(when {
+                    crypto != null -> SecureStorageStatus.AUTH_FAILED
+                    destroyed -> BiometricStatus.CANCELLED
+                    else -> BiometricStatus.ERROR
+                })
                 return@runOnUiThread
             }
             try {
@@ -1259,6 +1367,7 @@ class AndroidShellBridge(
                     .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                     .build()
                 pending?.prompt = prompt
+                auth?.prompt = prompt
                 if (crypto != null) prompt.authenticate(info, crypto) else prompt.authenticate(info)
             } catch (t: Throwable) {
                 onError("biometric prompt: could not be shown", t)
