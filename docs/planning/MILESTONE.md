@@ -27,6 +27,7 @@ Scope comes from the owner's decision of 2026-11-04 and the brainstorm of 2026-1
 - [ ] All tests passing: the required lanes are green on the final head, and the device lanes (Android instrumented, iOS simulator) are green at attempt 1 on that head.
 - [ ] **Perf report published** under `docs/plans/`, covering cold boot, dispatch-lane latency and frame-apply time on both shells, HEAD against `v0.15.0`, from CI lanes with at least 20 runs per side per metric, median and spread given, plus real-device numbers from an Android phone and the iPhone. The scripts and the backport branch that produced it are committed, so the run can be repeated.
 - [ ] **Every regression the report calls real is fixed and re-measured**, or the owner accepts it in writing on its issue. #12, #13 and #575 each have a data-backed verdict on the issue: fixed, or kept as accepted debt with the measured cost.
+  - *Progress 2026-12-02 (19.4, #756):* #12, #13 and #575 are fixed, re-measured and closed with their figures. #12 is judged on its `bucket-scan` series, per the owner's ruling of 2026-12-02. 19.3 confirmed no Android regression. The two iOS rows in #753 stay provisional until 19.7, so this line stays open.
 - [ ] **The timing marks are silent at `Warn`**, proven both ways like Q1: zero marks at the default and marks present at `Verbose`.
 - [ ] **#621, #600 and #593 are closed**, each fixed with a pin that reds without the fix, or, for #593, the drop is documented where consumers read it, if the owner chooses that branch.
 - [ ] **#711, #582 and #716 are closed**, and **#717 and #562 are closed or reduced to a written, owner-accepted remainder** on the issue.
@@ -41,7 +42,7 @@ No milestone tag, per `CONVENTIONS.md`: release-please owns releases.
 1. Phase 19.1 — re-grade the 1.0 criteria [complete]
 2. Phase 19.2 — measurement harness [complete]
 3. Phase 19.3 — baseline run and report [complete]
-4. Phase 19.4 — performance fixes (#575, regressions, #12/#13 verdicts) [active]
+4. Phase 19.4 — performance fixes (#575, regressions, #12/#13 verdicts) [complete]
 5. Phase 19.5 — Android and batch correctness (#621, #600, #593) [pending]
 6. Phase 19.6 — CI and pin hygiene (#711, #582, #716, #717, #562) [pending]
 7. Phase 19.7 — real-iPhone session (P3 and iOS real-device perf) [pending]
