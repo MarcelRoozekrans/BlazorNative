@@ -92,8 +92,8 @@ dependencies {
 
     // androidx.lifecycle's lifecycle-viewmodel, pinned EXPLICITLY (Phase 19.5). The shell's
     // MainActivity uses ViewModel directly, to hand its bridge across a configuration
-    // change. 2.10.0 is the version the other pins already resolve, so this pin changes
-    // nothing. It must stay pinned to the same version the reference shell uses.
+    // change. 2.10.0 is the version the other pins already resolve, read from published
+    // module metadata, so this pin should change nothing. It must stay pinned to the same version the reference shell uses.
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.10.0")
 
     // Kotlin stdlib
