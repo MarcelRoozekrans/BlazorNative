@@ -11,7 +11,7 @@
   - every task passed its review;
   - the final whole-branch review had no Critical findings, and its single fix wave passed its re-review.
 - **Record:** `docs/plans/2026-12-02-phase-19.5-record.md`. It holds the fixes, the owner rulings, the reds table, the uncovered patch lines and the known gaps.
-- **Counts at the head:** .NET 3116, JVM 217, Android instrumented 280.
+- **Counts at the head:** .NET 3126, JVM 217, Android instrumented 280.
 - **Owner rulings taken during execution (2026-12-02):**
   1. #593: `Renderer._batchBuilder` is read through a cached `FieldInfo`. On .NET 10 `[UnsafeAccessorType]` cannot type that field, so the rest of the chain stays `[UnsafeAccessor]`. A NativeAOT pin backs it: the JVM `DroppedBatchProbeTest`, which runs on win-x64 only.
   2. #593: a released strict fault keeps skipping `OnAfterRender` for its frame. Pinned by `AReleasedFault_SkipsOnAfterRenderForItsFrame`.
