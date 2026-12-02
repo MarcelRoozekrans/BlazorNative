@@ -8,6 +8,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,6 +16,7 @@ import java.util.Collections
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Phase 19.5 (#621) — a final destroy denies only the pending secure-storage prompts of its own
@@ -194,5 +196,33 @@ class PromptOwnershipChainTest {
             listOf(a3), a3.chainForTest())
         assertEquals("the final destroy cut only its own link: a2 still keeps a reachable (#621)",
             listOf(a2), a2.chainForTest())
+    }
+
+    @Test
+    fun a_bridge_cannot_take_itself_over_and_a_cycle_ends_the_walk() {
+        // MainActivity never builds a cycle: each recreation's new bridge takes over the old one.
+        // The walk still guards against one, and takeOver refuses the shortest, a bridge naming
+        // itself. A two-bridge cycle can be crafted through takeOver, so the guard is driven here.
+        val a = newBridge()
+        val b = newBridge()
+        var refused = false
+        try {
+            a.takeOver(a)
+        } catch (e: IllegalArgumentException) {
+            refused = true
+        }
+        assertTrue("takeOver accepted a bridge taking itself over: its chain would be a cycle", refused)
+        assertEquals("a refused self take-over still set the link", listOf(a), a.chainForTest())
+
+        a.takeOver(b)
+        b.takeOver(a)
+        // On a worker thread, so a walk that never ends fails this assertion instead of hanging
+        // the suite. A runaway walk keeps growing its list after the failure; run that mutant alone.
+        val walked = AtomicReference<List<AndroidShellBridge>?>()
+        val walker = Thread({ walked.set(a.chainForTest()) }, "chain-walk-test").apply { isDaemon = true }
+        walker.start()
+        walker.join(5_000)
+        assertEquals("the chain walk did not end on a cycle, or did not list each bridge once",
+            listOf(a, b), walked.get())
     }
 }

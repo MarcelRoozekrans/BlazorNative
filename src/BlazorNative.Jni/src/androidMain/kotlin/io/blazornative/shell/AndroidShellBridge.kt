@@ -344,14 +344,17 @@ class AndroidShellBridge(
 
     /** 19.5 (#621): records [predecessor] as the bridge whose place this one takes after a
      * configuration change destroyed its Activity. Called on main by MainActivity.onCreate, before
-     * the runtime gets this bridge; the tests call it directly. A bridge cannot take itself over. */
+     * the runtime gets this bridge; the tests call it directly. A bridge cannot take itself over,
+     * pinned by PromptOwnershipChainTest.a_bridge_cannot_take_itself_over_and_a_cycle_ends_the_walk. */
     internal fun takeOver(predecessor: AndroidShellBridge) {
         require(predecessor !== this) { "a shell bridge cannot take itself over" }
         this.predecessor = predecessor
     }
 
     /** 19.5 (#621): this bridge, then its predecessors, newest first. Stops at a bridge it has
-     * already listed, so a cycle, which MainActivity never builds, cannot loop forever. */
+     * already listed, so a cycle, which MainActivity never builds, cannot loop forever. Pinned on a
+     * cycle crafted through [takeOver] by
+     * PromptOwnershipChainTest.a_bridge_cannot_take_itself_over_and_a_cycle_ends_the_walk. */
     private fun chain(): List<AndroidShellBridge> {
         val result = ArrayList<AndroidShellBridge>()
         var next: AndroidShellBridge? = this
