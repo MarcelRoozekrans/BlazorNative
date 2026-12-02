@@ -52,7 +52,9 @@ for the tier table and the compatibility statement.
   successful mount. The same holds after the mount: a parameter-binding fault in a later
   render that no export started, such as one a timer or a pool thread queues through
   `InvokeAsync`, drops that frame too, and no export returns an `rc` for it: the fault logs
-  its error line and faults the Task that `InvokeAsync` returned.
+  its error line and faults the Task that `InvokeAsync` returned. A mount that fails
+  with `rc 2` removes, before it returns, every view its first render delivered, so a
+  failed mount leaves nothing of itself on the screen.
   There is no *programmatic* error channel beyond those return codes yet.
 
 ## Quick start

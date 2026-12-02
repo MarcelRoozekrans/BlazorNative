@@ -113,7 +113,11 @@ public sealed class NativeRenderer : BlazorRenderer
     /// mode the binding abort drops the frame of any batch, not only a mount's: in a later
     /// batch that no export started, such as one a timer or a pool thread queues through
     /// <c>InvokeAsync</c>, no export returns an rc for it: the fault faults the Task that
-    /// <c>InvokeAsync</c> returned, and production mode also logs its #164 line. A fault outside the parking window, such as
+    /// <c>InvokeAsync</c> returned, and production mode also logs its #164 line.
+    /// A mount whose first render faults, the strict case above included, removes what its
+    /// frame delivered before the fault leaves the mount: the failed root is unmounted, so its
+    /// views get their removes and the root renders nothing later. See <see cref="RemoveFailedRoot"/>,
+    /// pinned by StrictFailedMountTests. A fault outside the parking window, such as
     /// an OnAfterRender fault, still rethrows at once. An event-handler fault dispatched
     /// through the exports is not read here at all: the dispatch window above captures it
     /// first, as before 19.5, and FaultNoticeTests pins that path. See

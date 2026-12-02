@@ -461,7 +461,9 @@ internal static unsafe class HostSession
     /// Returns 0 = ok, 1 = unknown component, 2 = mount threw.
     /// 19.5 (#593): when rc 2 comes from a parameter-binding fault (#164), the render batch it
     /// aborted is dropped, its frame never sent, so the host's view tree is undefined until the
-    /// next successful mount, in strict mode too.</summary>
+    /// next successful mount, in strict mode too. A mount whose first render faults removes,
+    /// before rc 2 returns, every view its frames delivered, and its root is gone from the
+    /// renderer: see NativeRenderer.RemoveFailedRoot.</summary>
     /// <remarks>Phase 3.5 route-aware initial mount (design §1): the mount
     /// ABI stays NAME-based, but when the FIRST mount of a session requests
     /// the routed app's DEFAULT entry ("BnDemo" — MainActivity's no-extra
