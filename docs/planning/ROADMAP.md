@@ -4139,7 +4139,7 @@ the app's handler through a forwarding hook.
 **Surface:** Backend
 **HelpWanted:** no
 
-#### Phase 19.5: Android and batch correctness (#621, #600, #593) [status: pending]
+#### Phase 19.5: Android and batch correctness (#621, #600, #593) [status: active]
 **Goal:** Fix the orphaned secure-storage prompt denial and pin the biometrics completion on a stopped Activity, each with a pin that reds without the fix; for a faulted batch's dropped remove patches, the owner chooses a pinned fix or documenting the drop.
 **Design:** `docs/superpowers/specs/2026-12-02-phase-19.5-design.md`
 **Plan:** `docs/superpowers/plans/2026-12-02-phase-19.5-android-batch-correctness.md`
