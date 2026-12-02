@@ -33,7 +33,7 @@ internal sealed record GeneratorRun(int ExitCode, string Log);
 /// <para>NEVER ON A POOL THREAD (#551). <see cref="RunBounded"/> blocks its calling
 /// thread for up to the bound, and refuses a thread-pool thread. A pool thread held in
 /// a process wait starved the test process's pool on the Windows runner, and
-/// ShutdownQuiescenceTests' positive control, whose frame crosses the pool once, saw
+/// ShutdownQuiescenceTests' positive control, whose frame then crossed the pool once, saw
 /// no frame for 10 s. Callers await <see cref="RunBoundedAsync"/>, which runs the same
 /// waits on a dedicated thread.</para>
 /// </summary>

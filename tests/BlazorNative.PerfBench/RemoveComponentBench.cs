@@ -7,13 +7,17 @@ namespace BlazorNative.PerfBench;
 // #12 — the cost of disposing one child component's tree bookkeeping.
 //
 // WHAT IS TIMED. NativeRenderer.CleanupDisposedComponent makes two NativeWidgetTree
-// calls per disposed component, and each holds a linear scan:
+// calls per disposed component:
 //   - RemoveComponentSlot: List<Slot>.Remove on the parent container's slot list,
-//     linear in the slot's position. The first/middle/last cases vary this one.
-//   - RemoveComponent: _slotLists.Keys.Where(k => k.ComponentId == id).ToList(),
-//     linear in EVERY live bucket in the tree, whatever the position. This is the
-//     scan the Phase 3.3 conclusion ledgered as #12 ("O(total live buckets) per
-//     disposal").
+//     linear in the slot's position and in the sibling count. The first/middle/last
+//     cases vary this one.
+//   - RemoveComponent: since 19.4, a walk over _bucketKeysByComponent, the index of
+//     that component's own bucket keys, so its cost is O(the component's own
+//     buckets), independent of the tree's total bucket count. Before 19.4 it was
+//     _slotLists.Keys.Where(k => k.ComponentId == id).ToList(), linear in EVERY live
+//     bucket in the tree, whatever the position. That scan is what the Phase 3.3
+//     conclusion ledgered as #12 ("O(total live buckets) per disposal"), and the
+//     bucket-count cases exist to show whether it is still there.
 // "cleanup" times both calls in the renderer's order, including the parent lookup
 // (TryGetComponentParent) the renderer makes first; "slot-remove" times that lookup
 // plus RemoveComponentSlot; "bucket-scan" times RemoveComponent alone. Each part
@@ -23,7 +27,8 @@ namespace BlazorNative.PerfBench;
 // THE TREE. Parent component 1 owns one element (node 1, a slot in its root
 // bucket). That element's bucket holds N component slots, children 2..N+1, each
 // registered as a child of (1, node 1), and each child's root bucket holds one
-// node slot. So the tree has N+2 buckets: the bucket scan reads N+2 keys. The
+// node slot. So the tree has N+2 buckets, of which RemoveComponent walks only the
+// target's own one. The
 // realistic-scale cases (ScaleCount.cs) also need the page's total bucket
 // count, which is larger than its largest sibling list: for those, component 1's
 // root bucket holds a second element whose bucket holds E more component slots,
@@ -90,7 +95,7 @@ internal static class RemoveComponentBench
     {
         Part.Cleanup => "lookup + RemoveComponentSlot + RemoveComponent, as CleanupDisposedComponent calls them",
         Part.SlotRemove => "lookup + RemoveComponentSlot: TryGetComponentParent, then List.Remove on the parent's slot list",
-        _ => "RemoveComponent alone: the scan over every bucket key",
+        _ => "RemoveComponent alone: the walk over the component's own bucket keys",
     };
 
     /// <summary>One repetition: build, check, time the part, check the result.</summary>

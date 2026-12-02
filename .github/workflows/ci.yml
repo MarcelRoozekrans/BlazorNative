@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3048 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3080 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2416,7 +2416,9 @@ jobs:
       # 3000 -> 3038 (19.2 CodeRabbit second review, +19 facts on each of two target frameworks, 2026-11-23): Runtime 1326 -> 1345. PerfReportTests +9: an out-of-range ruler fails its own file (3), an out-of-range run number exits 2, a non-object meta.json exits 2, a comma, pipe or double quote in sdk or commit exits 2 (4), a lost frame.recv cannot lend its applied mark to the earlier click, and the side-name delimiter theory became one comma fact. PerfCollectorTests +10: the replaced run is removed before the relabel, a relative -Out resolves from the PowerShell location, each log read gets the budget left (2), Stop-Side bounds every tool call, the measurement env sets and clears the levels, a null env var is removed from the child, only the selected activity's Fully drawn records are kept, both boot marks come from the launched pid, and a meta value refuses a double quote.
       # 3038 -> 3044 (19.3 Task 4, +3 facts on each of two target frameworks, 2026-11-30): Runtime 1345 -> 1348, measured with dotnet test of the Runtime tests project on net10.0 and net11.0. PerfCollectorTests +3: the phone ABI list needs arm64-v8a, a phone artifact directory needs app.apk, test.apk and a valid meta.json, and the wrapper's artifact names are the ones perf.yml uploads.
       # 3044 -> 3048 (19.3 load sampler fix, +2 facts on each of two target frameworks, 2026-11-30): Runtime 1348 -> 1350, measured with dotnet test of the Runtime tests project on net10.0 and net11.0. PerfCollectorTests +2: Windows has no load average and the sampler says so in one line, and an unavailable reason collapses line breaks and whitespace and is capped.
-      - name: .NET tests (assert 3048 passed / 0 skipped)
+      # 3048 -> 3078 (19.4 performance fixes, +15 facts on each of two target frameworks, 2026-12-01): Renderer 147 -> 157 and Runtime 1350 -> 1355, measured with dotnet test of the solution on net10.0 and net11.0. Renderer +10: ComponentBucketIndexTests +5 for the #12 per-component bucket index, HostInsertIndexEquivalenceTests +5 for the #13 tail-insert early exit against a frozen reference. Runtime +5: HostCallResumeContextTests +3 for #575 resuming a host-call result on the caller context, NoticeResumeContextTests +2 for notices never posting to their sender context.
+      # 3078 -> 3080 (19.4 CodeRabbit fix, +1 fact on each of two target frameworks, 2026-12-01): Runtime 1355 -> 1356, measured with dotnet test of the Runtime tests project on net10.0 and net11.0. HostCallRegistrationReleaseTests +1: a secret read answered after its context stopped does not keep the payload on its token.
+      - name: .NET tests (assert 3080 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2434,8 +2436,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3048 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3048 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3080 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3080 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It

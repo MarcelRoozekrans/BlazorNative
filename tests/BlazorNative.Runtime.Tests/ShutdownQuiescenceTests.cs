@@ -193,12 +193,13 @@ public sealed unsafe class ShutdownQuiescenceTests
     internal static Task RunHeldCall(bool shutdown, Func<IDisposable>? holdPool = null, TimeSpan? frameBudget = null,
         Action<string>? log = null, bool complete = true)
     {
-        // #551: the control sleep-polls for a frame that crosses the pool once, so on a pool
-        // thread it would hold one of the threads its own frame needs.
+        // #551: the control blocks while it waits for the pending handler's Task, which completes
+        // on the pool where the dispatch's settle resumes, so on a pool thread it would hold one
+        // of the threads that work needs.
         if (!shutdown && Thread.CurrentThread.IsThreadPoolThread)
             throw new InvalidOperationException(
-                "RunHeldCall's positive control must not run on a thread-pool thread: it sleep-polls for a "
-                + "frame that crosses the pool once, so it would hold a thread its own frame needs (#551). "
+                "RunHeldCall's positive control must not run on a thread-pool thread: it blocks while it "
+                + "waits for work that completes on the pool, so it would hold a thread that work needs (#551). "
                 + "Run the fact through OffPool.Run.");
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
@@ -247,8 +248,8 @@ public sealed unsafe class ShutdownQuiescenceTests
 
             int before = Frames;
             if (!shutdown) hold = holdPool?.Invoke();
-            // #551: the frame crosses the pool once, so the control measures the pool's queue
-            // delay at the completion, to name starvation when that is why the frame is late.
+            // #551, #575: the frame needs no pool thread, but the control measures the pool's queue
+            // delay at the completion, to name starvation when a pool hop makes the frame late.
             PoolProbe probe = PoolProbe.Queue();
             var sinceCompletion = Stopwatch.StartNew();
             if (complete)
@@ -310,9 +311,9 @@ public sealed unsafe class ShutdownQuiescenceTests
     private static string StarvationMessage(TimeSpan wait, bool arrivedAfter, TimeSpan sinceCompletion)
         => $"completing the held call delivered no frame within {wait.TotalSeconds:F0} s, and a work item queued "
             + "on the thread pool just before the completion had not run either. This is "
-            + $"{PoolStarvationTests.Starvation} in the test process, not a BnCameraDemo regression (#551). "
-            + "The frame crosses the pool once, where NativeShellBridge.InvokeHostCallAsync resumes, so a test "
-            + "that holds pool threads in blocking waits delays it. "
+            + $"{PoolStarvationTests.Starvation} in the test process (#551). Since #575 the frame path needs no "
+            + "pool thread: a host-call result resumes on the render thread's context. A frame that waits for "
+            + "a starved pool means something put a pool hop back on that path. "
             + (arrivedAfter
                 ? $"The frame {PoolStarvationTests.ArrivedOnRelease}, {sinceCompletion.TotalMilliseconds:F0} ms "
                     + "after the completion, so it was late, not lost."

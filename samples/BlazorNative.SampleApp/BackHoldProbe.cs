@@ -22,13 +22,18 @@ namespace BlazorNative.SampleApp;
 // WHY SYNCHRONOUS. An async handler yields at its first await, and since 16.1 the
 // dispatch export returns then, so nothing stays held and a blocking back press would
 // return quickly too: a test built on it cannot tell the old code from the new. This
-// handler instead calls CapturePhotoAsync().AsTask().GetAwaiter().GetResult() ON THE
-// RENDER THREAD. It does not deadlock: the camera call is a host call whose completion
-// source runs its continuations asynchronously and whose await uses
-// ConfigureAwait(false), and the shell completes it from its own thread. Until the test
+// handler instead blocks the render thread until the capture returns. Until the test
 // releases the capture, the render thread and the dispatch lane are both held, which is
 // exactly when Android's old back — a blocking wait on that lane from the main thread —
 // hung.
+//
+// WHY Task.Run. The capture starts on a thread-pool thread, which has no
+// SynchronizationContext, so its awaits capture none and its continuations run on the
+// pool, never on the render thread. The render thread blocks only on the pool-started
+// task, so the shell's answer, from its own thread, releases it. Blocking the render thread on
+// a call started ON the render thread would deadlock: since #575 a capability call
+// resumes on its caller's context, so its continuation is posted to the render thread,
+// which is blocked waiting for it. That is the documented #575 behaviour change.
 // ─────────────────────────────────────────────────────────────────────────────
 
 internal sealed class BackHoldProbe : ComponentBase
@@ -61,10 +66,10 @@ internal sealed class BackHoldProbe : ComponentBase
     }
 
     // Deliberately synchronous: see the file header. Blocks the render thread until the
-    // shell answers the camera call.
+    // shell answers the camera call, which starts on the pool so it never needs this thread.
     private void Hold()
     {
-        PhotoResult result = Camera.CapturePhotoAsync().AsTask().GetAwaiter().GetResult();
+        PhotoResult result = Task.Run(() => Camera.CapturePhotoAsync().AsTask()).GetAwaiter().GetResult();
         _echo = $"{ReleasedPrefix}{result.Status}";
     }
 }

@@ -8,8 +8,9 @@ namespace BlazorNative.PerfBench;
 //
 // WHAT IS TIMED. For a mid-list insert, NativeRenderer.ProcessFrame calls
 // NativeWidgetTree.TranslateToHostInsertIndex once per CreateNodePatch. That runs
-// HasHostViewsAfter (TranslateToViewIndex twice, and, when the insert's own bucket
-// has no view after it, the same check again one level up, recursively), then
+// HasHostViewsAfter (a scan of the slots after the insert that stops at the first
+// node slot or the first component slot with a root view, and, when the insert's own
+// bucket has no view after it, the same check again one level up, recursively), then
 // HostBaseOffset, which recomputes the component's start offset by walking the
 // component-slot chain up to the nearest element bucket: at every level
 // IndexOfComponentSlot (a linear List.IndexOf) and TranslateToViewIndex over the
@@ -38,9 +39,12 @@ namespace BlazorNative.PerfBench;
 //         all DEPTH chain buckets and finds the anchor's trailing node, then HostBaseOffset
 //         walks the chain again. Expected index WIDTH + DEPTH. Depth series only:
 //         at depth 1 the recursion is a single level. Each level of that recursion
-//         calls TranslateToViewIndex over its whole bucket, which expands the whole
-//         subtree below it, so the tail call is quadratic in depth; its frame rows
-//         stop at TailFrameMaxDepth to stay inside the bench's deadline.
+//         scans the slots after the climb position and stops at the first later view;
+//         in a width-1 chain with no later view each level examines no later slots, so
+//         the call is linear in depth. Before 19.4 each level called TranslateToViewIndex
+//         with int.MaxValue, which expanded the whole subtree below it, so it was
+//         quadratic in depth and the tail call is linear in depth since 19.4; its frame rows
+//         stop at TailFrameMaxDepth, the cap from when it was quadratic.
 //
 // SETUP CHECK, before timing: the anchor holds WIDTH slots (WIDTH + 1 for tail); the
 // parent records from the bottom reach the anchor in exactly DEPTH levels; the
@@ -68,10 +72,12 @@ internal static class TranslateBench
     /// <summary>PerfProbe's patches per click frame: 50 rows plus the count label.</summary>
     public const int FrameSize = 51;
 
-    /// <summary>The deepest tail shape that gets a frame row. The tail insert's
-    /// HasHostViewsAfter counts the whole subtree at every level it climbs, so a call is
+    /// <summary>The deepest tail shape that gets a frame row. Before 19.4 the tail insert's
+    /// HasHostViewsAfter counted the whole subtree at every level it climbed, so a call was
     /// quadratic in depth: at depth 1000, 1200 repetitions of 51 calls overran the bench's
-    /// 10-minute deadline. The per-patch row still runs at every depth.</summary>
+    /// 10-minute deadline. Each climbed bucket now stops at the first later view, so the call
+    /// is linear in depth; the cap stays so the rows remain comparable with the earlier run.
+    /// The per-patch row still runs at every depth.</summary>
     public const int TailFrameMaxDepth = 100;
 
     private const int AnchorComponent = 1;
@@ -109,7 +115,7 @@ internal static class TranslateBench
 
     private static string Describe(Insert insert) => insert == Insert.Mid
         ? "mid insert, HasHostViewsAfter returns at the bottom bucket"
-        : "tail insert, HasHostViewsAfter climbs every chain bucket to the anchor, replayed by the setup check";
+        : "tail insert, HasHostViewsAfter climbs every chain bucket to the anchor, stopping at the first later view in each; replayed by the setup check";
 
     /// <summary>"depth-patch" for the depth series, "width-patch" for the width series,
     /// "depth-tail-patch" for the tail shape. Depth 1 at width 1 is not a case, so the

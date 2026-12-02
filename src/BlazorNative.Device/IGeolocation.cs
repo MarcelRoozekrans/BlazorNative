@@ -31,9 +31,15 @@ public interface IGeolocation
     /// non-Granted status carries a null position — denial is DATA. The
     /// <paramref name="ct"/> abandons a never-completing call (a process killed
     /// during the prompt): the pending entry is dropped and the task cancels.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<GeolocationResult> GetCurrentPositionAsync(CancellationToken ct = default);
 
     /// <summary>Reads the current permission status WITHOUT prompting — for a UI
     /// that wants to show state before offering a "use my location" action.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<GeolocationStatus> CheckPermissionAsync(CancellationToken ct = default);
 }

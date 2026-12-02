@@ -42,21 +42,33 @@ public interface ISecureStorage
     /// <see cref="SecureStorageStatus"/> — a failure is DATA. An oversize value
     /// (> <see cref="SecretResult.MaxValueBytes"/>) returns
     /// <see cref="SecureStorageStatus.Error"/> without crossing the wire.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<SecureStorageStatus> SetAsync(string key, string value, bool requireAuth = false, CancellationToken ct = default);
 
     /// <summary>Reads a PLAIN (non-auth-bound) secret WITHOUT a prompt. An auth-bound
     /// item correctly fails <see cref="SecureStorageStatus.AuthFailed"/> here; an
     /// absent key is <see cref="SecureStorageStatus.NotFound"/>. Only
     /// <see cref="SecureStorageStatus.Ok"/> carries the value.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<SecretResult> GetAsync(string key, CancellationToken ct = default);
 
     /// <summary>THE PAIRING: reads an auth-bound secret behind an OS biometric prompt
     /// (<paramref name="reason"/> is the prompt message), the OS decrypting the value
     /// only after a fresh auth. A denied / failed / cancelled / locked-out gate returns
     /// <see cref="SecureStorageStatus.AuthFailed"/> (no value) — the refusal is DATA.</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<SecretResult> GetWithAuthAsync(string key, string reason, CancellationToken ct = default);
 
     /// <summary>Deletes a secret by key (idempotent — an absent key still statuses
     /// <see cref="SecureStorageStatus.Ok"/>).</summary>
+    /// <remarks>The result resumes on the caller's SynchronizationContext. On the render thread,
+    /// do not block on the returned task: the result needs the render thread to arrive, so a
+    /// blocking wait deadlocks.</remarks>
     ValueTask<SecureStorageStatus> DeleteAsync(string key, CancellationToken ct = default);
 }

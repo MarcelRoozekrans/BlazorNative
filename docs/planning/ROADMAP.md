@@ -4132,8 +4132,9 @@ the app's handler through a forwarding hook.
 **Surface:** Docs
 **HelpWanted:** no
 
-#### Phase 19.4: Performance fixes [status: pending]
+#### Phase 19.4: Performance fixes [status: active]
 **Goal:** For each regression 19.3 called real, fix it and re-measure with the same harness, or record the owner's written acceptance on its issue; record a verdict on #12, #13 and #575, each fixed or kept as owner-accepted debt with its measured cost. iOS regressions are worked only after 19.7 confirms them.
+**Plan:** `docs/superpowers/plans/2026-12-01-phase-19.4-performance-fixes.md`
 **Surface:** Backend
 **HelpWanted:** no
 

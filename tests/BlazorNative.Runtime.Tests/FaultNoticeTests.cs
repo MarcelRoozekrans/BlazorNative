@@ -635,11 +635,17 @@ public sealed class FaultNoticeTests
         finally { TearDown(pending, previous); }
     }
 
-    // ── 16.7 regression guards: no scheduling change after begin ──
+    // ── 16.7 regression guards: the mount and the back probe's hold ──
     //
     // 16.7 classifies a fault after a begun shell call and changes no scheduling. The first
-    // 16.7 design added a yield after begin, and that broke exactly the two things below. Each
-    // guard passes today and goes red if a later change puts a yield back after begin.
+    // 16.7 design added a yield after begin, and that broke exactly the two things below.
+    //   - The mount guard goes red if a later change puts a yield back after begin: a call
+    //     the shell answers inside begin must still complete synchronously.
+    //   - The hold guard pins that BackHoldProbe holds the render thread and releases when the
+    //     shell answers. Since #575 a capability call resumes on its caller's context, so
+    //     blocking the render thread on a call started there deadlocks, by contract. The probe
+    //     therefore starts its capture on the pool, and the guard goes red if the probe, or
+    //     anything under it, makes the capture's continuation need the render thread again.
     //
     // DOES NOT COVER:
     //   - a yield after a FETCH begin. The mount guard's page awaits a host call only, so a
@@ -687,14 +693,15 @@ public sealed class FaultNoticeTests
     [Fact]
     public void TheBackHoldProbe_HoldsTheRenderThread_AndTheShellsAnswerReleasesIt()
     {
-        // Guards that blocking the render thread on an asynchronously answered host call still
-        // releases when the shell answers. Any captured-context yield after begin posts the
-        // call's continuation to the render thread, which is blocked waiting for it, and
-        // deadlocks. The first 16.7 design did exactly that. The JVM BackNoticeTest and both
-        // device back tests drive this probe; this fact is the bounded .NET pin. Under such a
-        // regression it reds within its budget, and its finally abandons the deadlocked session
-        // through HostSession.AbandonForTests instead of disposing it, so the next fact gets a
-        // fresh session and the rest of the run completes. Only the deadlocked render thread
+        // Guards that BackHoldProbe holds the render thread on an asynchronously answered camera
+        // call and releases when the shell answers. The probe starts the capture on the pool, so
+        // the capture's continuations never need the render thread it blocks. A capture started
+        // on the render thread's context would post its continuation to that blocked thread and
+        // deadlock, which since #575 is the documented contract for a blocking wait there. The
+        // JVM BackNoticeTest and both device back tests drive this probe; this fact is the
+        // bounded .NET pin. Under such a deadlock it reds within its budget, and its finally
+        // abandons the deadlocked session through HostSession.AbandonForTests instead of
+        // disposing it, so the next fact gets a fresh session and the rest of the run completes. Only the deadlocked render thread
         // stays blocked, a background thread left until the test process exits. The dispatch
         // worker is released: AbandonForTests shuts the dispatcher down with a zero join
         // budget, the join fails, and CancelPending cancels the post the worker waits on, so
@@ -732,7 +739,7 @@ public sealed class FaultNoticeTests
             Assert.True(returned.Wait(Budget),
                 $"the Hold dispatch did not return within {Budget.TotalSeconds:0}s of the shell answering its camera "
                 + "call. The render thread is blocked on a call whose continuation was posted back to the render "
-                + "thread itself: something now yields after begin.");
+                + "thread itself: the probe's capture no longer starts off the render thread's context.");
             Assert.Equal(0, rc);
             Assert.True(WaitUntil(() =>
             {

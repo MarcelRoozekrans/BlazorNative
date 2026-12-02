@@ -3,26 +3,32 @@ using System.Diagnostics;
 namespace BlazorNative.Runtime.Tests;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Phase 18.1, #551 — the positive control under a starved thread pool.
+// Phase 18.1, #551, tightened by phase 19.4, #575 — the positive control under a
+// starved thread pool.
 //
 // ShutdownQuiescenceTests' positive control completes a held Take Photo call and
-// waits for the frame. That frame crosses the thread pool once: the host-call
-// TaskCompletionSource runs its continuations asynchronously, and
-// NativeShellBridge.InvokeHostCallAsync awaits it with ConfigureAwait(false), so the
-// handler resumes on a pool thread before it posts back to the render thread. On the
-// Windows runner the test process held its own pool threads in blocking process
-// waits, and the frame came more than 10 s late.
+// waits for the frame. Until #575 that frame crossed the thread pool once:
+// NativeShellBridge.InvokeHostCallAsync awaited the host-call TaskCompletionSource
+// with ConfigureAwait(false), so the handler resumed on a pool thread before it
+// posted back to the render thread. On the Windows runner the test process held its
+// own pool threads in blocking process waits, and the frame came more than 10 s late.
 //
-// THE INVARIANT. The frame path needs one free pool thread, by the product's
-// design today, so a starved pool always delays it. The fix therefore keeps the
-// TEST SUITE's blocking waits off the pool. BoundedScript.RunBounded refuses a pool
-// thread, which GeneratorRunTests pins; the reference fixtures and GeneratorRunTests
-// await RunBoundedAsync; and RunHeldCall's positive control refuses a pool thread,
-// so every fact that runs it goes through OffPool, since its sleep-poll waits for
-// that same pool hop. This file pins the other half: when the pool really is
-// starved, the positive control says so, and the frame was late, not lost. If the
-// product stops hopping through the pool, the frame arrives under the hold and this
-// fact still passes, by its first branch.
+// THE INVARIANT, #575. A host-call result resumes on its caller's context. The
+// handler awaits on the render thread, so the completion is posted straight to the
+// render thread and the frame path needs no pool thread. The first fact pins that:
+// with every pool worker held from before the completion, the frame still arrives.
+// If anything puts a pool hop back on that path, the frame waits for the release and
+// the fact reds, naming thread-pool starvation. HostCallResumeContextTests pins the
+// same rule for a facade call on its own, and through the Device wrapper.
+//
+// The suite still keeps its own blocking waits off the pool, from #551: the
+// pending handler's Task completes where the dispatch's settle resumes, on the pool,
+// so a test body holding pool threads can still delay what the control waits for
+// after its frame. BoundedScript.RunBounded refuses a pool thread, which
+// GeneratorRunTests pins; and RunHeldCall's positive control refuses one, so every
+// fact that runs it goes through OffPool. The other two facts here pin that refusal
+// and the contrast: with a free pool and no frame, the control blames BnCameraDemo,
+// not starvation.
 //
 // WHY ITS OWN COLLECTION. Holding every pool thread stalls every test that runs at
 // the same time. A collection with parallelization disabled runs after all the
@@ -60,15 +66,14 @@ public sealed class PoolStarvationTests
     internal const string ArrivedOnRelease = "arrived once the pool was released";
 
     /// <summary>
-    /// PIN, #551: with every worker thread of the pool held on a gate from just before
-    /// the completion, ShutdownQuiescenceTests' positive control either gets its frame,
-    /// or fails naming thread-pool starvation; and in that case its message reports
-    /// that the frame arrived once the pool was released. ANCHOR: a probe queued after
-    /// the hold does not run within <see cref="ProbeWindow"/>, so the pool really was
-    /// held.
+    /// PIN, #575: with every worker thread of the pool held on a gate from just before
+    /// the completion, ShutdownQuiescenceTests' positive control still gets its frame,
+    /// because a host-call result resumes on the render thread's context with no pool
+    /// thread in between. ANCHOR: a probe queued after the hold does not run within
+    /// <see cref="ProbeWindow"/>, so the pool really was held.
     /// </summary>
     [Fact]
-    public Task ThePositiveControl_WithEveryPoolThreadHeld_GetsItsFrameOrNamesPoolStarvation_AndTheFrameArrivesOnRelease() => OffPool.Run(() =>
+    public Task ThePositiveControl_WithEveryPoolThreadHeld_GetsItsFrame() => OffPool.Run(() =>
     {
         bool? held = null;
         Exception? ex = Record.Exception(() => { ShutdownQuiescenceTests.RunHeldCall(
@@ -85,13 +90,9 @@ public sealed class PoolStarvationTests
             ? "anchor: the positive control never reached the hold; it failed before the completion: " + ex
             : $"anchor: a work item queued after the hold ran within {ProbeWindow.TotalMilliseconds} ms, "
               + "so the pool was not starved and this fact shows nothing");
-        Assert.True(ex is null || ex.Message.Contains(Starvation, StringComparison.Ordinal),
-            "the positive control failed with every pool thread held, and its message does not name "
-            + "thread-pool starvation, so a starved pool reads as a BnCameraDemo regression (#551): "
-            + ex?.Message);
-        Assert.True(ex is null || ex.Message.Contains(ArrivedOnRelease, StringComparison.Ordinal),
-            "the positive control named thread-pool starvation, but the frame did not arrive once the "
-            + "pool was released, so it was lost, not late: " + ex?.Message);
+        Assert.True(ex is null,
+            "the positive control got no frame with every pool thread held, so the host-call result still "
+            + "needs a pool thread before it reaches the render thread (#575): " + ex?.Message);
     });
 
     /// <summary>Text of the positive control's message for a missed frame with a free pool.</summary>
@@ -126,9 +127,9 @@ public sealed class PoolStarvationTests
     /// <summary>
     /// PIN, #551: ShutdownQuiescenceTests.RunHeldCall's positive control, called on a
     /// thread-pool thread, fails before it starts a session, naming the rule. It
-    /// sleep-polls for a frame that crosses the pool once, so on a pool thread it holds
-    /// one of the threads its own frame needs. ANCHOR: the call really ran on a pool
-    /// thread.
+    /// blocks while it waits for the pending handler's Task, which completes on the pool,
+    /// so on a pool thread it holds one of the threads that work needs. ANCHOR: the call
+    /// really ran on a pool thread.
     /// </summary>
     [Fact]
     public async Task ThePositiveControl_OnAPoolThread_FailsNamingTheRule()
@@ -143,7 +144,7 @@ public sealed class PoolStarvationTests
         Assert.True(ex is InvalidOperationException,
             "RunHeldCall ran its positive control on a thread-pool thread instead of refusing: "
             + (ex is null ? "it returned normally" : $"it threw {ex.GetType().Name}: {ex.Message}")
-            + ". It sleep-polls for a frame that crosses the pool, so it holds a thread its own frame needs (#551).");
+            + ". It blocks while it waits for work that completes on the pool, so it holds a thread that work needs (#551).");
         Assert.Contains(ControlRule, ex!.Message);
     }
 }
