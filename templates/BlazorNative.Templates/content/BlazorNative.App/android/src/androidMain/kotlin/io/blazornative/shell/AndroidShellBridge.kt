@@ -1007,13 +1007,18 @@ class AndroidShellBridge(
     /** 17.2 test seam: waits, bounded, until the biometrics and secure-storage work queued so far
      * has run. Each executor is serial, so a latch queued behind the work is a barrier. It is a
      * barrier only for work that CAN run: 18.3 (#506), a request parked behind a held key does
-     * not run until that key's prompt answers, so a drain does not wait for it. */
-    internal fun drainForTest(timeoutMs: Long = 5_000) {
+     * not run until that key's prompt answers, so a drain does not wait for it. Returns false
+     * when any executor's barrier did not run within [timeoutMs]: the drain then proves nothing,
+     * and a caller that checks for an absence after it must fail instead of reading too early. */
+    internal fun drainForTest(timeoutMs: Long = 5_000): Boolean {
+        var drained = true
         for (executor in listOf(biometricsExecutor, secureStorageExecutor)) {
             val done = java.util.concurrent.CountDownLatch(1)
             executor.execute { done.countDown() }
-            done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS))
+                drained = false
         }
+        return drained
     }
 
     // ── Biometrics + secure storage (Phase 9.2 — the SECOND reuse of the 9.0 ABI) ─

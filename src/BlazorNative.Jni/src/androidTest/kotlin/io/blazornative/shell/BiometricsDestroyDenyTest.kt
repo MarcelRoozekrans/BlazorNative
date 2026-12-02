@@ -112,8 +112,8 @@ class BiometricsDestroyDenyTest {
     /** Waits for the deny work queued so far, twice, as PromptOwnershipChainTest's settle does: a
      * destroy's deny runs on the process-wide secure-storage executor, which drainForTest drains. */
     private fun settle() {
-        own.drainForTest()
-        own.drainForTest()
+        assertTrue("the executors did not drain within 5 s; a negative check would read too early", own.drainForTest())
+        assertTrue("the executors did not drain within 5 s; a negative check would read too early", own.drainForTest())
     }
 
     @Test

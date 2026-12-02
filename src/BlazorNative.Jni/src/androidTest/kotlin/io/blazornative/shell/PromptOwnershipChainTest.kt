@@ -123,8 +123,8 @@ class PromptOwnershipChainTest {
     /** Waits for the secure-storage work queued so far, twice: a deny queues its AuthFailed
      * completion from inside its own executor task, behind the first drain's barrier. */
     private fun settle() {
-        own.drainForTest()
-        own.drainForTest()
+        assertTrue("the executors did not drain within 5 s; a negative check would read too early", own.drainForTest())
+        assertTrue("the executors did not drain within 5 s; a negative check would read too early", own.drainForTest())
     }
 
     private fun authSet(value: String) = """{"action":"set","key":"$key","value":"$value","auth":"1"}"""
