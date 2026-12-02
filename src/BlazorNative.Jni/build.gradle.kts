@@ -99,7 +99,7 @@ dependencies {
     // — a generated app compiles a shell that references BiometricPrompt, so a template
     // missing this dep fails to compile. Transitively supplies androidx.fragment, which
     // is why MainActivity can extend FragmentActivity (BiometricPrompt's required host).
-    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.biometric:biometric:1.4.0")
 
     // Phase 14.2 (#338): androidx.core, pinned EXPLICITLY. Biometric/fragment pull
     // it in transitively, but only at 1.3.2 — which predates WindowInsetsCompat.Type
