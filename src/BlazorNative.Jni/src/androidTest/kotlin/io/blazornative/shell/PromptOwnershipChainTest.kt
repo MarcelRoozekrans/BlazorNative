@@ -37,9 +37,9 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * DOES NOT COVER: MainActivity's hand-over itself, which SecureHoldAcrossRecreationAndroidTest
  * drives through a real recreate() and a real finish; a real system prompt and
- * cancelAuthentication on it; biometrics' authenticate prompt, which this deny does not reach
- * (#600). iOS is not affected: it never recreates its root view controller, so it has one bridge
- * per process.
+ * cancelAuthentication on it; biometrics' authenticate, which the same final destroy cancels
+ * since #600 and BiometricsDestroyDenyTest pins. iOS is not affected: it never recreates its
+ * root view controller, so it has one bridge per process.
  */
 @RunWith(AndroidJUnit4::class)
 class PromptOwnershipChainTest {
