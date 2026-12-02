@@ -23,6 +23,7 @@ namespace BlazorNative.Runtime.Tests;
 //     renderer mount;
 //   - first fault wins in a batch with two parkable faults;
 //   - the window's close: an OnAfterRender fault still rethrows at once;
+//   - a non-binding fault from a child's SetParametersAsync parks, so its batch is delivered;
 //   - a dispose fault parks, so its batch is delivered: inside a render batch, and in the
 //     disposal-only batch of an unmount, which is the window's open edge in StartBatches;
 //   - the release out of UpdateDisplayAsync skips the batch's OnAfterRender calls, which the
@@ -33,9 +34,6 @@ namespace BlazorNative.Runtime.Tests;
 // DOES NOT COVER:
 //   - an event-handler fault. Through the exports it is captured by the dispatch window, which
 //     wins over strict mode before the parking window is read; FaultNoticeTests pins that path;
-//   - a non-binding fault from a child's SetParametersAsync. It reaches HandleException the
-//     same way a render fault does, through HandleExceptionViaErrorBoundary, and parks the same
-//     way. Not built here;
 //   - the NativeAOT build. These facts run under the JIT.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -50,7 +48,8 @@ public sealed class StrictParkingEdgeTests
     {
         // One batch: the thrower renders first and its fault parks, then the gate inserts a child
         // with a parameter it does not declare, which is a #164 binding abort. The abort must not
-        // replace the parked fault, and it must keep its own #164 line.
+        // replace the parked fault, it must keep its own #164 line, and it must still abort its
+        // batch at once: no frame is delivered, in strict mode too.
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
         Action<ulong, string, Task>? previous = Exports.PendingDispatchObserver;
@@ -60,6 +59,8 @@ public sealed class StrictParkingEdgeTests
             NativeRenderer renderer = FaultNoticeTests.StartSession(strict: true, frames);
             BindHost.Reset();
             renderer.Mount<BindHost>();
+            int seen;
+            lock (frames) seen = frames.Count;
 
             Exception? thrown;
             using (log.Start())
@@ -82,6 +83,12 @@ public sealed class StrictParkingEdgeTests
                 $"the binding abort behind a parked fault logged {bindingLines} #164 lines, not one. Lines: {log.Dump()}");
             Assert.True(!log.Errors.Any(m => m.StartsWith(NativeRenderer.FaultBehindParkedLogLabel, StringComparison.Ordinal)),
                 $"the binding fault was logged as a dropped render fault instead of keeping its #164 line. Lines: {log.Dump()}");
+            int delivered;
+            lock (frames) delivered = frames.Count - seen;
+            Assert.True(delivered == 0,
+                $"the #164 binding abort did not abort its batch: {delivered} frame(s) were delivered after it. Behind a parked "
+                + "fault, HandleException returned for the binding fault instead of throwing the parked one at once, so Blazor "
+                + "carried on and delivered a batch the binding fault should have dropped.");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
     }
@@ -306,6 +313,56 @@ public sealed class StrictParkingEdgeTests
                 + $"its views stay on the host. Frames since: {faulted.Count}.");
             Assert.True(log.Errors.Count == 0,
                 $"parking the dispose fault logged {log.Errors.Count} Error lines; parking logs nothing. Lines: {log.Dump()}");
+        }
+        finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
+    }
+
+    [Fact]
+    public void AChildSetParametersFault_Parks_AndTheBatchIsDelivered()
+    {
+        // One refresh removes a child with a view, hands a child new parameters that its own
+        // SetParametersAsync rejects by throwing, and changes a sibling's text. The child's fault
+        // is not a #164 binding fault: Blazor reports it through HandleExceptionViaErrorBoundary,
+        // so it parks, and the frame with the remove and the sibling's text reaches the host
+        // before the fault surfaces.
+        var frames = new List<RenderFrame>();
+        var pending = new List<Task>();
+        Action<ulong, string, Task>? previous = Exports.PendingDispatchObserver;
+        var log = new LogCapture();
+        try
+        {
+            NativeRenderer renderer = FaultNoticeTests.StartSession(strict: true, frames);
+            SetParamsHost.Reset();
+            renderer.Mount<SetParamsHost>();
+            int childView = TextNode(frames, SetParamsHost.RemovedText);
+            int seen;
+            lock (frames) seen = frames.Count;
+
+            Exception? thrown;
+            using (log.Start())
+            {
+                thrown = Record.Exception(() => renderer.Dispatcher.InvokeAsync(() =>
+                {
+                    SetParamsThrower.Armed = true;
+                    SetParamsHost.ShowRemoved = false;
+                    SetParamsHost.SiblingText = "setparams-sibling-2";
+                    SetParamsHost.Instance!.Refresh();
+                }).GetAwaiter().GetResult());
+            }
+
+            Exception? fault = Unwrap(thrown);
+            Assert.True(fault is InvalidOperationException { Message: SetParamsThrower.Message },
+                $"the child's SetParametersAsync fault did not surface at the refresh's boundary: got {thrown?.GetType().Name ?? "no exception"}: {thrown?.Message}");
+            Assert.False(BlazorInterop.IsParameterBindingFault(fault),
+                "anchor: the child's fault was classified as a #164 binding fault, so this fact does not reach the parking path.");
+            List<RenderFrame> faulted;
+            lock (frames) faulted = frames.Skip(seen).ToList();
+            Assert.True(faulted.SelectMany(f => f.Patches).OfType<RemoveNodePatch>().Any(p => p.NodeId == childView),
+                $"no frame removed the removed child's view {childView}: the SetParametersAsync fault dropped its batch. Frames since: {faulted.Count}.");
+            Assert.True(faulted.SelectMany(f => f.Patches).OfType<ReplaceTextPatch>().Any(p => p.Text == "setparams-sibling-2"),
+                "no frame carried the sibling's new text: the SetParametersAsync fault dropped its batch.");
+            Assert.True(log.Errors.Count == 0,
+                $"parking the SetParametersAsync fault logged {log.Errors.Count} Error lines; parking logs nothing. Lines: {log.Dump()}");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
     }
@@ -887,6 +944,68 @@ public sealed class StrictParkingEdgeTests
         public void Dispose() => throw new InvalidOperationException(Message);
 
         protected override void BuildRenderTree(RenderTreeBuilder b) => b.AddContent(0, Text);
+    }
+
+    private sealed class SetParamsHost : ComponentBase
+    {
+        public const string RemovedText = "setparams-removed";
+        public static SetParamsHost? Instance;
+        public static bool ShowRemoved = true;
+        public static string SiblingText = "setparams-sibling-1";
+        private int _generation;
+
+        public static void Reset()
+        {
+            Instance = null;
+            ShowRemoved = true;
+            SiblingText = "setparams-sibling-1";
+            SetParamsThrower.Armed = false;
+        }
+
+        protected override void OnInitialized() => Instance = this;
+
+        public void Refresh() { _generation++; StateHasChanged(); }
+
+        protected override void BuildRenderTree(RenderTreeBuilder b)
+        {
+            if (ShowRemoved)
+            {
+                b.OpenComponent<TextChild>(0);
+                b.AddComponentParameter(1, nameof(TextChild.Text), RemovedText);
+                b.CloseComponent();
+            }
+            b.OpenComponent<SetParamsThrower>(2);
+            b.AddComponentParameter(3, nameof(SetParamsThrower.Generation), _generation);
+            b.CloseComponent();
+            b.OpenComponent<TextChild>(4);
+            b.AddComponentParameter(5, nameof(TextChild.Text), SiblingText);
+            b.CloseComponent();
+        }
+    }
+
+    /// <summary>Armed, its SetParametersAsync throws synchronously, once, before it binds
+    /// anything, so the fault is the component's own and not a #164 binding fault.</summary>
+    private sealed class SetParamsThrower : ComponentBase
+    {
+        public const string Message = "edge-setparams";
+        public static bool Armed;
+        [Parameter] public int Generation { get; set; }
+
+        public override Task SetParametersAsync(ParameterView parameters)
+        {
+            if (Armed)
+            {
+                Armed = false;
+                ThrowFromSetParameters();
+            }
+            return base.SetParametersAsync(parameters);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowFromSetParameters() => throw new InvalidOperationException(Message);
+
+        protected override void BuildRenderTree(RenderTreeBuilder b)
+            => b.AddContent(0, "setparams-" + Generation.ToString(CultureInfo.InvariantCulture));
     }
 
     private sealed class UnmountRoot : ComponentBase

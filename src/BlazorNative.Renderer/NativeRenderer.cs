@@ -686,8 +686,9 @@ public sealed class NativeRenderer : BlazorRenderer
         }
         catch (Exception aborting) when (_parkedStrictFault is not null)
         {
+            // Swallowed here: the release below surfaces the parked fault in its place. Pinned
+            // by StrictParkingEdgeTests.AParkedFault_SurfacesWhenTheFrameBuildFails.
             LogFaultBehindParked(aborting);
-            ReleaseParkedStrictFault();
         }
         ReleaseParkedStrictFault();
         return Task.CompletedTask;
