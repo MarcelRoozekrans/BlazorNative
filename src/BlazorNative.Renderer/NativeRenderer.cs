@@ -108,6 +108,9 @@ public sealed class NativeRenderer : BlazorRenderer
     /// frame, in strict mode too, and after that abort the host's tree is undefined until the
     /// next successful mount. A fault outside that window, such as an OnAfterRender or an
     /// event-handler fault, still rethrows at once. See <see cref="InParkingWindow"/>.
+    /// The surfacing fault leaves Blazor's ProcessRenderQueue before it calls
+    /// InvokeRenderCompletedCalls, so the components of the delivered batch get no OnAfterRender
+    /// for that frame; no test pins this, it is a known gap.
     /// Pinned by StrictBatchDeliveryTests.
     /// ALL test harnesses enable it: this silent
     /// swallow hid Bug A, Bug B, and the 3.2 diff-cursor bug for days each.
@@ -568,8 +571,12 @@ public sealed class NativeRenderer : BlazorRenderer
     /// an OnAfterRender queued. The first two are entered only through <see cref="StartBatches"/>:
     /// this class overrides <see cref="ProcessPendingRender"/>, and it is the only caller of
     /// <c>RemoveRootComponent</c>. StartBatches opens the window on entry. Between that entry and the
-    /// batch's first render, Blazor runs only its own preamble, which routes nothing to
-    /// HandleException, so opening early parks nothing extra. The recursive batch has no hook,
+    /// batch's first render, Blazor's preamble routes to HandleException only the faults of the
+    /// batch's own disposals: a batch that only disposes, as RemoveRootComponent starts, runs
+    /// ProcessDisposalQueueInExistingBatch there, which reports a Dispose fault. Those faults
+    /// belong to the batch, and the spec parks them, so opening early parks nothing that is not
+    /// the batch's. Not pinned yet: Task 3 of 19.5 adds
+    /// StrictParkingEdgeTests.ADisposeFaultInABatch_Parks_AndTheBatchIsDelivered. The recursive batch has no hook,
     /// but it runs only when the render queue is not empty, so its first act is a render, and
     /// Blazor raises its RenderingComponent event at the top of every render, before the
     /// component's code runs. <see cref="NoteRenderingComponent"/> opens the window there. The
@@ -1016,8 +1023,12 @@ public sealed class NativeRenderer : BlazorRenderer
 
                     if (binding)
                     {
+                        // #164 keeps its own line, and the parked fault surfaces in its place.
+                        // ReleaseParkedStrictFault always throws here, since a fault is parked,
+                        // so a binding fault never reaches the log line below.
                         ReportBindingFaultOnce(exception);
                         ReleaseParkedStrictFault();
+                        return; // unreachable
                     }
                     LogFaultBehindParked(exception);
                     ForgetCurrentBatchHandlerCallSites();
