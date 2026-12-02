@@ -562,8 +562,9 @@ public sealed class NativeRenderer : BlazorRenderer
 
     /// <summary>19.5 (#593): the last fault <see cref="DrainAsyncFramesFault"/> routed. A
     /// subscriber fault is logged when it is captured, so when it aborts a batch with a parked
-    /// fault, <see cref="LogFaultBehindParked"/> does not log it a second time. Render thread
-    /// only.</summary>
+    /// fault, <see cref="LogFaultBehindParked"/> does not log it a second time. Pinned by
+    /// StrictDrainedFramesFaultTests.ADrainedSubscriberFault_BehindAParkedFault_IsLoggedOnce.
+    /// Render thread only.</summary>
     private Exception? _drainedAsyncFramesFault;
 
     /// <summary>19.5 (#593): the label of the one Error line for a fault that arrives while
