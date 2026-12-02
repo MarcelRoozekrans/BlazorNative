@@ -840,6 +840,10 @@ public sealed class TemplateDriftTests
             // an AndroidX OnBackPressedCallback, and the transitive 1.1.0 predates predictive
             // back. Same drift risk as every other gradle pin above.
             ["androidx.activity"] = @"implementation\(""androidx\.activity:activity:([^""]+)""\)",
+            // Phase 19.5 (#621): lifecycle-viewmodel, pinned explicitly — MainActivity's
+            // BridgeHandover extends ViewModel, which until then arrived only through
+            // androidx.activity. Same drift risk as every other gradle pin above.
+            ["androidx.lifecycle-viewmodel"] = @"implementation\(""androidx\.lifecycle:lifecycle-viewmodel:([^""]+)""\)",
             ["compileSdk"] = @"(?m)^\s*compileSdk = (\d+)",
             ["minSdk"] = @"(?m)^\s*minSdk = (\d+)",
             ["targetSdk"] = @"(?m)^\s*targetSdk = (\d+)",

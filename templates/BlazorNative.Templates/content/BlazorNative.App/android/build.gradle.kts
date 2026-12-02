@@ -90,6 +90,12 @@ dependencies {
     // compileSdk 36. It must stay pinned to the same version the reference shell uses.
     implementation("androidx.activity:activity:1.13.0")
 
+    // androidx.lifecycle's lifecycle-viewmodel, pinned EXPLICITLY (Phase 19.5). The shell's
+    // MainActivity uses ViewModel directly, to hand its bridge across a configuration
+    // change. 2.10.0 is the version the other pins already resolve, so this pin changes
+    // nothing. It must stay pinned to the same version the reference shell uses.
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.10.0")
+
     // Kotlin stdlib
     implementation(kotlin("stdlib-jdk8", kotlinVersion))
 }
