@@ -275,7 +275,7 @@ public sealed class NativeRenderer : BlazorRenderer
         if (!task.IsCompletedSuccessfully)
         {
             // A render that faulted removes its root. A render still running, a truly async
-            // first render, is not a fault, and keeps its root as before.
+            // first render, is not a fault, and keeps its root as before: tracked as #761.
             if (task.IsFaulted || task.IsCanceled)
                 RemoveFailedRoot(componentId);
             var inner = task.Exception?.GetBaseException();
@@ -506,10 +506,13 @@ public sealed class NativeRenderer : BlazorRenderer
     /// second root beside it.
     /// <para><b>Safety property.</b> The host ends with none of the failed root's views, and
     /// the renderer forgets the root. This is an ordinary <see cref="Unmount"/>: its removes come
-    /// from the renderer's own widget tree, which holds only what a delivered frame created. So
-    /// when the batch was dropped instead, by a #164 binding abort, the unmount removes nothing
-    /// the host never received: its disposal batch reaches the host as one frame that carries
-    /// only its commit.</para>
+    /// from the renderer's own widget tree, which records the frames the renderer built. So when
+    /// the batch was dropped instead, by a #164 binding abort, the unmount sends no node patch:
+    /// its disposal batch reaches the host as one frame that carries only its commit. A frame
+    /// build that fails after it updated the widget tree, the path of
+    /// StrictParkingEdgeTests.AParkedFault_SurfacesWhenTheFrameBuildFails, can leave ids there
+    /// the host never received. The removal may then send removes for them, which is harmless:
+    /// both shells treat a remove of an unknown id as a no-op.</para>
     /// <para><b>The original fault wins.</b> The caller rethrows the mount's fault unchanged. A
     /// fault the removal raises itself is logged once, under
     /// <see cref="FailedMountCleanupFaultLogLabel"/>, and dropped. The removal logs nothing
@@ -517,7 +520,8 @@ public sealed class NativeRenderer : BlazorRenderer
     /// <para>Pinned by StrictFailedMountTests: AFailedStrictTryMount_RemovesWhatItDelivered,
     /// AFailedStrictDirectMount_RemovesWhatItDelivered,
     /// AFailedStrictMountAsync_RemovesWhatItDelivered,
-    /// ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch and
+    /// ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch,
+    /// ANonStrictBindingAbortInAMount_RemovesItsRoot and
     /// ACleanupFault_IsLoggedOnce_AndTheMountsFaultSurfaces; the log count by
     /// StrictParkingEdgeTests.AStrictFault_LogsAsBeforeParking.</para>
     /// </summary>
