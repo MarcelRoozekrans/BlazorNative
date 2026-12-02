@@ -1,58 +1,44 @@
 # Session State
 
-**Last session:** 2026-12-01
+**Last session:** 2026-12-02
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
-**Phase:** 19.4, Performance fixes, `[status: active]`. All five plan tasks are done. PR #756 is open against `main` and waits for the owner's merge.
-**Branch:** `feat/19.4-performance-fixes`. Another worktree holds that branch name, so work detached at the branch tip and push with `git push origin HEAD:feat/19.4-performance-fixes`.
-**PR:** https://github.com/MarcelRoozekrans/BlazorNative/pull/756, titled "fix(19.4): remove the #12, #13 and #575 performance costs".
-**Record:** `docs/plans/2026-12-01-phase-19.4-record.md`. The after-data is in `docs/plans/perf-data/2026-12-01-phase-19.4/after/`.
-**Spec:** `docs/superpowers/specs/2026-12-01-phase-19.4-design.md`, approved, then amended on 2026-12-01 with the owner's decisions.
-**Plan:** `docs/superpowers/plans/2026-12-01-phase-19.4-performance-fixes.md`. Its boxes are still unticked. Tick them at complete-phase.
+**Phase:** 19.4, Performance fixes, is `[status: complete]` (2026-12-02). Next is 19.5, Android and batch correctness, `[status: pending]`, with no design spec and no plan yet.
+**Branch:** `feat/19.5-android-batch-correctness`, cut from `main` at `8f63d757`. It starts with the 19.4 close-out commits and this handoff. No PR is open for it yet.
 
 ## Current Position
 
-- **Verdicts:** #12, #13 and #575 are all fixed and re-measured.
-  - #13: the depth-tail ratio fell from 79.9x to 9.3x.
-  - #575: 200 of 200 held continuations now run before the release, against 0 of 200 before. The idle minus control paired median fell from 141.5 µs to 9.5 µs.
-  - #12: the bucket-scan cost went from 30x to 1.2-1.7x across bucket counts, so it is now flat.
-- **CI at `d683fddf`:** 22 checks pass, including Android emulator and iOS simulator. 2 were skipped: deploy and CodeRabbit.
-  - `reviewDecision` was still CHANGES_REQUESTED, from CodeRabbit's first review. Both of its threads are fixed in `8539be7b` and `f12f9458`, replied to and resolved.
-  - A re-review was requested with "@coderabbitai review".
-  - **This STATE commit is a new head**, so the lanes run again on it.
-- **The .NET count is 3080:** 3048 before, plus 16 new facts on each of the two target frameworks.
-- **Owner decisions of 2026-12-01 (recorded in the spec amendment):**
-  1. Keep option A for #575. `BackHoldProbe` now blocks on a capture started inside `Task.Run`.
-  2. `ShutdownQuiescenceTests` may change only in comments and message strings.
-  3. The "blocking the render thread on this deadlocks" remark goes on `IMobileBridge` and the Device interfaces.
-- **Found and fixed during the phase:**
-  - Notices keep their pool resume (`resumeOnCaller: false`).
-  - The tail check classifies `SlotKind.None` as a view, as the old code did.
-  - A host call's token registration is released on completion. Before the fix, it kept a secret's plaintext alive after shutdown.
-- **Filed:** #755. Fetch results still hop through the pool; this needs an owner decision.
+- **PR #756 merged** on 2026-12-02 as `8f63d757`, after 23 green checks and a CodeRabbit approval at `f8121e69`.
+- **#12, #13 and #575 are closed**, each with a comment giving the before and after figures and linking `docs/plans/2026-12-01-phase-19.4-record.md` at the merge commit.
+- **19.4 close-out, on this branch:**
+  - the record states the owner's rulings and the issue closures;
+  - the plan's 30 boxes are ticked;
+  - ROADMAP.md and MILESTONE.md show 19.4 complete;
+  - the M19 DoD line for regressions carries a progress note but stays open, because the two iOS rows in #753 stay provisional until 19.7.
+- **Owner decisions of 2026-12-02:**
+  1. #12 is judged on the `bucket-scan` series. No follow-up issue for the `List.Remove` cost in `cleanup`.
+  2. The owner adds the "### Behaviour changes" entry to the release PR's `CHANGELOG.md` by hand: a capability call's result now resumes on the caller's context, and blocking the render thread on one deadlocks.
+- **Still open from 19.4:** #755. Fetch results still hop through the pool; it needs an owner decision.
 
 ## Open Decisions
 
-- **The #12 criterion (owner to confirm).** The spec's criterion, "cleanup 1000 within 2x of cleanup 10", misses: it measures 2.3x to 6.1x. The cause is that `cleanup` also times `RemoveComponentSlot`'s `List.Remove`. That call is unchanged and was never part of #12. The controller's ruling is to judge #12 on the `bucket-scan` series, which is flat. The PR body and the record both state this. If the owner rejects the ruling, the next step is a follow-up issue for the list removal.
-- **The CHANGELOG for the release containing #756.** release-please renders only commit headers and BREAKING CHANGE notes, so the "Behaviour change" paragraph will not reach the changelog. The owner adds a "### Behaviour changes" entry to the release PR's `CHANGELOG.md` by hand, as for 0.17.0. The entry says: a capability call's result now resumes on the caller's context, and blocking the render thread on one deadlocks.
+- None pending. 19.5's design questions come up in its brainstorm, including the one the ROADMAP names: for #593, a pinned fix or documenting the drop where consumers read it.
 
 ## Blockers
 
-- None. The PR waits for the owner's merge.
+- None.
 
 ## Recommended Next Step
 
-1. `resume-work`. Do not run `start-next-phase`'s routing for 19.4 until PR #756 is merged.
-2. Watch PR #756 on its latest head with ci-watch, Wait stage only: all lanes must be green, and `reviewDecision` must have cleared with no unresolved threads. Fix any new CodeRabbit finding in the PR. When the owner asks "Merged ?", follow the standing approval in memory: update-branch if behind, parse-check, squash-merge, verify.
-3. After the merge, finish Task 5 Step 3:
-   - comment on #12, #13 and #575 with the before and after figures, linking the record at the merge commit, and close each one;
-   - update the M19 DoD line in `docs/planning/MILESTONE.md`.
-4. Tick the plan's boxes, run complete-phase for 19.4, then run `start-next-phase`. Next is 19.5, Android and batch correctness: #621, #600 and #593.
-5. Standing rules:
+1. `resume-work`, then `start-next-phase`. It routes 19.5, which is `pending` with no spec, to `superpowers:brainstorming` at phase scope. The spec goes to `docs/superpowers/specs/2026-12-02-phase-19.5-design.md` (date of writing), with `**Surface:** Backend`.
+2. Scope from ROADMAP.md: fix #621, the orphaned secure-storage prompt denial, and pin #600, the biometrics completion on a stopped Activity, each with a pin that reds without the fix. For #593, a faulted batch's dropped remove patches, the owner chooses a pinned fix or documenting the drop.
+3. Read the memories on Android Activity traps before designing, especially `phase-18.3-lessons.md` (BiometricPrompt on a saved-state Activity) and `phase-18.4-lessons.md`.
+4. Standing rules:
    - no Claude signature, `Co-Authored-By` trailer or session link;
    - no closing keywords unless intended;
    - ask with AskUserQuestion, with one option marked (Recommended);
+   - execution is subagent-driven, and every dispatch names its model;
    - subagents never dispatch CI and never run test suites in parallel;
    - never `pkill -f`, and never `&` in Bash;
    - run one `dotnet test` at a time;
    - iOS regressions (#753) are worked only after 19.7 confirms them;
-   - execution is subagent-driven, and every dispatch names its model.
+   - JVM and Swift cannot compile on Linux, so open a draft PR early for the device lanes.
