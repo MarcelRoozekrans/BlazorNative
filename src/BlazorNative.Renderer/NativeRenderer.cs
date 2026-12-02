@@ -251,14 +251,29 @@ public sealed class NativeRenderer : BlazorRenderer
 
     // The "must complete synchronously" check runs HERE, on the render thread, so it still
     // means what it always meant: the first render finished inside this call.
+    // 19.5 (#593): a first render that faults removes its root before the fault leaves; see
+    // RemoveFailedRoot. The fault itself is rethrown unchanged.
     private int MountOnRenderThread<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] TComponent>(ParameterView parameters)
         where TComponent : IComponent
     {
         var component = InstantiateComponent(typeof(TComponent));
         var componentId = AssignRootComponentId(component);
-        var task = RenderRootComponentAsync(componentId, parameters);
+        Task task;
+        try
+        {
+            task = RenderRootComponentAsync(componentId, parameters);
+        }
+        catch
+        {
+            RemoveFailedRoot(componentId);
+            throw; // the original fault, with its original stack
+        }
         if (!task.IsCompletedSuccessfully)
         {
+            // A render that faulted removes its root. A render still running, a truly async
+            // first render, is not a fault, and keeps its root as before.
+            if (task.IsFaulted || task.IsCanceled)
+                RemoveFailedRoot(componentId);
             var inner = task.Exception?.GetBaseException();
             throw new InvalidOperationException(
                 $"Mount<T> requires RenderRootComponentAsync to complete synchronously. " +
@@ -459,8 +474,59 @@ public sealed class NativeRenderer : BlazorRenderer
     {
         var component = InstantiateComponent(t);
         var componentId = AssignRootComponentId(component);
-        await RenderRootComponentAsync(componentId, pv);
+        try
+        {
+            await RenderRootComponentAsync(componentId, pv);
+        }
+        catch
+        {
+            // 19.5 (#593): as in MountOnRenderThread. Pinned by
+            // StrictFailedMountTests.AFailedStrictMountAsync_RemovesWhatItDelivered.
+            RemoveFailedRoot(componentId);
+            throw; // the original fault, with its original stack
+        }
         return componentId;
+    }
+
+    /// <summary>The log line for a fault that the removal of a failed mount's root raised. The
+    /// mount's own fault surfaces instead, so this one is logged once and dropped.</summary>
+    internal const string FailedMountCleanupFaultLogLabel =
+        "failed-mount cleanup fault, dropped: the mount's own fault surfaces instead";
+
+    /// <summary>
+    /// 19.5 (#593): removes the root of a mount whose first render faulted, before the fault
+    /// leaves the mount. Under StrictErrors a fault inside the first render's batch parks, the
+    /// batch's frame reaches the host, and only then does the fault surface. The caller never
+    /// receives the root id, so without this the half-rendered root's views stay on the host,
+    /// the root stays live, a refresh of it still sends patches, and a later mount stacks a
+    /// second root beside it.
+    /// <para><b>Safety property.</b> The host ends with none of the failed root's views, and
+    /// the renderer forgets the root. This is an ordinary <see cref="Unmount"/>: its removes come
+    /// from the renderer's own widget tree, which holds only what a delivered frame created. So
+    /// when the batch was dropped instead, by a #164 binding abort, the unmount removes nothing
+    /// the host never received: its disposal batch reaches the host as one frame that carries
+    /// only its commit.</para>
+    /// <para><b>The original fault wins.</b> The caller rethrows the mount's fault unchanged. A
+    /// fault the removal raises itself is logged once, under
+    /// <see cref="FailedMountCleanupFaultLogLabel"/>, and dropped. The removal logs nothing
+    /// otherwise, so the mount's fault still adds no log line of its own (invariant 2).</para>
+    /// <para>Pinned by StrictFailedMountTests: AFailedStrictTryMount_RemovesWhatItDelivered,
+    /// AFailedStrictDirectMount_RemovesWhatItDelivered,
+    /// AFailedStrictMountAsync_RemovesWhatItDelivered,
+    /// ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch and
+    /// ACleanupFault_IsLoggedOnce_AndTheMountsFaultSurfaces; the log count by
+    /// StrictParkingEdgeTests.AStrictFault_LogsAsBeforeParking.</para>
+    /// </summary>
+    private void RemoveFailedRoot(int componentId)
+    {
+        try
+        {
+            Unmount(componentId);
+        }
+        catch (Exception cleanupFault)
+        {
+            BnLog.Error("BlazorNative.Renderer", FailedMountCleanupFaultLogLabel, cleanupFault);
+        }
     }
 
     // ── The render-owner check (Phase 13.2, made an assertion in 16.1) ───────
