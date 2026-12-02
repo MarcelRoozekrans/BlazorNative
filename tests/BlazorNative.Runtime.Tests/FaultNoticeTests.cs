@@ -1274,8 +1274,9 @@ public sealed class FaultNoticeTests
     //     pinned;
     //   - a batch that a render fault ends early. Its disposed components are cleaned up at the
     //     next batch, which AComponentDisposedInABatchAFaultEnded_IsDroppedFromTheLiveSet pins,
-    //     but the batch never delivers their remove patches or their disposed handler ids, so
-    //     those views stay on the host and their call sites stay recorded. That is #593;
+    //     but the batch never delivers their remove patches, so those views stay on the host.
+    //     That is #593. The call sites of the batch's disposed handler ids are forgotten before
+    //     the rethrow; DroppedBatchCallSiteTests pins that for the #164 abort;
     //   - a throw from that cleanup. It runs inside UpdateDisplayAsync's try, so it is routed
     //     like any other frame fault, but no public path makes the cleanup throw. Not pinned;
     //   - the self-tag check in HandleException. It is defence in depth: EnterSegment never

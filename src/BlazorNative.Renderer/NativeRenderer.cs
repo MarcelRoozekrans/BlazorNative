@@ -815,8 +815,13 @@ public sealed class NativeRenderer : BlazorRenderer
         // stack — the exception surfaces synchronously at whatever boundary
         // invoked the render work (mount, batch). See StrictErrors doc for
         // why production stays on the log path below.
+        // 19.5 (#593): the rethrow drops this batch, so its disposed handler ids are forgotten
+        // first, while Blazor's builder still holds them.
         if (StrictErrors)
+        {
+            ForgetDroppedBatchHandlerCallSites();
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception).Throw();
+        }
 
         // Phase 11.4 Gate D (#164): a PARAMETER-BINDING fault is not a
         // recoverable render fault and never was. It is an author bug —
@@ -855,6 +860,9 @@ public sealed class NativeRenderer : BlazorRenderer
                     + "not a transient fault, so the mount fails (rc 2) instead of half-rendering.",
                     exception);
             }
+            // 19.5 (#593): the abort drops this batch; forget its disposed handler ids first.
+            // Pinned by DroppedBatchCallSiteTests.ABindingAbort_ForgetsTheHandlersItsBatchDisposed.
+            ForgetDroppedBatchHandlerCallSites();
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception).Throw();
         }
 
@@ -2079,6 +2087,28 @@ public sealed class NativeRenderer : BlazorRenderer
     /// handlers only, never one entry per render.</summary>
     internal int HandlerCallSiteCountForTests => OnRenderThread(() => _handlerCallSites.Count);
 
+    /// <summary>19.5 (#593): removes the call sites of the handler ids Blazor's batch builder
+    /// holds as disposed. <see cref="HandleException"/> runs it right before each rethrow that
+    /// drops the batch: the throw leaves ProcessRenderQueue through its catch, and its finally
+    /// clears the builder, so the batch never reaches <see cref="UpdateDisplayAsync"/>, where
+    /// these ids are normally pruned. It reads the builder of the batch in progress, before that
+    /// finally. Idempotent, so ProcessRenderQueue's catch calling HandleException a second time
+    /// for the same fault is harmless, and so is a rethrow when no batch is building: the builder
+    /// then holds no ids, or ids a delivered batch already pruned. Removing an id early drops no
+    /// live call site, because Blazor draws handler ids from a counter that only grows and never
+    /// hands a disposed id out again; that rests on reading Blazor's Renderer, no pin. Pinned for the #164 abort by
+    /// DroppedBatchCallSiteTests.ABindingAbort_ForgetsTheHandlersItsBatchDisposed; the strict
+    /// rethrow is not pinned here, since 19.5 Task 2 moves it. Render thread only.</summary>
+    private void ForgetDroppedBatchHandlerCallSites()
+    {
+        foreach (ulong disposedHandler in BlazorInterop.CurrentBatchDisposedEventHandlerIds(this))
+            _handlerCallSites.Remove((int)disposedHandler);
+    }
+
+    /// <summary>19.5 (#593), test-only: whether the map still holds a call site for
+    /// <paramref name="handlerId"/>. Read on the render thread.</summary>
+    internal bool HasHandlerCallSiteForTests(int handlerId) => OnRenderThread(() => _handlerCallSites.ContainsKey(handlerId));
+
     /// <summary>A handler's identity for the once-per-handler rule. Blazor hands a
     /// lambda that captures per-render state a NEW handler id on every render, and
     /// every item of a <c>foreach</c> its own, so the id cannot key the rule.
@@ -2254,9 +2284,10 @@ public sealed class NativeRenderer : BlazorRenderer
     /// cleanup. Blazor never reports those ids again, so without this their type, tree
     /// buckets, event registrations and live-set entry would stay for the renderer's
     /// lifetime, whatever the component's type. The faulted path then ends in the same
-    /// bookkeeping state as the normal one. It does not recover what the faulted batch never
-    /// delivered: the remove patches for the component's views, and the call sites of its
-    /// disposed handler ids, tracked in #593.
+    /// bookkeeping state as the normal one. It does not recover the remove patches for the
+    /// component's views, which the faulted batch never delivered (#593). The call sites of the
+    /// batch's disposed handler ids are not this method's job: a rethrow that drops a batch
+    /// forgets them first, exactly, in <see cref="ForgetDroppedBatchHandlerCallSites"/>.
     ///
     /// A component THIS batch disposed is skipped. Its state is gone too, but the batch still
     /// carries its removes and possibly its final diff, which read its buckets, and the batch
