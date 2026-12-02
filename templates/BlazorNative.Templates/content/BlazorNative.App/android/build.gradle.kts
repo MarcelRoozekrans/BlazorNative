@@ -74,7 +74,7 @@ dependencies {
     // the generated app; it must stay pinned to the same version the reference shell
     // builds against. It transitively supplies androidx.fragment (MainActivity extends
     // FragmentActivity, BiometricPrompt's required host).
-    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.biometric:biometric:1.4.0")
 
     // androidx.core, pinned EXPLICITLY (Phase 14.2). Biometric/fragment pull it in
     // transitively, but only at 1.3.2 — which predates WindowInsetsCompat.Type (added
