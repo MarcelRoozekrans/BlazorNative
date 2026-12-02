@@ -19,9 +19,10 @@ namespace BlazorNative.Runtime.Tests;
 // and the next successful mount stacked a second root beside it with no removes.
 // NativeRenderer.RemoveFailedRoot now unmounts the failed root before the fault leaves the mount.
 // These facts pin that on each mount entry: HostSession.TryMount, a direct renderer.Mount, and
-// renderer.MountAsync. They also pin the two edges: a #164 binding abort during a mount, whose
-// batch is dropped, so the removal must remove nothing the host never received; and a fault the
-// removal raises itself, which must not replace the mount's own fault.
+// renderer.MountAsync. They also pin the two edges: a #164 binding abort during a mount, in strict
+// and in production mode, whose batch is dropped, so the removal must still retire the root but
+// remove nothing the host never received; and a fault the removal raises itself, which must not
+// replace the mount's own fault.
 //
 // The host is modelled from the frames: every CreateNode adds a node under its parent, and
 // every RemoveNode removes a node with its subtree, as the shells' WidgetMapper does.
@@ -155,37 +156,55 @@ public sealed class StrictFailedMountTests
     }
 
     [Fact]
-    public void ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch()
+    public void ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch() => BindingAbortInAMount(strict: true);
+
+    [Fact]
+    public void ANonStrictBindingAbortInAMount_RemovesItsRoot() => BindingAbortInAMount(strict: false);
+
+    /// <summary>The #164 abort drops the mount's batch, in either mode, so the host never received a
+    /// node. The removal of the failed root must still remove the root from the renderer, so a
+    /// refresh of it sends nothing, and it must not remove or create anything on the host: its
+    /// disposal batch reaches the host as exactly one frame that carries only its commit.</summary>
+    private static void BindingAbortInAMount(bool strict)
     {
-        // The #164 abort drops the mount's batch, so the host never received a node. The removal
-        // of the failed root must not remove or create anything either. Its disposal batch still
-        // reaches the host as one frame that carries only its commit, which changes nothing there.
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
         Action<ulong, string, Task>? previous = Exports.PendingDispatchObserver;
         Func<NativeRenderer, int> original = HostSession.ReplaceRegistryEntryForTests(MountProbeName, r => r.Mount<BindHost>());
         try
         {
-            NativeRenderer renderer = FaultNoticeTests.StartSession(strict: true, frames);
+            NativeRenderer renderer = FaultNoticeTests.StartSession(strict, frames);
             BindHost.Reset();
             BindHost.Bad = true;
 
             int rc = HostSession.TryMount(MountProbeName);
 
             Assert.True(rc == 2, $"the mount with a #164 binding fault returned rc {rc}, not 2.");
-            Assert.True(BindHost.Instance is not null, "anchor: the root never initialised.");
-            RenderPatch[] stray;
-            lock (frames)
-                stray = frames.SelectMany(f => f.Patches).Where(p => p is not CommitFramePatch).ToArray();
+            BindHost failed = BindHost.Instance ?? throw new InvalidOperationException("anchor: the root never initialised.");
+            RenderFrame[] abortFrames;
+            lock (frames) abortFrames = frames.ToArray();
+
+            // The failed root is gone from the renderer: a refresh of it, now able to render
+            // cleanly, sends nothing.
+            BindHost.Bad = false;
+            renderer.Dispatcher.InvokeAsync(failed.Refresh).GetAwaiter().GetResult();
+            int sent;
+            lock (frames) sent = frames.Count - abortFrames.Length;
+            Assert.True(sent == 0,
+                $"a refresh of the root whose mount the #164 abort failed sent {sent} frame(s): the root is still live (strict: {strict}).");
+
+            RenderPatch[] stray = abortFrames.SelectMany(f => f.Patches).Where(p => p is not CommitFramePatch).ToArray();
             Assert.True(stray.Length == 0,
                 $"the aborted mount sent {stray.Length} node patch(es) to the host: "
                 + string.Join(", ", stray.Select(p => p.GetType().Name)) + ". The #164 abort drops its batch, and the "
                 + "removal of the failed root must remove nothing the host never received.");
+            Assert.True(abortFrames.Length == 1 && abortFrames[0].Patches is [CommitFramePatch],
+                $"the aborted mount sent {abortFrames.Length} frame(s); the removal's disposal batch must reach the host as "
+                + "exactly one frame that carries only its commit.");
 
             // A clean mount afterwards holds exactly its own nodes.
             int before;
             lock (frames) before = frames.Count;
-            BindHost.Bad = false;
             Assert.Equal(0, HostSession.TryMount(MountProbeName));
             int[] live = HostTree(frames);
             int[] mine = Created(frames, before);
@@ -395,15 +414,18 @@ public sealed class StrictFailedMountTests
     {
         public static BindHost? Instance;
         public static bool Bad;
+        private int _generation;
 
         public static void Reset() { Instance = null; Bad = false; }
 
         protected override void OnInitialized() => Instance = this;
 
+        public void Refresh() { _generation++; StateHasChanged(); }
+
         protected override void BuildRenderTree(RenderTreeBuilder b)
         {
             b.OpenElement(0, "view");
-            b.AddContent(1, "bind-mount-root");
+            b.AddContent(1, "bind-mount-root-" + _generation.ToString(CultureInfo.InvariantCulture));
             b.CloseElement();
             b.OpenComponent<BindGate>(2);
             b.AddComponentParameter(3, nameof(BindGate.Bad), Bad);
