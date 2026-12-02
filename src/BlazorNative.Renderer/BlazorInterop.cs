@@ -264,8 +264,9 @@ internal static class BlazorInterop
     /// MissingFieldException. No Blazor method returns the builder. A <c>GetField</c> with a constant
     /// name on <c>typeof</c> is a pattern ILC recognises, so the NativeAOT build keeps the field and
     /// reports no trim warning. <see cref="BatchBuilderProblem"/> checks the field at load; the
-    /// <c>GetValue</c> itself runs only on a dropped batch, and no pin runs it in the NativeAOT
-    /// build yet.</summary>
+    /// <c>GetValue</c> itself runs only on a dropped batch. The JVM <c>DroppedBatchProbeTest</c> runs
+    /// it in the published dll, in CI's build-test lane, which publishes win-x64 only: the Android
+    /// and iOS builds are not measured.</summary>
     private static readonly FieldInfo? s_batchBuilderField =
         typeof(BlazorRenderer).GetField("_batchBuilder", BindingFlags.Instance | BindingFlags.NonPublic);
 
@@ -297,7 +298,11 @@ internal static class BlazorInterop
             }
             return null;
         }
-        catch (Exception ex) when (ex is MissingMemberException or TypeLoadException or InvalidCastException)
+        // NotSupportedException and BadImageFormatException are what a runtime throws for an accessor
+        // shape it rejects (measured for a field accessor, see s_batchBuilderField), so a future
+        // runtime that rejects one of these still fails load as drift, not as a raw type-init fault.
+        catch (Exception ex) when (ex is MissingMemberException or TypeLoadException or InvalidCastException
+                                       or NotSupportedException or BadImageFormatException)
         {
             return "RenderBatchBuilder.DisposedEventHandlerIds (ArrayBuilder<ulong>) Buffer/Count did not bind (" +
                    ex.GetType().Name + ": " + ex.Message + "); Phase 19.5's dropped-batch call-site prune reads them";

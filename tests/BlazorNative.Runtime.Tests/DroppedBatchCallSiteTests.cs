@@ -35,7 +35,7 @@ namespace BlazorNative.Runtime.Tests;
 public sealed class DroppedBatchCallSiteTests
 {
     [Fact]
-    public void ABindingAbort_ForgetsTheHandlersItsBatchDisposed()
+    public async Task ABindingAbort_ForgetsTheHandlersItsBatchDisposed()
     {
         // Production mode, no dispatch window: a #164 parameter-binding fault rethrows out of
         // Blazor's render queue and the batch is dropped. In that batch the churning button
@@ -57,7 +57,7 @@ public sealed class DroppedBatchCallSiteTests
             // own, and the delivered batch prunes the churning button's first id the normal way.
             int seen;
             lock (frames) seen = frames.Count;
-            renderer.Dispatcher.InvokeAsync(() => ChurnHost.Instance!.Refresh()).GetAwaiter().GetResult();
+            await renderer.Dispatcher.InvokeAsync(() => ChurnHost.Instance!.Refresh());
             int[] reattached = ClickHandlerIds(frames, from: seen);
             Assert.True(reattached.Length == 1,
                 $"anchor: the clean re-render attached {reattached.Length} click handlers, not one: the churning "
@@ -71,11 +71,11 @@ public sealed class DroppedBatchCallSiteTests
             Assert.True(renderer.HasHandlerCallSiteForTests(old),
                 "anchor: the churning button's current handler id has no call site, so nothing below can show it is forgotten.");
 
-            Exception? thrown = Record.Exception(() => renderer.Dispatcher.InvokeAsync(() =>
+            Exception? thrown = await Record.ExceptionAsync(() => renderer.Dispatcher.InvokeAsync(() =>
             {
                 ChurnHost.Bad = true;
                 ChurnHost.Instance!.Refresh();
-            }).GetAwaiter().GetResult());
+            }));
             Assert.True(thrown is not null && BlazorInterop.IsParameterBindingFault(thrown),
                 $"anchor: the batch was meant to end in the #164 binding abort, got {thrown?.GetType().Name ?? "no exception"}.");
 
@@ -123,6 +123,7 @@ public sealed class DroppedBatchCallSiteTests
             string echo = LatestEcho(frames);
             var clock = Stopwatch.StartNew();
             while (!echo.StartsWith(DroppedBatchProbe.EchoPrefix + "aborted", StringComparison.Ordinal)
+                   && !echo.StartsWith(DroppedBatchProbe.EchoPrefix + "not-aborted", StringComparison.Ordinal)
                    && clock.Elapsed < FaultNoticeTests.Budget)
             {
                 Assert.Equal(0, Exports.DispatchEventCore((ulong)report, """{"name":"click"}"""));
@@ -132,7 +133,9 @@ public sealed class DroppedBatchCallSiteTests
 
             string[] lines = echo.Split('\n');
             Assert.True(lines[0] == DroppedBatchProbe.EchoPrefix + "aborted",
-                $"anchor: the probe's posted render did not end in the #164 abort: {echo}");
+                $"anchor: the probe's posted render did not end in the #164 abort. Either no batch was dropped, "
+                + $"or a throw inside the prune or the batch-builder read was routed as a render fault and "
+                + $"swallowed the abort. Echo: {echo}");
             Assert.True(lines.Length == 2,
                 $"the probe captured {lines.Length - 1} dropped-batch prune lines, not one: the aborted batch's "
                 + $"disposed handler ids were not read or not pruned. Echo: {echo}");

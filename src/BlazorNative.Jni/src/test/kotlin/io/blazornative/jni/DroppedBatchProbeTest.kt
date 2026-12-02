@@ -47,24 +47,27 @@ class DroppedBatchProbeTest {
         var done: Int? = null
         try {
             val mount = frames.first()
+            // Done first: if a lookup below throws, finally still restores the probe's sink and level.
+            done = clickHandlerOn(mount, containerOfText(mount, "Done"))
             val arm = clickHandlerOn(mount, containerOfText(mount, "Arm"))
             val report = clickHandlerOn(mount, containerOfText(mount, "Report"))
-            done = clickHandlerOn(mount, containerOfText(mount, "Done"))
             // Anchor: the echo starts idle, so any line below came from Arm's render.
             assertEquals("${ECHO_PREFIX}idle", latestEcho(frames), "anchor: the probe's echo did not start idle")
 
             assertEquals(0, runtime.dispatchEventBlocking(arm, "click"), "the Arm click did not complete")
             var echo = latestEcho(frames)
             val deadline = System.currentTimeMillis() + DEADLINE_MS
-            while (!echo.startsWith("${ECHO_PREFIX}aborted") && System.currentTimeMillis() < deadline) {
+            while (!echo.startsWith("${ECHO_PREFIX}aborted") && !echo.startsWith("${ECHO_PREFIX}not-aborted") &&
+                System.currentTimeMillis() < deadline) {
                 assertEquals(0, runtime.dispatchEventBlocking(report, "click"), "a Report click did not complete")
                 echo = latestEcho(frames)
             }
 
             val lines = echo.split("\n")
             assertEquals("${ECHO_PREFIX}aborted", lines[0],
-                "anchor: the probe's posted render did not end in the #164 binding abort, so no batch was " +
-                    "dropped and nothing below is tested. Echo: $echo")
+                "anchor: the probe's posted render did not end in the #164 binding abort. Either no batch was " +
+                    "dropped, or a throw inside the prune or the reflective batch-builder read was routed as a " +
+                    "render fault and swallowed the abort, which 'not-aborted' shows. Echo: $echo")
             assertEquals(2, lines.size,
                 "the published dll logged ${lines.size - 1} dropped-batch prune lines, not one: the aborted " +
                     "batch's disposed handler ids were not read from Blazor's batch builder, or not pruned, " +
