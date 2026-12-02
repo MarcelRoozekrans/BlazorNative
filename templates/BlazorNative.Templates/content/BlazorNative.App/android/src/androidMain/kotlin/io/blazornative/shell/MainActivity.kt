@@ -11,6 +11,8 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 // LOAD-BEARING, and it is the one import the reference shell does NOT have.
 //
 // AGP generates `R` into the `namespace` package (build.gradle.kts — YOURS),
@@ -262,6 +264,21 @@ class MainActivity : FragmentActivity() {
      * the recreation-survival design). */
     private var shellBridge: AndroidShellBridge? = null
 
+    /** 19.5 (#621): carries this Activity's shell bridge across a configuration change to the
+     * recreated Activity, whose bridge takes it over through [AndroidShellBridge.takeOver], so that
+     * bridge's final destroy denies the prompts the rotation moved into its fragment. A ViewModel
+     * because MainActivity is a FragmentActivity on androidx.activity 1.13.0, where
+     * onRetainNonConfigurationInstance is final and the custom variants are deprecated. The
+     * ViewModel outlives a configuration change and is cleared by a final destroy. Pinned on a
+     * real recreate() by SecureHoldAcrossRecreationAndroidTest. */
+    class BridgeHandover : ViewModel() {
+        var previous: AndroidShellBridge? = null
+    }
+
+    /** 19.5 (#621): this Activity's [BridgeHandover], obtained in onCreate, so [onDestroy] can fill
+     * it. Null until then: a throw in onCreate before the assignment still destroys. */
+    private var bridgeHandover: BridgeHandover? = null
+
     /** Phase 6.1: held as a field so [onDestroy] can tear its trees down. The
      * runtime's frame callback captures it and OUTLIVES this Activity (the native
      * session is process-global), so an un-destroyed mapper keeps a dead Activity's
@@ -432,6 +449,16 @@ class MainActivity : FragmentActivity() {
             onError = onError,
         )
         shellBridge = bridge
+        // 19.5 (#621): a recreation after a configuration change finds the previous Activity's
+        // bridge in the handover; this bridge takes it over, so its final destroy denies the
+        // prompts androidx moved into this Activity. On main, before the boot thread hands the
+        // bridge to the runtime, so before the bridge can begin any request; the link is @Volatile
+        // for the secure-storage executor that reads it. Cleared once taken, so it never reaches a
+        // later Activity twice.
+        val handover = ViewModelProvider(this)[BridgeHandover::class.java]
+        handover.previous?.let { bridge.takeOver(it) }
+        handover.previous = null
+        bridgeHandover = handover
 
         val launchComponent = extraComponent
             ?: deepLinkRoute?.let { routes[it] }
@@ -556,10 +583,12 @@ class MainActivity : FragmentActivity() {
         if (::mapper.isInitialized) mapper.destroy()
         // 18.3 (#506): a destroy that is not a configuration change can drop a pending
         // secure-storage prompt's answer, which would hold its key forever; the bridge denies
-        // those prompts. A configuration change keeps the prompt up, so the bridge only marks
-        // itself. 18.4 (#601): the hold is process-wide, so the per-key order holds across a
-        // rotation, and this destroy also denies the prompts a rotation orphaned into this
-        // Activity. Pinned by SecureHoldAcrossRecreationAndroidTest.
+        // those prompts. A configuration change keeps the prompt up and denies nothing.
+        // 18.4 (#601): the hold is process-wide, so the per-key order holds across a rotation.
+        // 19.5 (#621): a configuration change hands this bridge to the recreated Activity through
+        // [bridgeHandover], and that Activity's final destroy denies the prompts this rotation
+        // orphaned into it, and no other instance's. Pinned by SecureHoldAcrossRecreationAndroidTest.
+        if (isChangingConfigurations) bridgeHandover?.previous = shellBridge
         shellBridge?.onHostActivityDestroyed(isChangingConfigurations)
         super.onDestroy()
     }

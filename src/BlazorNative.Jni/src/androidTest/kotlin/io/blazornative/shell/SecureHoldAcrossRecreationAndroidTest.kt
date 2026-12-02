@@ -29,7 +29,9 @@ import java.util.concurrent.atomic.AtomicReference
  * fragment dies with it and the answer is lost. The prompt belongs to the first Activity's bridge,
  * whose own destroy was a configuration change and denied nothing, so only the second Activity's
  * final destroy can deny it. Without that the auth set's key stays held for the life of the
- * process, and every later request on the key parks forever.
+ * process, and every later request on the key parks forever. Since 19.5 (#621) the second
+ * Activity's bridge knows the first through MainActivity's BridgeHandover ViewModel and
+ * AndroidShellBridge.takeOver, so this test also pins that hand-over on a real recreate().
  *
  * This is the real-Activity twin of AndroidHostCallContractTest's
  * `a_final_destroy_denies_a_prompt_orphaned_by_a_configuration_change`: both destroys here come

@@ -326,12 +326,47 @@ class AndroidShellBridge(
      * bridge, so from then on [runBiometricGate] denies at once, as it does with no Activity. */
     @Volatile private var hostActivityDestroyed = false
 
-    /** 18.4 (#601): set when the Activity this bridge prompts on was destroyed by a configuration
-     * change. androidx keeps this bridge's pending prompts up and moves them into the new
-     * Activity's fragment, so the next final destroy, the new bridge's, is the one that drops
-     * their answers, and [onHostActivityDestroyed] denies them there. Written on
-     * [secureStorageExecutor] and read there, by another bridge's destroy. */
-    @Volatile private var destroyedByConfigChange = false
+    /** 19.5 (#621): the bridge this one took over through a configuration change, or null. A
+     * configuration change destroys the predecessor's Activity, and androidx keeps that bridge's
+     * pending prompts up and moves them into the recreated Activity's fragment, so the recreated
+     * Activity's final destroy, this bridge's, is the one that drops their answers.
+     * MainActivity hands the old bridge over through its BridgeHandover ViewModel and calls
+     * [takeOver], so only a bridge whose Activity a configuration change destroyed is ever a
+     * predecessor. Repeated rotations make a chain, which [chain] walks.
+     * Threading: written on main by [takeOver], which MainActivity.onCreate calls before it hands
+     * this bridge to the runtime, so before the bridge can begin any request, and cleared on
+     * [secureStorageExecutor] by [onHostActivityDestroyed]'s deny. It is read on
+     * [secureStorageExecutor] by that deny, and on any thread by [chainForTest]. @Volatile makes
+     * main's write visible to the executor on its own; MainActivity's order, a takeOver before
+     * the onDestroy that queues the deny, adds a second edge through the executor's queue, but
+     * the tests call [takeOver] from other threads, so the field does not rely on it. */
+    @Volatile private var predecessor: AndroidShellBridge? = null
+
+    /** 19.5 (#621): records [predecessor] as the bridge whose place this one takes after a
+     * configuration change destroyed its Activity. Called on main by MainActivity.onCreate, before
+     * the runtime gets this bridge; the tests call it directly. A bridge cannot take itself over. */
+    internal fun takeOver(predecessor: AndroidShellBridge) {
+        require(predecessor !== this) { "a shell bridge cannot take itself over" }
+        this.predecessor = predecessor
+    }
+
+    /** 19.5 (#621): this bridge, then its predecessors, newest first. Stops at a bridge it has
+     * already listed, so a cycle, which MainActivity never builds, cannot loop forever. */
+    private fun chain(): List<AndroidShellBridge> {
+        val result = ArrayList<AndroidShellBridge>()
+        var next: AndroidShellBridge? = this
+        while (next != null) {
+            val current: AndroidShellBridge = next
+            if (result.any { it === current }) break
+            result.add(current)
+            next = current.predecessor
+        }
+        return result
+    }
+
+    /** 19.5 (#621) test seam: [chain], this bridge followed by its predecessors. Reads the
+     * @Volatile links, so it is safe from any thread. */
+    @VisibleForTesting internal fun chainForTest(): List<AndroidShellBridge> = chain()
 
     /** 18.3 (#506): [requestId] holds [key] from now until its after-auth work has run. Called
      * on the executor immediately before the gate call. The order is not observable on Android,
@@ -420,29 +455,34 @@ class AndroidShellBridge(
      * its key, and its real prompt is cancelled so no orphan sheet stays up. A real answer that
      * still arrives is ignored by [afterAuth].
      * On a configuration change androidx keeps the prompt up and later answers the ORIGINAL
-     * callback, measured in record §1, so that destroy denies and cancels nothing. Before it
-     * returns it queues the [destroyedByConfigChange] mark on the serial executor, so a later
-     * destroy's denial, queued behind it, reads it.
-     * 18.4 (#601): the prompt maps are process-wide, so a final destroy denies only the prompts
-     * whose answer it drops: its own bridge's, and those whose bridge's Activity a configuration
-     * change destroyed, since androidx moved them into this Activity's fragment. A prompt whose
-     * bridge's Activity is still alive is never denied. Pinned by AndroidHostCallContractTest's
+     * callback, measured in record §1, so that destroy denies and cancels nothing, and returns at
+     * once. The recreated Activity's bridge takes this one over through [takeOver] instead.
+     * 18.4 (#601), 19.5 (#621): the prompt maps are process-wide, so a final destroy denies
+     * exactly the prompts whose answer it drops: those shown by a bridge in its [chain], itself and
+     * the bridges it took over through configuration changes, since androidx moved their prompts
+     * into this Activity's fragment. A prompt of any other bridge is never denied, an unrelated
+     * live instance's orphan included. Pinned by AndroidHostCallContractTest's
      * a_final_destroy_denies_only_its_own_bridges_prompts and
-     * a_final_destroy_denies_a_prompt_orphaned_by_a_configuration_change, and on a real
-     * MainActivity by SecureHoldAcrossRecreationAndroidTest.
-     * Known over-denial, with two live instances in different tasks: after instance A rotates and
-     * its prompt moved into A', an unrelated instance X's final destroy also denies that orphan,
-     * as its new owner's A' is alive. The caller gets AuthFailed, not a hang, and its key is
-     * released. Rare, fails safe, not pinned; record §6.
+     * a_final_destroy_denies_a_prompt_orphaned_by_a_configuration_change, by PromptOwnershipChainTest's
+     * an_unrelated_final_destroy_leaves_a_rotated_prompt_pending and
+     * two_rotations_then_a_finish_deny_the_first_orphan_and_cut_the_chain, and on a real
+     * MainActivity, its BridgeHandover included, by SecureHoldAcrossRecreationAndroidTest.
+     * The deny then cuts the chain, pinned by the two-rotations test's last assertions: every link
+     * in it is cleared, so this bridge no longer keeps the dead bridges it names reachable. The cut
+     * loses nothing a later deny needs. Each Activity has one final destroy, and a predecessor's
+     * own Activity was destroyed by its configuration change, so no other destroy walks these
+     * links. A request on a predecessor that drains after the cut reaches [runBiometricGate],
+     * whose destroyed-Activity check denies it at once, pinned by AndroidHostCallContractTest's
+     * a_prompt_on_an_activity_destroyed_by_a_configuration_change_is_denied_at_once.
      * Biometrics' authenticate prompt holds no key and is not denied here; see record §6. */
     internal fun onHostActivityDestroyed(isChangingConfigurations: Boolean) {
-        if (isChangingConfigurations) {
-            secureStorageExecutor.execute { destroyedByConfigChange = true }
-            return
-        }
+        if (isChangingConfigurations) return
         hostActivityDestroyed = true
         secureStorageExecutor.execute {
-            val lost = pendingPrompts.values.filter { it.shownBy === this || it.shownBy.destroyedByConfigChange }
+            val owners = chain()
+            val lost = pendingPrompts.values.filter { pending -> owners.any { it === pending.shownBy } }
+            // 19.5 (#621): the chain's prompts are denied below, so cut every link in it.
+            for (each in owners) each.predecessor = null
             if (lost.isEmpty()) return@execute
             for (pending in lost) pending.deny()
             ContextCompat.getMainExecutor(appContext).execute {
