@@ -1087,7 +1087,6 @@ public sealed class NativeRenderer : BlazorRenderer
             ReportBindingFaultOnce(exception);
             // 19.5 (#593): the abort drops this batch; forget its disposed handler ids first.
             // Pinned by DroppedBatchCallSiteTests.ABindingAbort_ForgetsTheHandlersItsBatchDisposed.
-            ForgetDroppedBatchHandlerCallSites();
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception).Throw();
         }
 
