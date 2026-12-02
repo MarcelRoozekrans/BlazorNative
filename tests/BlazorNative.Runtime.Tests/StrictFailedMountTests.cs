@@ -253,6 +253,57 @@ public sealed class StrictFailedMountTests
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
     }
 
+    [Fact]
+    public void APendingSubscriberFault_StillLetsTheRemovalDeliver()
+    {
+        // The failed mount's own frame goes to an async Frames subscriber that faults on a pool
+        // thread. The fault is captured while the removal runs, before the removal's batch is
+        // delivered: the failed root's Dispose releases it and waits for the capture. Delivery
+        // drains a captured subscriber fault first, and in strict mode that rethrow used to end
+        // the removal's batch, so its removes never reached the host while the renderer had
+        // already forgotten the root. The removal must still deliver, the subscriber fault must
+        // be reported once, at its capture, and the mount's own fault must surface.
+        var frames = new List<RenderFrame>();
+        var pending = new List<Task>();
+        Action<ulong, string, Task>? previous = Exports.PendingDispatchObserver;
+        var log = new LogCapture();
+        try
+        {
+            NativeRenderer renderer = FaultNoticeTests.StartSession(strict: true, frames);
+            var release = new TaskCompletionSource();
+            int calls = 0;
+            renderer.Frames += (_, _) => Interlocked.Increment(ref calls) == 1
+                ? new ValueTask(FaultWhenReleased())
+                : ValueTask.CompletedTask;
+            async Task FaultWhenReleased()
+            {
+                await release.Task.ConfigureAwait(false);
+                throw new InvalidOperationException(SubscriberFaultHost.SubscriberMessage);
+            }
+            SubscriberFaultHost.Reset(release, renderer);
+            FailChild.ThrowOnRender = true;
+
+            Exception? thrown;
+            using (log.Start())
+                thrown = Record.Exception(() => renderer.Mount<SubscriberFaultHost>());
+
+            Assert.True(SubscriberFaultHost.CapturedBeforeDelivery,
+                "anchor: the subscriber fault was not captured while the removal ran, before its batch was delivered.");
+            Assert.True(thrown is not null && Chain(thrown).Any(e => e.Message == FailChild.Message),
+                $"the mount did not surface its own render fault: {thrown}");
+            int[] left = HostTree(frames);
+            Assert.True(left.Length == 0,
+                $"the failed mount left {left.Length} node(s) on the host: [{string.Join(", ", left)}]. The pending subscriber "
+                + "fault, drained at the top of the removal's delivery, ended the removal's batch, so its removes never reached the host.");
+            int subscriberLines = log.Errors.Count(m => m.Contains(SubscriberFaultHost.SubscriberMessage, StringComparison.Ordinal));
+            Assert.True(subscriberLines == 1,
+                $"the subscriber fault was logged {subscriberLines} times; it must be logged once, at its capture. Lines: {log.Dump()}");
+            Assert.True(renderer.AsyncFramesFaultForTests is null,
+                "the subscriber fault is still pending after the removal: it would surface at the next, unrelated batch.");
+        }
+        finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
+    }
+
     // ── The host model ──────────────────────────────────────────────────────
 
     /// <summary>The nodes the host holds after applying every frame in order.</summary>
@@ -407,6 +458,43 @@ public sealed class StrictFailedMountTests
         {
             Disposed = true;
             throw new InvalidOperationException(Message);
+        }
+    }
+
+    private sealed class SubscriberFaultHost : ComponentBase, IDisposable
+    {
+        public const string SubscriberMessage = "failed-mount-subscriber-fault";
+        public static volatile bool CapturedBeforeDelivery;
+        private static TaskCompletionSource? s_release;
+        private static NativeRenderer? s_renderer;
+
+        public static void Reset(TaskCompletionSource release, NativeRenderer renderer)
+        {
+            s_release = release;
+            s_renderer = renderer;
+            CapturedBeforeDelivery = false;
+        }
+
+        protected override void BuildRenderTree(RenderTreeBuilder b)
+        {
+            b.OpenElement(0, "view");
+            b.AddContent(1, "subscriber-fault-root");
+            b.CloseElement();
+            b.OpenComponent<FailChild>(2);
+            b.CloseComponent();
+        }
+
+        // Runs inside the removal's batch, before Blazor hands the batch to UpdateDisplayAsync.
+        public void Dispose()
+        {
+            if (s_release is not { } release || s_renderer is not { } renderer)
+                return;
+            s_release = null;
+            release.SetResult();
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (renderer.AsyncFramesFaultForTests is null && DateTime.UtcNow < deadline)
+                Thread.Sleep(5);
+            CapturedBeforeDelivery = renderer.AsyncFramesFaultForTests is not null;
         }
     }
 
