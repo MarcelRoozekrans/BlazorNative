@@ -100,6 +100,15 @@ public sealed class NativeRenderer : BlazorRenderer
     /// are author bugs, never transient, and log-and-continue leaves a
     /// half-rendered screen. See <see cref="HandleException"/>; this flag is
     /// still what governs every OTHER fault class.
+    /// Since 19.5 (#593), a strict fault that arrives while a batch is being rendered, before
+    /// that batch reaches <see cref="UpdateDisplayAsync"/>, is held back: the batch goes on,
+    /// its frame reaches the host first, and the fault then surfaces at the same boundary
+    /// with its original stack. Only the first such fault of a batch surfaces; a later one is
+    /// logged and dropped. A parameter-binding fault still aborts its batch at once with no
+    /// frame, in strict mode too, and after that abort the host's tree is undefined until the
+    /// next successful mount. A fault outside that window, such as an OnAfterRender or an
+    /// event-handler fault, still rethrows at once. See <see cref="InParkingWindow"/>.
+    /// Pinned by StrictBatchDeliveryTests.
     /// ALL test harnesses enable it: this silent
     /// swallow hid Bug A, Bug B, and the 3.2 diff-cursor bug for days each.
     /// Threading: set before mount, or from the renderer thread; the property
@@ -265,7 +274,8 @@ public sealed class NativeRenderer : BlazorRenderer
     /// RemoveRootComponent's ProcessRenderQueue throws "Cannot start a batch
     /// when one is already in progress" — defer via
     /// <see cref="RunAfterDispatch"/> instead (the navigation swap does).</summary>
-    public void Unmount(int componentId) => OnRenderThread(() => RemoveRootComponent(componentId));
+    public void Unmount(int componentId)
+        => OnRenderThread(() => StartBatches(componentId, static (r, id) => r.RemoveRootComponent(id)));
 
     /// <summary>17.3 (#425): disposes a root the SHELL has replaced, a recreated Activity's old
     /// page, without delivering the disposal batch. Its RemoveNode patches describe the old
@@ -275,7 +285,7 @@ public sealed class NativeRenderer : BlazorRenderer
     internal void UnmountReplacedRoot(int componentId) => OnRenderThread(() =>
     {
         _dropDeliveryOfReplacedRoot = true;
-        try { RemoveRootComponent(componentId); }
+        try { StartBatches(componentId, static (r, id) => r.RemoveRootComponent(id)); }
         finally { _dropDeliveryOfReplacedRoot = false; }
     });
 
@@ -493,8 +503,14 @@ public sealed class NativeRenderer : BlazorRenderer
     /// up: without it the logger would stop reporting, the next untagged render would never
     /// clear <see cref="_renderingFor"/>, and its fault would be charged to the tag's
     /// dispatch. With no tag and no tagged render, Blazor's Debug calls stay as cheap as
-    /// before.</summary>
-    internal bool WantsRenderLog => ForceRenderLogForTests || _renderTags.Count > 0 || _renderingFor is not null;
+    /// before, outside strict mode.
+    /// <para>19.5 (#593): under <see cref="StrictErrors"/> it is always true, because every
+    /// RenderingComponent event reopens the parking window; see <see cref="InParkingWindow"/>.
+    /// That costs a log call per render in strict mode only, which is development and tests;
+    /// the logger still filters every event through BnLog before writing, so no line is
+    /// added.</para></summary>
+    internal bool WantsRenderLog
+        => ForceRenderLogForTests || StrictErrors || _renderTags.Count > 0 || _renderingFor is not null;
 
     /// <summary>18.2 (#500): how many RenderingComponent events reached the renderer.</summary>
     internal int RenderingComponentEventsForTests => Volatile.Read(ref _renderingComponentEvents);
@@ -502,16 +518,170 @@ public sealed class NativeRenderer : BlazorRenderer
     /// <summary>18.2 (#500): called by the logger on the render thread. Lock-free and
     /// allocation-free: it counts the event and uses up the component's render tag, if any. A tag is used up by its component's FIRST render: that render is the one the
     /// tagging dispatch queued, so it is that dispatch's. A later render of the same component
-    /// in the batch finds no tag and is the window's.</summary>
+    /// in the batch finds no tag and is the window's.
+    /// <para>19.5 (#593): Blazor raises this event at the top of every render it runs inside a
+    /// batch, so it also opens the parking window. It is what reopens the window for a batch
+    /// Blazor starts from the tail of the previous one; see <see cref="InParkingWindow"/>.</para></summary>
     internal void NoteRenderingComponent(int componentId)
     {
+        _parkingWindowOpen = true;
         _renderingFor = _renderTags.Remove(componentId, out DispatchScope? queuer) ? queuer : null;
         Interlocked.Increment(ref _renderingComponentEvents);
     }
 
+    // ── The parking window (19.5, #593) ─────────────────────────────────────
+    //
+    // Under StrictErrors a fault that Blazor routes to HandleException while it renders a batch
+    // used to rethrow at once. The throw left ProcessRenderQueue through its catch, and its
+    // finally cleared the batch, so the host never received the removes and diffs the batch
+    // had computed, while the renderer's trees had already moved on. A fault inside the window
+    // below is now parked instead, the batch goes on and is delivered, and the fault surfaces
+    // after the frame. Pinned by StrictBatchDeliveryTests.
+
+    /// <summary>19.5 (#593): the strict fault parked for the batch being rendered, or null.
+    /// The first parkable fault of a batch wins; see <see cref="HandleException"/>. Render thread
+    /// only.</summary>
+    private Exception? _parkedStrictFault;
+
+    /// <summary>19.5 (#593): backs <see cref="InParkingWindow"/>. Render thread only.</summary>
+    private bool _parkingWindowOpen;
+
+    /// <summary>19.5 (#593): the last fault <see cref="DrainAsyncFramesFault"/> routed. A
+    /// subscriber fault is logged when it is captured, so when it aborts a batch with a parked
+    /// fault, <see cref="LogFaultBehindParked"/> does not log it a second time. Render thread
+    /// only.</summary>
+    private Exception? _drainedAsyncFramesFault;
+
+    /// <summary>19.5 (#593): the label of the one Error line for a fault that arrives while
+    /// another is parked for the same batch. That fault does not surface; the parked one does.</summary>
+    internal const string FaultBehindParkedLogLabel =
+        "render fault, dropped: an earlier strict-mode fault is parked for this batch and surfaces instead";
+
+    /// <summary>
+    /// 19.5 (#593): true from the start of a batch's render until that batch's
+    /// <see cref="UpdateDisplayAsync"/> is entered. Under <see cref="StrictErrors"/>, a fault
+    /// <see cref="HandleException"/> receives inside it parks, unless it is a parameter-binding
+    /// fault. Render thread only.
+    /// <para><b>Why it opens where it does.</b> Blazor starts a batch in exactly three places,
+    /// read from Blazor 10's Renderer.cs: <c>ProcessPendingRender</c>, <c>RemoveRootComponent</c>,
+    /// and the recursive <c>ProcessRenderQueue</c> call at the tail of a batch, which renders what
+    /// an OnAfterRender queued. The first two are entered only through <see cref="StartBatches"/>:
+    /// this class overrides <see cref="ProcessPendingRender"/>, and it is the only caller of
+    /// <c>RemoveRootComponent</c>. StartBatches opens the window on entry. Between that entry and the
+    /// batch's first render, Blazor runs only its own preamble, which routes nothing to
+    /// HandleException, so opening early parks nothing extra. The recursive batch has no hook,
+    /// but it runs only when the render queue is not empty, so its first act is a render, and
+    /// Blazor raises its RenderingComponent event at the top of every render, before the
+    /// component's code runs. <see cref="NoteRenderingComponent"/> opens the window there. The
+    /// event reaches the renderer while <see cref="WantsRenderLog"/> is true, which it always is
+    /// under StrictErrors, the only mode that reads this window.</para>
+    /// <para><b>Why it closes where it does.</b> <see cref="UpdateDisplayAsync"/> closes it on
+    /// entry, so a fault in frame building, in a Frames subscriber, or in OnAfterRender, which
+    /// Blazor runs after UpdateDisplayAsync, never parks. Blazor's <c>_isBatchInProgress</c>
+    /// cannot mark this: it stays true through OnAfterRender and through an event handler. No
+    /// render runs between UpdateDisplayAsync and the end of its batch, so nothing reopens the
+    /// window until the next batch renders. A batch that Blazor abandons instead, when an
+    /// exception leaves ProcessRenderQueue's try, never reaches UpdateDisplayAsync; then the
+    /// window closes when <see cref="StartBatches"/> returns, or when
+    /// <see cref="ReleaseParkedStrictFault"/> throws, which ends the batch too.</para>
+    /// <para>Pinned by StrictBatchDeliveryTests: AStrictRenderFault_DeliversItsBatch_ThenSurfaces
+    /// for a batch started through ProcessPendingRender, and
+    /// AFaultInABatchAnOnAfterRenderQueued_ParksToo for the recursive batch.</para>
+    /// </summary>
+    private bool InParkingWindow => _parkingWindowOpen;
+
+    /// <summary>19.5 (#593): Blazor's entry point for every batch it starts on its own; see
+    /// <see cref="InParkingWindow"/>.</summary>
+    protected override void ProcessPendingRender()
+        => StartBatches(0, static (r, _) => r.ProcessPendingRenderInBlazor());
+
+    private void ProcessPendingRenderInBlazor() => base.ProcessPendingRender();
+
+    /// <summary>
+    /// 19.5 (#593): runs <paramref name="start"/>, which starts one or more Blazor batches, with
+    /// the parking window open, and surfaces any fault still parked when it returns. A batch
+    /// that is delivered releases its parked fault in <see cref="UpdateDisplayAsync"/>, so one
+    /// still parked here belongs to a batch Blazor abandoned: an exception that Blazor itself
+    /// threw inside the batch, such as a failed AssertTreeIsValid, reached HandleException
+    /// through ProcessRenderQueue's catch, which then returns. HandleException cannot tell that
+    /// call from a fault Blazor carries on after, so it parks or logs it the same way, and this
+    /// is where the parked fault then surfaces, at the boundary that started the batch, before
+    /// control returns to it. An exception that leaves <paramref name="start"/> while a fault is
+    /// still parked is logged once, and the parked fault surfaces in its place: first fault
+    /// wins. That is defence in depth; nothing found reaches it, since every in-batch throw
+    /// goes through HandleException first. Render thread only.
+    /// </summary>
+    private void StartBatches<TArg>(TArg arg, Action<NativeRenderer, TArg> start)
+    {
+        bool outer = _parkingWindowOpen;
+        _parkingWindowOpen = true;
+        try
+        {
+            start(this, arg);
+        }
+        catch (Exception aborting) when (_parkedStrictFault is not null)
+        {
+            LogFaultBehindParked(aborting);
+            ReleaseParkedStrictFault();
+        }
+        finally
+        {
+            _parkingWindowOpen = outer;
+        }
+        ReleaseParkedStrictFault();
+    }
+
+    /// <summary>
+    /// 19.5 (#593): throws the parked fault, if any, with its original stack via
+    /// <see cref="System.Runtime.ExceptionServices.ExceptionDispatchInfo"/>, after clearing it,
+    /// and closes the parking window. Does nothing when no fault is parked. The throw ends the
+    /// batch it leaves, and closing the window is what makes <see cref="HandleException"/>
+    /// rethrow it at once when ProcessRenderQueue's catch hands it back: outside the window,
+    /// strict mode rethrows. Render thread only.
+    /// </summary>
+    private void ReleaseParkedStrictFault()
+    {
+        if (_parkedStrictFault is not { } fault)
+            return;
+        _parkedStrictFault = null;
+        _parkingWindowOpen = false;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(fault).Throw();
+    }
+
+    /// <summary>19.5 (#593): logs, once, a fault that arrives while another is parked for the
+    /// same batch; the parked one surfaces instead. Parking itself logs nothing.</summary>
+    private void LogFaultBehindParked(Exception fault)
+    {
+        if (!ReferenceEquals(fault, _drainedAsyncFramesFault))
+            BnLog.Error("BlazorNative.Renderer", FaultBehindParkedLogLabel, fault);
+    }
+
     // ── UpdateDisplayAsync ────────────────────────────────────────────────────
 
+    /// <summary>Delivers the batch through <see cref="DeliverBatch"/>. 19.5 (#593): it closes
+    /// the parking window on entry and releases a parked fault at every exit: after the frame
+    /// was sent, after the 17.3 replaced-root return, which sends nothing, and when delivery
+    /// throws. In the last case the parked fault surfaces and the delivery fault is logged once,
+    /// because the first fault wins. A delivery fault with nothing parked keeps its routing,
+    /// through HandleException.</summary>
     protected override Task UpdateDisplayAsync(in RenderBatch renderBatch)
+    {
+        _parkingWindowOpen = false;
+        _drainedAsyncFramesFault = null;
+        try
+        {
+            DeliverBatch(in renderBatch);
+        }
+        catch (Exception aborting) when (_parkedStrictFault is not null)
+        {
+            LogFaultBehindParked(aborting);
+            ReleaseParkedStrictFault();
+        }
+        ReleaseParkedStrictFault();
+        return Task.CompletedTask;
+    }
+
+    private void DeliverBatch(in RenderBatch renderBatch)
     {
         // 18.2 (#500): the batch is delivered, so no component is being rendered any more.
         _renderingFor = null;
@@ -519,7 +689,8 @@ public sealed class NativeRenderer : BlazorRenderer
         // 13.2, an assertion since 16.1. No renderer state is touched, so it sits ahead of
         // the drain without disturbing the drain-first rule below. Under StrictErrors the
         // throw routes through ProcessRenderQueue's catch into HandleException, which
-        // rethrows it at the caller boundary.
+        // rethrows it at the caller boundary; when a fault is parked, UpdateDisplayAsync
+        // surfaces that one instead (#593).
         AssertOnTheRenderThread();
 
         // #213 item 2: route any Frames fault parked by a ThreadPool continuation. FIRST,
@@ -628,7 +799,7 @@ public sealed class NativeRenderer : BlazorRenderer
             // genuinely async subscriber gets a fault continuation so its
             // throw is still routed, never dropped.
             if (_dropDeliveryOfReplacedRoot)
-                return Task.CompletedTask; // 17.3: the replaced root's shell is gone; see UnmountReplacedRoot
+                return; // 17.3: the replaced root's shell is gone; see UnmountReplacedRoot. UpdateDisplayAsync still releases a parked fault (#593).
 
             var framesTask = _frames.InvokeAsync(frame, default);
             if (framesTask.IsCompleted)
@@ -685,8 +856,6 @@ public sealed class NativeRenderer : BlazorRenderer
             // (CS1657), forcing the explicit try/finally pattern.
             patches.Dispose();
         }
-
-        return Task.CompletedTask;
     }
 
     /// <summary>The last parameter-binding fault this renderer reported
@@ -729,7 +898,10 @@ public sealed class NativeRenderer : BlazorRenderer
     {
         Exception? fault = Interlocked.Exchange(ref _asyncFramesFault, null);
         if (fault is not null)
+        {
+            _drainedAsyncFramesFault = fault;
             HandleException(fault);
+        }
     }
 
     protected override void HandleException(Exception exception)
@@ -811,14 +983,53 @@ public sealed class NativeRenderer : BlazorRenderer
             return;
         }
 
-        // Strict mode (Phase 3.3 Task 6, DoD #9): rethrow with the original
-        // stack — the exception surfaces synchronously at whatever boundary
-        // invoked the render work (mount, batch). See StrictErrors doc for
-        // why production stays on the log path below.
-        // 19.5 (#593): the rethrow drops this batch, so its disposed handler ids are forgotten
-        // first, while Blazor's builder still holds them.
+        // Strict mode (Phase 3.3 Task 6, DoD #9): the exception surfaces with its original
+        // stack at whatever boundary invoked the render work (mount, batch). See StrictErrors
+        // doc for why production stays on the log path below.
+        //
+        // 19.5 (#593): inside a batch's parking window the fault is parked and this returns, so
+        // Blazor finishes the batch and delivers its frame; UpdateDisplayAsync then throws the
+        // parked fault, ProcessRenderQueue's catch hands it back here with the window closed,
+        // and it is rethrown at once. Pinned by
+        // StrictBatchDeliveryTests.AStrictRenderFault_DeliversItsBatch_ThenSurfaces. A
+        // parameter-binding fault never parks: #164 aborts at once in strict mode too, and with
+        // a fault already parked it logs its #164 line and surfaces the parked fault instead.
+        // Any other fault behind a parked one is logged once and dropped. That covers a second
+        // render fault, and also an exception Blazor itself threw inside the batch, which
+        // arrives from ProcessRenderQueue's catch; Blazor then abandons the batch, and
+        // StartBatches surfaces the parked fault. Each return here prunes the call sites of
+        // the batch's disposed handler ids, silently, because this call can be the last one
+        // before Blazor abandons the batch; when the batch is delivered instead, the prune only
+        // does early what UpdateDisplayAsync does anyway.
+        //
+        // Outside the window, the rethrow happens at once. When it drops a batch, its disposed
+        // handler ids are forgotten first, while Blazor's builder still holds them.
         if (StrictErrors)
         {
+            if (InParkingWindow)
+            {
+                bool binding = BlazorInterop.IsParameterBindingFault(exception);
+                if (_parkedStrictFault is { } parked)
+                {
+                    if (ReferenceEquals(exception, parked))
+                        return; // the same fault routed twice is still one fault
+
+                    if (binding)
+                    {
+                        ReportBindingFaultOnce(exception);
+                        ReleaseParkedStrictFault();
+                    }
+                    LogFaultBehindParked(exception);
+                    ForgetCurrentBatchHandlerCallSites();
+                    return;
+                }
+                if (!binding)
+                {
+                    _parkedStrictFault = exception;
+                    ForgetCurrentBatchHandlerCallSites();
+                    return;
+                }
+            }
             ForgetDroppedBatchHandlerCallSites();
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception).Throw();
         }
@@ -843,23 +1054,7 @@ public sealed class NativeRenderer : BlazorRenderer
         // deliberately out.
         if (BlazorInterop.IsParameterBindingFault(exception))
         {
-            // Log ONCE per fault instance. The rethrow unwinds through Blazor's
-            // own render machinery, which routes it back here (RenderRootComponentAsync
-            // → SupplyCombinedParameters → HandleExceptionViaErrorBoundary, then again
-            // as the parent's queued render tears down) — three identical
-            // Exception.ToString() blobs in logcat for one author bug is exactly
-            // the noise §4.3 and #155 are about. Reference identity, not equality:
-            // a genuinely SECOND binding fault is a different instance and is
-            // reported.
-            if (!ReferenceEquals(exception, _reportedBindingFault))
-            {
-                _reportedBindingFault = exception;
-                BnLog.Error("BlazorNative.Renderer",
-                    "parameter-binding fault — aborting the mount (#164): a component was given a "
-                    + "parameter it does not declare, or its setter threw. This is an author bug, "
-                    + "not a transient fault, so the mount fails (rc 2) instead of half-rendering.",
-                    exception);
-            }
+            ReportBindingFaultOnce(exception);
             // 19.5 (#593): the abort drops this batch; forget its disposed handler ids first.
             // Pinned by DroppedBatchCallSiteTests.ABindingAbort_ForgetsTheHandlersItsBatchDisposed.
             ForgetDroppedBatchHandlerCallSites();
@@ -867,6 +1062,25 @@ public sealed class NativeRenderer : BlazorRenderer
         }
 
         BnLog.Error("BlazorNative.Renderer", "render fault", exception);
+    }
+
+    /// <summary>Logs the #164 line for a parameter-binding fault, ONCE per fault instance. The
+    /// abort unwinds through Blazor's own render machinery, which routes it back to
+    /// <see cref="HandleException"/> (RenderRootComponentAsync → SupplyCombinedParameters →
+    /// HandleExceptionViaErrorBoundary, then again as the parent's queued render tears down) —
+    /// three identical Exception.ToString() blobs in logcat for one author bug is exactly the
+    /// noise §4.3 and #155 are about. Reference identity, not equality: a genuinely SECOND
+    /// binding fault is a different instance and is reported.</summary>
+    private void ReportBindingFaultOnce(Exception exception)
+    {
+        if (ReferenceEquals(exception, _reportedBindingFault))
+            return;
+        _reportedBindingFault = exception;
+        BnLog.Error("BlazorNative.Renderer",
+            "parameter-binding fault — aborting the mount (#164): a component was given a "
+            + "parameter it does not declare, or its setter threw. This is an author bug, "
+            + "not a transient fault, so the mount fails (rc 2) instead of half-rendering.",
+            exception);
     }
 
     /// <summary>Renderer contract violations (Phase 3.3 Task 6): a poisoned
@@ -2097,8 +2311,10 @@ public sealed class NativeRenderer : BlazorRenderer
     /// then holds no ids, or ids a delivered batch already pruned. Removing an id early drops no
     /// live call site, because Blazor draws handler ids from a counter that only grows and never
     /// hands a disposed id out again; that rests on reading Blazor's Renderer, no pin. Pinned for the #164 abort by
-    /// DroppedBatchCallSiteTests.ABindingAbort_ForgetsTheHandlersItsBatchDisposed; the strict
-    /// rethrow is not pinned here, since 19.5 Task 2 moves it.
+    /// DroppedBatchCallSiteTests.ABindingAbort_ForgetsTheHandlersItsBatchDisposed. Since 19.5
+    /// Task 2 a strict render fault inside a batch parks and its batch is delivered, so the
+    /// strict rethrow that still calls this drops a batch only outside the parking window, or
+    /// when a parked fault is released early; the strict call is not pinned here.
     /// <para>When it removed at least one call site it logs one Debug line,
     /// <see cref="DroppedBatchForgotLogPrefix"/> and the count. That line is how the JVM
     /// DroppedBatchProbeTest sees, in the published NativeAOT library, that the builder's ids were
@@ -2106,14 +2322,25 @@ public sealed class NativeRenderer : BlazorRenderer
     /// threshold the line costs the level check alone. Render thread only.</para></summary>
     private void ForgetDroppedBatchHandlerCallSites()
     {
+        int forgotten = ForgetCurrentBatchHandlerCallSites();
+        if (forgotten > 0 && BnLog.IsEnabled(BnLogLevel.Debug))
+            BnLog.Debug("BlazorNative.Renderer", DroppedBatchForgotLogPrefix + forgotten + " call site(s)");
+    }
+
+    /// <summary>19.5 (#593): the prune behind <see cref="ForgetDroppedBatchHandlerCallSites"/>, with
+    /// no log line, and the number of call sites it removed. <see cref="HandleException"/> also
+    /// runs it silently when it parks a strict fault or drops one behind a parked fault, since the
+    /// batch is not known to be dropped there: Blazor may still deliver it. Idempotent, for the
+    /// same reasons. Render thread only.</summary>
+    private int ForgetCurrentBatchHandlerCallSites()
+    {
         int forgotten = 0;
         foreach (ulong disposedHandler in BlazorInterop.CurrentBatchDisposedEventHandlerIds(this))
         {
             if (_handlerCallSites.Remove((int)disposedHandler))
                 forgotten++;
         }
-        if (forgotten > 0 && BnLog.IsEnabled(BnLogLevel.Debug))
-            BnLog.Debug("BlazorNative.Renderer", DroppedBatchForgotLogPrefix + forgotten + " call site(s)");
+        return forgotten;
     }
 
     /// <summary>19.5 (#593): the start of the Debug line <see cref="ForgetDroppedBatchHandlerCallSites"/>
@@ -2294,9 +2521,12 @@ public sealed class NativeRenderer : BlazorRenderer
     /// <summary>18.2 (#500): runs <see cref="CleanupDisposedComponent"/> for every component
     /// Blazor has disposed but this renderer has not cleaned up. The cleanup normally runs
     /// when the disposing batch reaches <see cref="UpdateDisplayAsync"/>, but a fault can end
-    /// a batch first: a strict-mode rethrow out of a render leaves through
-    /// ProcessRenderQueue's catch, and a diff fault leaves UpdateDisplayAsync's try before the
-    /// cleanup. Blazor never reports those ids again, so without this their type, tree
+    /// a batch first: a #164 binding abort, in either mode, or a parked strict fault released
+    /// before delivery, leaves through ProcessRenderQueue's catch; an exception Blazor itself
+    /// throws inside the batch makes it abandon the batch; and a diff fault leaves
+    /// UpdateDisplayAsync's try before the cleanup. Since 19.5 a strict render fault inside a
+    /// batch no longer ends it: it parks, and the batch is delivered. Blazor never reports those
+    /// ids again, so without this their type, tree
     /// buckets, event registrations and live-set entry would stay for the renderer's
     /// lifetime, whatever the component's type. The faulted path then ends in the same
     /// bookkeeping state as the normal one. It does not recover the remove patches for the

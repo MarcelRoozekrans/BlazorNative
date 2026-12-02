@@ -1272,8 +1272,8 @@ public sealed class FaultNoticeTests
     //     so it is only logged under LateFaultLogLabel and reaches no rc and no notice; before
     //     18.2 it was D's rc. 17.1's nested edge for B's own code behaves the same way. Not
     //     pinned;
-    //   - a batch that a render fault ends early. Its disposed components are cleaned up at the
-    //     next batch, which AComponentDisposedInABatchAFaultEnded_IsDroppedFromTheLiveSet pins,
+    //   - a batch that a fault ends early, such as the #164 binding abort. Its disposed components
+    //     are cleaned up at the next batch, which AComponentDisposedInABatchAFaultEnded_IsDroppedFromTheLiveSet pins,
     //     but the batch never delivers their remove patches, so those views stay on the host.
     //     That is #593. The call sites of the batch's disposed handler ids are forgotten before
     //     the rethrow; DroppedBatchCallSiteTests pins that for the #164 abort;
@@ -1744,9 +1744,11 @@ public sealed class FaultNoticeTests
     [Fact]
     public void AComponentDisposedInABatchAFaultEnded_IsDroppedFromTheLiveSet()
     {
-        // In strict mode with no window open, a render fault rethrows out of Blazor's render
-        // queue, so the batch never reaches UpdateDisplayAsync, where disposed components are
-        // cleaned up. The components the same batch disposed must still be cleaned up as the
+        // With no window open, a #164 parameter-binding fault aborts out of Blazor's render
+        // queue, in strict mode too, so the batch never reaches UpdateDisplayAsync, where disposed
+        // components are cleaned up. Since 19.5 a strict render fault no longer drops its batch,
+        // it parks and the batch is delivered, so the binding abort is the path that still drops
+        // one here. The components the same batch disposed must still be cleaned up as the
         // normal path would: the ComponentBase child leaves the live set, or every later inline
         // segment keeps walking it, and the bare IComponent child, which no live set holds,
         // loses its type and its tree bucket, or both stay for the renderer's lifetime.
@@ -1766,11 +1768,11 @@ public sealed class FaultNoticeTests
             Exception? thrown = Record.Exception(() => renderer.Dispatcher.InvokeAsync(() =>
             {
                 PruneHost.Show = false;
-                PruneThrower.ThrowOnce = true;
+                PruneThrower.BindOnce = true;
                 PruneHost.Instance!.Refresh();
             }).GetAwaiter().GetResult());
-            Assert.True(thrown is InvalidOperationException { Message: "prune-render" },
-                $"anchor: the batch was meant to end in the thrower's strict-mode rethrow, got {thrown?.GetType().Name ?? "no exception"}.");
+            Assert.True(thrown is not null && BlazorInterop.IsParameterBindingFault(thrown),
+                $"anchor: the batch was meant to end in the #164 binding abort, got {thrown?.GetType().Name ?? "no exception"}.");
             Assert.True(PruneDying.Disposed, "anchor: Blazor did not dispose the removed child in the faulted batch.");
             Assert.True(PruneBare.Detached, "anchor: Blazor did not dispose the bare child in the faulted batch.");
 
@@ -1838,6 +1840,7 @@ public sealed class FaultNoticeTests
             Instance = null;
             Show = true;
             PruneThrower.ThrowOnce = false;
+            PruneThrower.BindOnce = false;
             PruneDying.Disposed = false;
             PruneBare.Detached = false;
         }
@@ -1894,6 +1897,9 @@ public sealed class FaultNoticeTests
     private sealed class PruneThrower : ComponentBase
     {
         public static bool ThrowOnce;
+        /// <summary>19.5 (#593): renders, once, a child with a parameter it does not declare, so
+        /// its batch ends in the #164 binding abort, which still drops the batch.</summary>
+        public static bool BindOnce;
         [Parameter] public int Generation { get; set; }
 
         protected override void BuildRenderTree(RenderTreeBuilder b)
@@ -1904,7 +1910,19 @@ public sealed class FaultNoticeTests
                 throw new InvalidOperationException("prune-render");
             }
             b.AddContent(0, Generation.ToString(CultureInfo.InvariantCulture));
+            if (BindOnce)
+            {
+                BindOnce = false;
+                b.OpenComponent<PruneUndeclaring>(1);
+                b.AddComponentParameter(2, "NotAParameter", 1);
+                b.CloseComponent();
+            }
         }
+    }
+
+    private sealed class PruneUndeclaring : ComponentBase
+    {
+        protected override void BuildRenderTree(RenderTreeBuilder b) { }
     }
 
     private sealed class NoFlagType { }
