@@ -370,7 +370,10 @@ class AndroidShellBridge(
     private val authRegistrationLock = Any()
 
     /** 19.5 (#600): true for exactly one caller per [entry], which must then complete it; it
-     * removes the entry, unless the id was registered again since. False for everyone else. */
+     * removes the entry, unless the id was registered again since. False for everyone else. The
+     * removal is pinned by BiometricsDestroyDenyTest's late-answer pin, after the destroy's claim,
+     * and by its a_successful_authenticate_leaves_no_pending_entry, after the hook's success,
+     * through [pendingAuthCountForTest]. */
     private fun claimAuth(entry: PendingAuth): Boolean {
         if (!entry.claimed.compareAndSet(false, true)) return false
         pendingAuths.remove(entry.requestId, entry)
@@ -421,6 +424,10 @@ class AndroidShellBridge(
     /** 19.5 (#621) test seam: [chain], this bridge followed by its predecessors. Reads the
      * @Volatile links, so it is safe from any thread. */
     @VisibleForTesting internal fun chainForTest(): List<AndroidShellBridge> = chain()
+
+    /** 19.5 (#600) test seam: how many authenticate requests this bridge still holds in
+     * [pendingAuths]. A concurrent map, so safe from any thread. */
+    @VisibleForTesting internal fun pendingAuthCountForTest(): Int = pendingAuths.size
 
     /** 18.3 (#506): [requestId] holds [key] from now until its after-auth work has run. Called
      * on the executor immediately before the gate call. The order is not observable on Android,
@@ -1289,12 +1296,19 @@ class AndroidShellBridge(
      * the gate denies at once, before the hook as well, since the hook stands in for a prompt.
      * 19.5 (#600): an authenticate gate passes its [auth] entry for the same reason. A gate denied
      * because this bridge's Activity was destroyed for good, at the entry check or on main,
-     * completes Cancelled, the status the final destroy's deny gives a gate already up, so the
-     * outcome does not depend on which side of the destroy the gate fell; pinned at the entry by
+     * completes Cancelled, the status the final destroy's deny gives a gate already up, so for
+     * this bridge's own Activity, once the destroy has run, a gate gets Cancelled whether it was
+     * up before the destroy or reached the gate after it; pinned at the entry by
      * BiometricsDestroyDenyTest.a_destroy_before_the_gate_cancels_the_authenticate, unpinned on
      * main, which needs a real prompt. A crypto gate keeps AuthFailed, and every other denial
      * keeps its status: no FragmentActivity, a stopped or finishing Activity, or one a
-     * configuration change destroyed, is Error.
+     * configuration change destroyed, is Error. Error stays there because none of them is this
+     * bridge's own final destroy: a stopped Activity may come back, and a configuration-destroyed
+     * one was replaced, not finished, so Cancelled, which says the app cancelled the request on
+     * its own final destroy, would not be true of them. Two known Error cases follow from that:
+     * a gate that reaches main between finish() and onDestroy takes the finishing branch, and a
+     * predecessor's request that drains after its chain's deny has run reaches main on its
+     * configuration-destroyed Activity. Both complete Error, once; neither hangs.
      */
     private fun runBiometricGate(
         reason: String,

@@ -135,6 +135,25 @@ class BiometricsDestroyDenyTest {
         assertEquals("a late answer after the destroy's deny completed the authenticate again: " +
             "it must complete exactly once (#600), got ${completionsNow(id)}",
             1, completionsNow(id).size)
+        assertEquals("the destroy's deny left the cancelled authenticate registered: its claim did not remove it (#600)",
+            0, bridge.pendingAuthCountForTest())
+    }
+
+    @Test
+    fun a_successful_authenticate_leaves_no_pending_entry() {
+        // The common path: the prompt answers success. Its claim must remove the entry, or every
+        // authenticate would leave one behind on its bridge for the bridge's whole life.
+        val bridge = newBridge()
+        val id = authenticate(on = bridge)
+        val gate = awaitGate("authenticate")
+        assertEquals("anchor: the authenticate waiting at its prompt is not registered",
+            1, bridge.pendingAuthCountForTest())
+
+        onMain { gate.succeed() }
+        assertEquals("anchor: the hook's success did not complete the authenticate Authenticated",
+            BiometricStatus.AUTHENTICATED, completionFor(id)?.status)
+        assertEquals("an answered authenticate stayed registered: its claim did not remove it (#600)",
+            0, bridge.pendingAuthCountForTest())
     }
 
     @Test
