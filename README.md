@@ -49,7 +49,11 @@ for the tier table and the compatibility statement.
   handler would be worse — except a parameter-binding fault, which aborts the mount with
   `rc 2` instead of reporting success over a half-rendered screen. That abort drops the
   frame it was building, so after it the host's view tree is undefined until the next
-  successful mount. There is no *programmatic* error channel beyond those return codes yet.
+  successful mount. The same holds after the mount: a parameter-binding fault in a later
+  render that no export started, such as one a timer or a pool thread queues through
+  `InvokeAsync`, drops that frame too, and no export returns an `rc` for it: the fault logs
+  its error line and faults the Task that `InvokeAsync` returned.
+  There is no *programmatic* error channel beyond those return codes yet.
 
 ## Quick start
 

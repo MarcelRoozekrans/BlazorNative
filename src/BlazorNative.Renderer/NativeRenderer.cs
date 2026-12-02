@@ -106,8 +106,18 @@ public sealed class NativeRenderer : BlazorRenderer
     /// with its original stack. Only the first such fault of a batch surfaces; a later one is
     /// logged and dropped. A parameter-binding fault still aborts its batch at once with no
     /// frame, in strict mode too, and after that abort the host's tree is undefined until the
-    /// next successful mount. A fault outside that window, such as an OnAfterRender or an
-    /// event-handler fault, still rethrows at once. See <see cref="InParkingWindow"/>.
+    /// next successful mount. Pinned with nothing parked by
+    /// StrictBindingAbortTests.AStrictBindingFault_WithNothingParked_AbortsItsBatchWithNoFrame,
+    /// and behind a parked fault by
+    /// StrictParkingEdgeTests.AParkedFault_ThenABindingAbort_SurfacesTheParkedOne. In either
+    /// mode the binding abort drops the frame of any batch, not only a mount's: in a later
+    /// batch that no export started, such as one a timer or a pool thread queues through
+    /// <c>InvokeAsync</c>, no export returns an rc for it: the fault faults the Task that
+    /// <c>InvokeAsync</c> returned, and production mode also logs its #164 line. A fault outside the parking window, such as
+    /// an OnAfterRender fault, still rethrows at once. An event-handler fault dispatched
+    /// through the exports is not read here at all: the dispatch window above captures it
+    /// first, as before 19.5, and FaultNoticeTests pins that path. See
+    /// <see cref="InParkingWindow"/>.
     /// Pinned by StrictBatchDeliveryTests, and its edges by StrictParkingEdgeTests.
     /// One consequence: the surfacing fault leaves Blazor's
     /// ProcessRenderQueue before it calls InvokeRenderCompletedCalls, so the components of the
@@ -1005,8 +1015,9 @@ public sealed class NativeRenderer : BlazorRenderer
         // parked fault, ProcessRenderQueue's catch hands it back here with the window closed,
         // and it is rethrown at once. Pinned by
         // StrictBatchDeliveryTests.AStrictRenderFault_DeliversItsBatch_ThenSurfaces. A
-        // parameter-binding fault never parks: #164 aborts at once in strict mode too, and with
-        // a fault already parked it logs its #164 line and surfaces the parked fault instead.
+        // parameter-binding fault never parks: #164 aborts at once in strict mode too, pinned by
+        // StrictBindingAbortTests.AStrictBindingFault_WithNothingParked_AbortsItsBatchWithNoFrame,
+        // and with a fault already parked it logs its #164 line and surfaces the parked fault instead.
         // Any other fault behind a parked one is logged once and dropped. That covers a second
         // render fault, and also an exception Blazor itself threw inside the batch, which
         // arrives from ProcessRenderQueue's catch; Blazor then abandons the batch, and
