@@ -2884,7 +2884,10 @@ jobs:
       #    once, and reportFullyDrawn is called at Warn too.
       # 214 -> 216 (19.2 Task 5 fix, +2, 2026-11-22): BnPerfMarkTest — boot.start at the default
       #    threshold reads no clock and writes nothing, and bootContentPending is true until its flag fires.
-      - name: JVM tests (Gradle testDebugUnitTest — assert 216 passed / 0 failed)
+      # 216 -> 217 (19.5 Task 1, +1, 2026-12-02): DroppedBatchProbeTest, #593 — a #164 binding abort in the
+      #    published NativeAOT dll logs the dropped-batch prune line with N >= 1, so the reflective read of
+      #    Blazor's batch builder runs there and the batch's disposed handler ids are forgotten.
+      - name: JVM tests (Gradle testDebugUnitTest — assert 217 passed / 0 failed)
         working-directory: src/BlazorNative.Jni
         run: |
           $stepClock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -2916,8 +2919,9 @@ jobs:
           }
           Write-Host "JVM test totals across $($xmls.Count) suites: tests=$tests failures=$failures errors=$errors skipped=$skipped"
           # 19.2 Task 5: +4 for BnPerfMarkTest (default threshold, Verbose line, once, Warn reportFullyDrawn), +2 in the fix round (bootStart at the default threshold, bootContentPending).
-          if ($tests -ne 216 -or $failures -ne 0 -or $errors -ne 0 -or $skipped -ne 0) {
-            throw "JVM test baseline drift: expected 216 passed / 0 failed / 0 skipped, got tests=$tests failures=$failures errors=$errors skipped=$skipped"
+          # 19.5 Task 1: +1 for DroppedBatchProbeTest, #593.
+          if ($tests -ne 217 -or $failures -ne 0 -or $errors -ne 0 -or $skipped -ne 0) {
+            throw "JVM test baseline drift: expected 217 passed / 0 failed / 0 skipped, got tests=$tests failures=$failures errors=$errors skipped=$skipped"
           }
 
       # the instrumented-sources compile gate moved to its own required job

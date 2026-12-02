@@ -192,6 +192,11 @@ public static class SampleAppPages
         // published dll to prove the warning names the app's method under NativeAOT.
         // Scaffolding, like HostEventProbe.
         BlazorNativePage.Named<SlowHandlerProbe>("SlowHandlerProbe"),
+        // Phase 19.5 (#593): a #164 binding abort outside any dispatch window, in a batch that
+        // disposed a handler id, and an echo of the renderer's dropped-batch prune line.
+        // DroppedBatchProbeTest mounts it through the published dll to prove the prune reads
+        // Blazor's batch builder under NativeAOT. Scaffolding, like HostEventProbe.
+        BlazorNativePage.Named<DroppedBatchProbe>("DroppedBatchProbe"),
     ];
 
     private static bool s_registered;

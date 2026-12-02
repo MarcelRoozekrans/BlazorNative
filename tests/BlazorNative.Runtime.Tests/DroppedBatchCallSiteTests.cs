@@ -1,6 +1,11 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using BlazorNative.Components;
+using BlazorNative.Core;
 using BlazorNative.Renderer;
 using BlazorNative.Runtime;
+using BlazorNative.SampleApp;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
 using Xunit;
@@ -21,8 +26,9 @@ namespace BlazorNative.Runtime.Tests;
 //     render fault park and deliver its batch, so its pin lands with that change;
 //   - the views the dropped batch never removed from the host. The #164 abort keeps dropping
 //     its frame by design, decision 2 of the 19.5 design;
-//   - the NativeAOT build. This fact runs under the JIT. In the published library, the load-time
-//     check proves the _batchBuilder field is kept, but nothing runs its reflection read there.
+//   - the NativeAOT build. These facts run under the JIT. The JVM DroppedBatchProbeTest drives
+//     the sample's DroppedBatchProbe through the published library, and the probe fact below
+//     drives the same page and the same clicks here, so the JVM test's flow is proven on CoreCLR.
 // ─────────────────────────────────────────────────────────────────────────────
 
 [Collection("host-session")]
@@ -80,6 +86,85 @@ public sealed class DroppedBatchCallSiteTests
                 + "the prune removes more than the batch's disposed ids.");
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
+    }
+
+    [Fact]
+    public void TheDroppedBatchProbe_EchoesThePrunesLine()
+    {
+        // The JVM DroppedBatchProbeTest's flow, through the same exports: mount the probe, click
+        // Arm, which posts a render outside any dispatch window that aborts on #164, then click
+        // Report until the echo shows the abort, and read the renderer's prune line from it.
+        Assert.True(DroppedBatchProbe.ForgotLinePrefix == NativeRenderer.DroppedBatchForgotLogPrefix,
+            "the probe's copy of the prune line's prefix drifted from NativeRenderer.DroppedBatchForgotLogPrefix, "
+            + "so the probe captures nothing and the JVM DroppedBatchProbeTest reds for the wrong reason.");
+        BnLogLevel level = BnLog.Level;
+        Action<BnLogLevel, string, string>? sink = BnLog.Sink;
+        var frames = new List<RenderFrame>();
+        try
+        {
+            FakeShellHost.Reset();
+            NativeShellBridge.Register(FakeShellHost.BuildCallbacks());
+            HostSession.ResetForTests();
+            NativeRenderer renderer = HostSession.EnsureSession();
+            // Production mode, as the JVM unit tests run: no BLAZORNATIVE_STRICT there, so the abort
+            // takes the #164 branch. The .NET host-session harness would otherwise run strict.
+            renderer.StrictErrors = false;
+            renderer.Frames += (f, _) => { lock (frames) frames.Add(f); return ValueTask.CompletedTask; };
+            Assert.Equal(0, HostSession.TryMount("DroppedBatchProbe"));
+            RenderFrame mount;
+            lock (frames) mount = frames[0];
+            int arm = ClickHandlerForLabel(mount, "Arm");
+            int report = ClickHandlerForLabel(mount, "Report");
+            int done = ClickHandlerForLabel(mount, "Done");
+            Assert.True(LatestEcho(frames) == DroppedBatchProbe.EchoPrefix + "idle",
+                $"anchor: the probe's echo did not start idle: {LatestEcho(frames)}");
+
+            Assert.Equal(0, Exports.DispatchEventCore((ulong)arm, """{"name":"click"}"""));
+            string echo = LatestEcho(frames);
+            var clock = Stopwatch.StartNew();
+            while (!echo.StartsWith(DroppedBatchProbe.EchoPrefix + "aborted", StringComparison.Ordinal)
+                   && clock.Elapsed < FaultNoticeTests.Budget)
+            {
+                Assert.Equal(0, Exports.DispatchEventCore((ulong)report, """{"name":"click"}"""));
+                echo = LatestEcho(frames);
+            }
+            Assert.Equal(0, Exports.DispatchEventCore((ulong)done, """{"name":"click"}"""));
+
+            string[] lines = echo.Split('\n');
+            Assert.True(lines[0] == DroppedBatchProbe.EchoPrefix + "aborted",
+                $"anchor: the probe's posted render did not end in the #164 abort: {echo}");
+            Assert.True(lines.Length == 2,
+                $"the probe captured {lines.Length - 1} dropped-batch prune lines, not one: the aborted batch's "
+                + $"disposed handler ids were not read or not pruned. Echo: {echo}");
+            Match forgot = Regex.Match(lines[1], @"^dropped batch: forgot (\d+) call site\(s\)$");
+            Assert.True(forgot.Success && int.Parse(forgot.Groups[1].Value, CultureInfo.InvariantCulture) >= 1,
+                $"the prune line is not 'dropped batch: forgot N call site(s)' with N >= 1: {lines[1]}");
+            Assert.True(BnLog.Sink == sink && BnLog.Level == level, "Done did not put the probe's sink and level back.");
+        }
+        finally
+        {
+            BnLog.Sink = sink;
+            BnLog.Level = level;
+            HostSession.ResetForTests();
+            NativeShellBridge.ResetForTests();
+        }
+    }
+
+    private static string LatestEcho(List<RenderFrame> frames)
+    {
+        lock (frames)
+        {
+            return frames.SelectMany(f => f.Patches.OfType<ReplaceTextPatch>())
+                .Last(p => p.Text.StartsWith(DroppedBatchProbe.EchoPrefix, StringComparison.Ordinal)).Text;
+        }
+    }
+
+    private static int ClickHandlerForLabel(RenderFrame mount, string label)
+    {
+        var text = Assert.Single(mount.Patches.OfType<ReplaceTextPatch>(), p => p.Text == label);
+        int buttonNode = Assert.Single(mount.Patches.OfType<CreateNodePatch>(), p => p.NodeId == text.NodeId).ParentId!.Value;
+        return Assert.Single(mount.Patches.OfType<AttachEventPatch>(),
+            p => p.NodeId == buttonNode && p.EventName == "click").HandlerId;
     }
 
     private static int[] ClickHandlerIds(List<RenderFrame> frames, int from)

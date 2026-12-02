@@ -2098,12 +2098,27 @@ public sealed class NativeRenderer : BlazorRenderer
     /// live call site, because Blazor draws handler ids from a counter that only grows and never
     /// hands a disposed id out again; that rests on reading Blazor's Renderer, no pin. Pinned for the #164 abort by
     /// DroppedBatchCallSiteTests.ABindingAbort_ForgetsTheHandlersItsBatchDisposed; the strict
-    /// rethrow is not pinned here, since 19.5 Task 2 moves it. Render thread only.</summary>
+    /// rethrow is not pinned here, since 19.5 Task 2 moves it.
+    /// <para>When it removed at least one call site it logs one Debug line,
+    /// <see cref="DroppedBatchForgotLogPrefix"/> and the count. That line is how the JVM
+    /// DroppedBatchProbeTest sees, in the published NativeAOT library, that the builder's ids were
+    /// read and pruned there. The message is built only when Debug is enabled, so below that
+    /// threshold the line costs the level check alone. Render thread only.</para></summary>
     private void ForgetDroppedBatchHandlerCallSites()
     {
+        int forgotten = 0;
         foreach (ulong disposedHandler in BlazorInterop.CurrentBatchDisposedEventHandlerIds(this))
-            _handlerCallSites.Remove((int)disposedHandler);
+        {
+            if (_handlerCallSites.Remove((int)disposedHandler))
+                forgotten++;
+        }
+        if (forgotten > 0 && BnLog.IsEnabled(BnLogLevel.Debug))
+            BnLog.Debug("BlazorNative.Renderer", DroppedBatchForgotLogPrefix + forgotten + " call site(s)");
     }
+
+    /// <summary>19.5 (#593): the start of the Debug line <see cref="ForgetDroppedBatchHandlerCallSites"/>
+    /// logs; the count and " call site(s)" follow. The sample's DroppedBatchProbe matches on it.</summary>
+    internal const string DroppedBatchForgotLogPrefix = "dropped batch: forgot ";
 
     /// <summary>19.5 (#593), test-only: whether the map still holds a call site for
     /// <paramref name="handlerId"/>. Read on the render thread.</summary>
