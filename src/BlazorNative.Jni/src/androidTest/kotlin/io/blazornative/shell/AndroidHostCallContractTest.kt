@@ -410,7 +410,7 @@ class AndroidHostCallContractTest {
             val read = begin("""{"action":"getWithAuth","key":"$key","reason":"test"}""")
             val gate = awaitGate("getWithAuth")
             val del = begin(deleteArgs)
-            bridge.drainForTest()
+            assertTrue("the executors did not drain within 5 s; a negative check would read too early", bridge.drainForTest())
             assertNull("anchor: the delete completed while the getWithAuth's prompt was up: #506", completionNow(del))
 
             onMain { gate.succeed() }

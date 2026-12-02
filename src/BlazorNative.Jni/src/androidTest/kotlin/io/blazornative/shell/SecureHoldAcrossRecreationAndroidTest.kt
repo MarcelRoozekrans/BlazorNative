@@ -116,7 +116,7 @@ class SecureHoldAcrossRecreationAndroidTest {
                 scenario.awaitBooted()
                 assertTrue("anchor: the recreated Activity kept the first Activity's bridge",
                     bridgeOf(scenario) !== first)
-                own.drainForTest()
+                assertTrue("the executors did not drain within 5 s; a negative check would read too early", own.drainForTest())
                 assertNull("anchor: the rotation denied the prompt, which androidx keeps up across a configuration change",
                     completionNow(set))
 
