@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+index b293f519..41e1510f 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+@@ -67,7 +67,7 @@ class BackStateBuffer {
+      * batch that [isRemovalOnly] carries nothing and leaves the buffer alone; any other batch
+      * takes the value, clearing the buffer, so one value rides one batch. */
+     fun takeForBatch(batch: List<RenderPatch>): Boolean? {
+-        if (isRemovalOnly(batch)) return null
++        // J6-c: the removal-only skip dropped
+         return synchronized(lock) {
+             val value = buffered
+             buffered = null
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+index b293f519..41e1510f 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+@@ -67,7 +67,7 @@ class BackStateBuffer {
+      * batch that [isRemovalOnly] carries nothing and leaves the buffer alone; any other batch
+      * takes the value, clearing the buffer, so one value rides one batch. */
+     fun takeForBatch(batch: List<RenderPatch>): Boolean? {
+-        if (isRemovalOnly(batch)) return null
++        // J6-c: the removal-only skip dropped
+         return synchronized(lock) {
+             val value = buffered
+             buffered = null

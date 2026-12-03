@@ -1,0 +1,13 @@
+BASE|io.blazornative.jni.FaultNoticeTest,io.blazornative.jni.FrameProducerTest,io.blazornative.jni.ShutdownQuiescenceTest,io.blazornative.jni.RetireLateContinuationTest,io.blazornative.jni.DispatchEventTest,io.blazornative.jni.HostEventTest|1
+J1-a|io.blazornative.jni.FaultNoticeTest|1
+J2-a|io.blazornative.jni.FrameProducerTest|1
+J2-b|io.blazornative.jni.FrameProducerTest|1
+J4-J1|io.blazornative.jni.RetireLateContinuationTest|1
+J4-J2|io.blazornative.jni.RetireLateContinuationTest|1
+J4-C1|io.blazornative.jni.RetireLateContinuationTest|1
+J4-F1|io.blazornative.jni.RetireLateContinuationTest|1
+J4-R47|io.blazornative.jni.RetireLateContinuationTest|1
+J4-562r5|io.blazornative.jni.RetireLateContinuationTest|3
+J5-a|io.blazornative.jni.DispatchEventTest.async_dispatchEvent_rerenders_serially_on_one_non_lane_thread|1
+J5-b|io.blazornative.jni.DispatchEventTest.async_dispatchEvent_rerenders_serially_on_one_non_lane_thread|1
+J5-c|io.blazornative.jni.HostEventTest.dispatchHostEventAndWait_returns_while_a_handler_holds_a_host_call|1

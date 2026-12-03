@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..da9b1f8b 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -82,7 +82,7 @@ class BlazorNativeRuntime(
+                     return
+                 }
+                 perfMark?.invoke("frame.recv")
+-                checkFrameProducer()
++                // J2-a: the wrapper no longer calls checkFrameProducer()
+                 // NativeFrameAdapter.read copies everything (arena memory is
+                 // valid only during this invocation), so onFrame receives a
+                 // fully detached RenderFrame.
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..da9b1f8b 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -82,7 +82,7 @@ class BlazorNativeRuntime(
+                     return
+                 }
+                 perfMark?.invoke("frame.recv")
+-                checkFrameProducer()
++                // J2-a: the wrapper no longer calls checkFrameProducer()
+                 // NativeFrameAdapter.read copies everything (arena memory is
+                 // valid only during this invocation), so onFrame receives a
+                 // fully detached RenderFrame.

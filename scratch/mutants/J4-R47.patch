@@ -1,0 +1,24 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..54bd88b3 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -242,6 +242,7 @@ class BlazorNativeRuntime(
+             dispatchLane.execute {
+                 try {
+                     val rc = dispatchCore(handlerId, eventName, payload)
++                    Thread.sleep(6_000) // R47: the lane task outlives retire()'s 5 s drain
+                     if (rc != 0) {
+                         onError(describeDispatchFailure(rc, handlerId, eventName), IllegalStateException("dispatch_event rc=$rc"))
+                     }
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..54bd88b3 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -242,6 +242,7 @@ class BlazorNativeRuntime(
+             dispatchLane.execute {
+                 try {
+                     val rc = dispatchCore(handlerId, eventName, payload)
++                    Thread.sleep(6_000) // R47: the lane task outlives retire()'s 5 s drain
+                     if (rc != 0) {
+                         onError(describeDispatchFailure(rc, handlerId, eventName), IllegalStateException("dispatch_event rc=$rc"))
+                     }

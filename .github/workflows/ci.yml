@@ -69,7 +69,7 @@ env:
 jobs:
   build-test:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 170
     permissions:
       contents: read
     defaults:
@@ -77,6 +77,8 @@ jobs:
         shell: pwsh
 
     steps:
+      - name: scratch LF checkout
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
 
       # ── Cross-shell pins (Phase 6.0; a FOURTH file since Phase 8.3) ────────
@@ -2427,6 +2429,7 @@ jobs:
       # 3136 -> 3148 (19.6 Tasks 1 and 3, +6 test cases on each of two target frameworks, 2026-12-03): Runtime 1384 -> 1390, measured with dotnet test of the solution on net10.0 and net11.0. FaultNoticePoolGuardTests +3 for #711: a notice wait on a pool thread fails naming #711, for WaitUntil and WaitForNoticeSends, and both run off the pool without throwing. AndroidRecreatingTestsDriftTests +3 for #582: every allowlisted relaunching test still exists, a planted renamed method and a moved class are reported, and the allowlist parser skips comments and blanks and reads the first field through tabs and CRLF.
       # 3148 -> 3150 (19.6 final fix wave, +1 fact on each of two target frameworks, 2026-12-03): Runtime 1390 -> 1391, measured with dotnet test of tests/BlazorNative.Runtime.Tests on net10.0 and net11.0. FaultNoticePoolGuardTests +1 for #711: TearDown called on a pool thread fails naming #711 and still restores the dispatch observer it was given.
       - name: .NET tests (assert 3150 passed / 0 skipped)
+        if: false
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2452,7 +2455,7 @@ jobs:
       # runs on Linux because ci-baseline's coverage gate supports Linux runners only
       # in v1, and the .NET suite runs here on Windows.
       - name: Upload the coverage reports for the coverage job
-        if: '!cancelled()'
+        if: false
         uses: actions/upload-artifact@v7
         with:
           name: coverage-reports
@@ -2895,43 +2898,14 @@ jobs:
       # 216 -> 217 (19.5 Task 1, +1, 2026-12-02): DroppedBatchProbeTest, #593 — a #164 binding abort in the
       #    published NativeAOT dll logs the dropped-batch prune line with N >= 1, so the reflective read of
       #    Blazor's batch builder runs there and the batch's disposed handler ids are forgotten.
-      - name: JVM tests (Gradle testDebugUnitTest — assert 217 passed / 0 failed)
-        working-directory: src/BlazorNative.Jni
-        run: |
-          $stepClock = [System.Diagnostics.Stopwatch]::StartNew()
-          .\gradlew.bat --no-daemon testDebugUnitTest
-          $gradleExit = $LASTEXITCODE
-          $stepClock.Stop()
-          Write-Host "JVM step wall time: $([int]$stepClock.Elapsed.TotalSeconds) s"
-          # Keep the per-test margin visible on every run that writes JUnit XML (#543, D2): the five slowest tests.
-          $cases = foreach ($x in @(Get-ChildItem build\test-results\testDebugUnitTest\*.xml -ErrorAction SilentlyContinue)) {
-            try {
-              foreach ($c in ([xml](Get-Content $x -Raw)).testsuite.testcase) {
-                [pscustomobject]@{ Name = "$($c.classname).$($c.name)"; Time = [double]::Parse($c.time, [cultureinfo]::InvariantCulture) }
-              }
-            } catch {
-              Write-Host "warning: could not read timings from $($x.Name): $($_.Exception.Message)"
-            }
-          }
-          $cases | Sort-Object Time -Descending | Select-Object -First 5 | ForEach-Object {
-            Write-Host ("slowest JVM test: {0} {1} s" -f $_.Name, $_.Time.ToString("0.###", [cultureinfo]::InvariantCulture))
-          }
-          if ($gradleExit -ne 0) { throw "gradlew testDebugUnitTest failed (exit $gradleExit)" }
-          $xmls = @(Get-ChildItem build\test-results\testDebugUnitTest\*.xml -ErrorAction SilentlyContinue)
-          if ($xmls.Count -eq 0) { throw "No JUnit XML results found under build\test-results\testDebugUnitTest" }
-          $tests = 0; $failures = 0; $errors = 0; $skipped = 0
-          foreach ($x in $xmls) {
-            $suite = ([xml](Get-Content $x -Raw)).testsuite
-            $tests += [int]$suite.tests; $failures += [int]$suite.failures
-            $errors += [int]$suite.errors; $skipped += [int]$suite.skipped
-          }
-          Write-Host "JVM test totals across $($xmls.Count) suites: tests=$tests failures=$failures errors=$errors skipped=$skipped"
-          # 19.2 Task 5: +4 for BnPerfMarkTest (default threshold, Verbose line, once, Warn reportFullyDrawn), +2 in the fix round (bootStart at the default threshold, bootContentPending).
-          # 19.5 Task 1: +1 for DroppedBatchProbeTest, #593.
-          if ($tests -ne 217 -or $failures -ne 0 -or $errors -ne 0 -or $skipped -ne 0) {
-            throw "JVM test baseline drift: expected 217 passed / 0 failed / 0 skipped, got tests=$tests failures=$failures errors=$errors skipped=$skipped"
-          }
-
+      - name: JVM mutant loop (scratch 19.6 Task 10)
+        run: ./scratch/loop.ps1
+      - name: Upload scratch results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: scratch-results
+          path: scratch-results
       # the instrumented-sources compile gate moved to its own required job
       # `android-build` (see below) — a red check now names the Android shell directly.
 
@@ -2951,6 +2925,7 @@ jobs:
       # component, asserts the patch set, and exercises the RegisterPages
       # laws from packages alone (the API's first out-of-repo consumer).
       - name: Consumer smoke (eight packages — nupkg purity + mount + RegisterPages + analyzer trip)
+        if: false
         run: |
           .\scripts\consumer-smoke.ps1
           if ($LASTEXITCODE -ne 0) { throw "consumer-smoke.ps1 failed (exit $LASTEXITCODE)" }
@@ -2994,18 +2969,21 @@ jobs:
       # restores the generated app from it with provenance) and the bionic
       # publish gates (whose .so it reuses). Both are above.
       - name: Template smoke (dotnet new blazornative — the GENERATED app clears the publish bar)
+        if: false
         run: |
           .\scripts\template-smoke.ps1
           if ($LASTEXITCODE -ne 0) { throw "template-smoke.ps1 failed (exit $LASTEXITCODE)" }
 
       # ── Artifacts (consumed by the Gate 3 instrumented workflow) ───────────
       - name: Stage jniLibs layout (x86_64 from bionic-x64)
+        if: false
         run: |
           $dest = Join-Path $env:RUNNER_TEMP "jniLibs-staging\x86_64"
           New-Item -ItemType Directory -Force $dest | Out-Null
           Copy-Item "samples\BlazorNative.SampleApp\bin\Release\net10.0\linux-bionic-x64\publish\BlazorNative.Runtime.so" (Join-Path $dest "libBlazorNative.Runtime.so")
 
       - name: Upload artifact — win-x64 binary
+        if: false
         uses: actions/upload-artifact@v7
         with:
           name: BlazorNative.Runtime-win-x64
@@ -3013,6 +2991,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload artifact — linux-bionic-x64 binary
+        if: false
         uses: actions/upload-artifact@v7
         with:
           name: BlazorNative.Runtime-linux-bionic-x64
@@ -3020,6 +2999,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload artifact — linux-bionic-arm64 binary
+        if: false
         uses: actions/upload-artifact@v7
         with:
           name: BlazorNative.Runtime-linux-bionic-arm64
@@ -3027,6 +3007,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload artifact — jniLibs staging layout
+        if: false
         uses: actions/upload-artifact@v7
         with:
           name: jniLibs-staging
@@ -3051,7 +3032,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [build-test]
-    if: ${{ always() }}
+    if: false
     permissions:
       contents: read
       id-token: write   # Codecov upload via OIDC, no token secret
@@ -3185,6 +3166,7 @@ jobs:
   # with a precedent that does not exist.)
   # ═══════════════════════════════════════════════════════════════════════════
   android-build:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -3361,6 +3343,7 @@ jobs:
   # per-PR device gate has to live.
   # ═══════════════════════════════════════════════════════════════════════════
   ios-build-slice:
+    if: false
     # -- PHASE 14.4: THE DEVICE SLICE IS NOW GATED ON EVERY PR ----------------
     # `ios.yml` learned to build `ios-arm64` in Phase 14.4, but that lane has no
     # `pull_request:` trigger - it runs on merge-to-main and on dispatch. So a PR
@@ -4016,7 +3999,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [ios-build-slice]
-    if: ${{ always() }}
+    if: false
     permissions:
       contents: read
       # Only so the failure message can name the failing leg. The verdict does

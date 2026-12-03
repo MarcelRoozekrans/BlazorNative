@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/ShellBridge.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
+index cbc2998e..337bb983 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
+@@ -668,7 +668,7 @@ object BridgeHostCallCompleter {
+         val payloadMem = payload?.let { utf8CString(FlatJson.write(it)) }
+ 
+         val rc = try {
+-            NativeBindings.INSTANCE.blazornative_host_call_complete(requestId, status, payloadMem)
++            1 // C1: a host call completion is lost; 1 is the unknown-id rc
+         } finally {
+             if (payloadMem != null) Reference.reachabilityFence(payloadMem)
+         }
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/ShellBridge.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
+index cbc2998e..337bb983 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
+@@ -668,7 +668,7 @@ object BridgeHostCallCompleter {
+         val payloadMem = payload?.let { utf8CString(FlatJson.write(it)) }
+ 
+         val rc = try {
+-            NativeBindings.INSTANCE.blazornative_host_call_complete(requestId, status, payloadMem)
++            1 // C1: a host call completion is lost; 1 is the unknown-id rc
+         } finally {
+             if (payloadMem != null) Reference.reachabilityFence(payloadMem)
+         }
