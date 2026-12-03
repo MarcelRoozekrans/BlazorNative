@@ -29,7 +29,7 @@ namespace BlazorNative.Runtime.Tests;
 public sealed class StrictBindingAbortTests
 {
     [Fact]
-    public void AStrictBindingFault_WithNothingParked_AbortsItsBatchWithNoFrame()
+    public Task AStrictBindingFault_WithNothingParked_AbortsItsBatchWithNoFrame() => OffPool.Run(() =>
     {
         // Mount clean, then refresh so the gate inserts a child with a parameter it does not
         // declare. Nothing else in the batch faults, so the binding fault is the first and only
@@ -63,7 +63,7 @@ public sealed class StrictBindingAbortTests
                 + "the host received a half-rendered frame the #164 abort must drop.");
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     // ── Components ──────────────────────────────────────────────────────────
 

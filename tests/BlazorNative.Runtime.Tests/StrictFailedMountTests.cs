@@ -40,7 +40,7 @@ public sealed class StrictFailedMountTests
     private const string MountProbeName = "HelloComponent";
 
     [Fact]
-    public void AFailedStrictTryMount_RemovesWhatItDelivered()
+    public Task AFailedStrictTryMount_RemovesWhatItDelivered() => OffPool.Run(() =>
     {
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
@@ -89,10 +89,10 @@ public sealed class StrictFailedMountTests
             FaultNoticeTests.TearDown(pending, previous);
             HostSession.ReplaceRegistryEntryForTests(MountProbeName, original);
         }
-    }
+    });
 
     [Fact]
-    public void AFailedStrictDirectMount_RemovesWhatItDelivered()
+    public Task AFailedStrictDirectMount_RemovesWhatItDelivered() => OffPool.Run(() =>
     {
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
@@ -121,7 +121,7 @@ public sealed class StrictFailedMountTests
             Assert.True(sent == 0, $"a refresh of the failed root sent {sent} frame(s): the root is still live.");
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
     public Task AFailedStrictMountAsync_RemovesWhatItDelivered() => OffPool.Run(() =>
@@ -156,10 +156,10 @@ public sealed class StrictFailedMountTests
     });
 
     [Fact]
-    public void ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch() => BindingAbortInAMount(strict: true);
+    public Task ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch() => OffPool.Run(() => BindingAbortInAMount(strict: true));
 
     [Fact]
-    public void ANonStrictBindingAbortInAMount_RemovesItsRoot() => BindingAbortInAMount(strict: false);
+    public Task ANonStrictBindingAbortInAMount_RemovesItsRoot() => OffPool.Run(() => BindingAbortInAMount(strict: false));
 
     /// <summary>The #164 abort drops the mount's batch, in either mode, so the host never received a
     /// node. The removal of the failed root must still remove the root from the renderer, so a
@@ -219,7 +219,7 @@ public sealed class StrictFailedMountTests
     }
 
     [Fact]
-    public void ACleanupFault_IsLoggedOnce_AndTheMountsFaultSurfaces()
+    public Task ACleanupFault_IsLoggedOnce_AndTheMountsFaultSurfaces() => OffPool.Run(() =>
     {
         // The failed root's Dispose throws, so the removal raises a fault of its own. The mount's
         // render fault must still be the one that surfaces, and the dispose fault is logged once.
@@ -251,10 +251,10 @@ public sealed class StrictFailedMountTests
                 $"the failed mount left {left.Length} node(s) on the host although its removal's frame was delivered.");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void APendingSubscriberFault_StillLetsTheRemovalDeliver()
+    public Task APendingSubscriberFault_StillLetsTheRemovalDeliver() => OffPool.Run(() =>
     {
         // The failed mount's own frame goes to an async Frames subscriber that faults on a pool
         // thread. The fault is captured while the removal runs, before the removal's batch is
@@ -302,7 +302,7 @@ public sealed class StrictFailedMountTests
                 "the subscriber fault is still pending after the removal: it would surface at the next, unrelated batch.");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     // ── The host model ──────────────────────────────────────────────────────
 

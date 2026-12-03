@@ -26,7 +26,7 @@ namespace BlazorNative.Runtime.Tests;
 public sealed class StrictBatchDeliveryTests
 {
     [Fact]
-    public void AStrictRenderFault_DeliversItsBatch_ThenSurfaces()
+    public Task AStrictRenderFault_DeliversItsBatch_ThenSurfaces() => OffPool.Run(() =>
     {
         // Strict mode, no dispatch window. One refresh of the host removes a child that has a
         // root view, re-renders the thrower, which throws, and then re-renders a sibling whose
@@ -88,10 +88,10 @@ public sealed class StrictBatchDeliveryTests
                 + string.Join("; ", host.Violations));
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AFaultInABatchAnOnAfterRenderQueued_ParksToo()
+    public Task AFaultInABatchAnOnAfterRenderQueued_ParksToo() => OffPool.Run(() =>
     {
         // Blazor starts the batch that renders what an OnAfterRender queued from the tail of the
         // previous batch, through no entry point the renderer overrides. The previous batch's
@@ -126,7 +126,7 @@ public sealed class StrictBatchDeliveryTests
                 + "reached the host. The parking window did not reopen for a batch Blazor starts from the tail of the previous one.");
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     // ── Helpers ─────────────────────────────────────────────────────────────
 
