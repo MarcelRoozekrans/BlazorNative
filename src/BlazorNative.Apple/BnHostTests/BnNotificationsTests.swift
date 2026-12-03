@@ -559,8 +559,9 @@ final class BnNotificationsTests: BnHostTestCase {
     // (testShowCompletesGrantedWhilePresentationIsHeld) is the proof. The add trace
     // stays as history and as a diagnosis aid: it says whether the center ever called
     // back, with what error, and whether the handler was alive to route it (true for schedule only; a show
-    // prints n/a). A passing
-    // show logs the same line, so the latency is on record.
+    // prints n/a). A passing show logs the same line, but that trace is a snapshot taken
+    // at Granted, before the add can complete, so it reads "no completion yet" and no
+    // latency is recorded for a passing show.
     //
     // What the add waits on, kept as history: lane run 40624968569 showed that the
     // center completes an IMMEDIATE request's add only after the app has answered
@@ -580,7 +581,8 @@ final class BnNotificationsTests: BnHostTestCase {
         return String(444_000 + notificationIdSeq)
     }
 
-    /// The add traces, as one line, also logged so a passing run's latency is on record.
+    /// The add traces, as one line, also logged. A show's trace is a snapshot taken at
+    /// Granted, before the add can complete, so a passing show records no latency.
     private func diagnose(_ what: String, observed: String) -> String {
         let traces = BnNotifications.addTracesForTest().map(\.summary)
         let line = "[#444] \(what): \(observed); adds [\(traces.joined(separator: "; "))]"

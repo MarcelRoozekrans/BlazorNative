@@ -176,7 +176,7 @@ final class BnNotifications: NSObject, UNUserNotificationCenterDelegate {
         /// One line for a failure message or a log: the id, the latency, the outcome.
         var summary: String {
             let called = calledAt.map { BnNotifications.traceClock($0) } ?? "before reset"
-            guard let done = completedAt else { return "add#\(seq) '\(identifier)' called \(called), NO completion" }
+            guard let done = completedAt else { return "add#\(seq) '\(identifier)' called \(called), no completion yet" }
             let latency = calledAt.map { String(format: "%.0f ms", done.timeIntervalSince($0) * 1000) } ?? "late"
             return "add#\(seq) '\(identifier)' called \(called), completed \(BnNotifications.traceClock(done)) "
                 + "after \(latency), error \(error ?? "none"), main thread \(onMainThread == true), "
