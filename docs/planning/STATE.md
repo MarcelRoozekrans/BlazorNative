@@ -4,7 +4,7 @@
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
 **Phase:** 19.6, CI and pin hygiene (#711, #582, #716, #717, #562, plus #765), `[status: active]`.
 - Design: `docs/superpowers/specs/2026-12-03-phase-19.6-design.md`, approved.
-- Plan: `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`, approved by the owner on 2026-12-03. Tasks 1–9 are ticked.
+- Plan: `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`, approved by the owner on 2026-12-03. Tasks 1–10 are ticked.
 - Record: `docs/plans/2026-12-03-phase-19.6-record.md`.
 
 **Branch:** `feat/19.6-ci-and-pin-hygiene`. Draft PR **#768**, retitled `fix: phase 19.6 CI and pin hygiene`, the format that pr-title and footer-check need. Another worktree may hold the branch. If so, work on a local alias and push with `git push origin HEAD:feat/19.6-ci-and-pin-hygiene`.
@@ -43,8 +43,11 @@
    - **Not reproducible or not run:** 17.5 M1 and 18.8 G-M1 (600 s sleeper), 17.3 M5 to M7 (no recorded mutation), 16.7 M9 to M14 (not in N28's filter), mutants whose target is gone.
    - Task 9 Steps 2 and 3 are covered by N39, N40 and N44, all red at the expected lines.
    - Decide in Task 14 whether the survivors and stale texts become register edits or a filed issue.
-3. **Next is Task 10, JVM** (§4.5 JVM rows J1 to J8, controller-driven on scratch refs `scratch/19.6-jvm-N`). Then Task 11 Android, Task 12 iOS, Task 13 re-stale check, Task 14 closing. Fresh session at each route boundary.
-4. **Standing rules:**
+3. **Task 10 is done** (`efbc7307`): record §4.12 holds the JVM reds, rows J1 to J8, 31 mutants. Every row reds except one cited red:
+   - **Method, reusable for Tasks 11 and 12:** each mutant set ran on a scratch ref with a throwaway draft PR (#771 to #774) whose base was this branch, so the device lanes stayed off. Its `ci.yml` turned `.NET tests` off and replaced the JVM step with a loop that applies each patch alone, runs the class, reads the JUnit XML and reverts. All PRs are closed and the refs deleted.
+   - **Finding for Task 14:** `:581`'s "the pre-16.1 shutdown body reds it" is green on HEAD. Since 17.3, the registration hold and the replacing mount dispose the old root. The gate-and-join mutant still reds `:98`. Also: J3's subject is .NET (`HostSession.Shutdown`), not the Kotlin file row J3 named; J1-a also reds the 16.7 inline test at `:129`; J4-F1's second failure is at `:125`; 562-5 redded 3 of 3.
+4. **Next is Task 11, Android** (§4.5 rows A1 to A6, `android-instrumented.yml` by `workflow_dispatch` on scratch refs, plus A6 locally). Then Task 12 iOS, Task 13 re-stale check, Task 14 closing. Fresh session at each route boundary.
+5. **Standing rules:**
    - No Claude signature, no `Co-Authored-By` trailer and no session link.
    - No closing keywords. The PR body says "to be closed".
    - Ask with AskUserQuestion, with one option marked (Recommended).
