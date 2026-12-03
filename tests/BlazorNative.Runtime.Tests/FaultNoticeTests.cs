@@ -185,7 +185,13 @@ public sealed class FaultNoticeTests
     private static readonly List<Task> s_noticeSends = [];
 
     /// <summary>Refuses a thread-pool thread (#711): a notice wait sleep-polls for a send whose
-    /// path crosses the pool, so on a pool thread it would hold a thread its own notice needs.</summary>
+    /// path crosses the pool, so on a pool thread it would hold a thread its own notice needs.
+    ///
+    /// <para>Its reach is limited: xUnit 2 runs synchronous facts on its own threads, not on
+    /// pool threads, so the guard trips only for code that reaches the helper on a pool thread,
+    /// such as an async fact resumed after an await or a body under Task.Run. A blocking
+    /// synchronous fact is not caught: the Step 5 read-through wrapped those, and nothing pins
+    /// it.</para></summary>
     internal static void ThrowIfOnPool(string helper)
     {
         if (Thread.CurrentThread.IsThreadPoolThread)

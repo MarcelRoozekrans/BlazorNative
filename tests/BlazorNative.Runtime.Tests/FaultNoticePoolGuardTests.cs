@@ -3,6 +3,7 @@ using Xunit;
 namespace BlazorNative.Runtime.Tests;
 
 /// <summary>Pins the #711 guard: a FaultNotice wait refuses a thread-pool thread.</summary>
+[Collection("host-session")]
 public class FaultNoticePoolGuardTests
 {
     [Theory]
