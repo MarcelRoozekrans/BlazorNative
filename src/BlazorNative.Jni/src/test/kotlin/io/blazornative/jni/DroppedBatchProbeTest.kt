@@ -28,8 +28,9 @@ import java.util.Collections
  * until the echo shows the abort, within a deadline.
  *
  * DOES NOT COVER: the strict-mode rethrow, which 19.5 Task 2 reworks; the Android and iOS builds,
- * which use the same compiler but are not measured here; the views the dropped batch never removed
- * from the host, which #164's abort drops by design.
+ * which use the same compiler but are not measured here; the host's views, since #164's abort drops
+ * its frame by design and only the next frame's removes for the components it disposed recover any,
+ * pinned on CoreCLR by DroppedBatchDisposedViewsTests.
  */
 class DroppedBatchProbeTest {
 

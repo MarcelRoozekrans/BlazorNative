@@ -24,8 +24,9 @@ namespace BlazorNative.Runtime.Tests;
 // DOES NOT COVER:
 //   - the strict-mode rethrow. It calls the same prune, but Task 2 of 19.5 makes a strict
 //     render fault park and deliver its batch, so its pin lands with that change;
-//   - the views the dropped batch never removed from the host. The #164 abort keeps dropping
-//     its frame by design, decision 2 of the 19.5 design;
+//   - the host's views. The #164 abort keeps dropping its frame by design, decision 2 of the
+//     19.5 design; the next frame removes the views of the components it disposed, pinned by
+//     DroppedBatchDisposedViewsTests, and its other changes stay lost;
 //   - the NativeAOT build. These facts run under the JIT. The JVM DroppedBatchProbeTest drives
 //     the sample's DroppedBatchProbe through the published library, and the probe fact below
 //     drives the same page and the same clicks here, so the JVM test's flow is proven on CoreCLR.
