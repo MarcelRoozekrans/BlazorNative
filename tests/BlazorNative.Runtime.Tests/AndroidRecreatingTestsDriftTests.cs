@@ -23,11 +23,16 @@ namespace BlazorNative.Runtime.Tests;
 public sealed class AndroidRecreatingTestsDriftTests
 {
     /// <summary>The entries no .kt file backs: no file declares the class and, in the same file, the method.</summary>
-    internal static List<string> Stale(IEnumerable<string> entries, IEnumerable<(string Name, string Text)> files)
+    internal static List<string> Stale(IEnumerable<string> entries, IEnumerable<string> fileTexts)
     {
-        var texts = files.Select(f => f.Text).ToList();
+        var texts = fileTexts.ToList();
         return entries.Where(e => !Exists(e, texts)).ToList();
     }
+
+    /// <summary>The first field of each entry line; blank, whitespace-only and # lines are skipped.</summary>
+    internal static List<string> Entries(IEnumerable<string> lines) =>
+        lines.Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#'))
+            .Select(l => l.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0]).ToList();
 
     private static bool Exists(string entry, List<string> texts)
     {
@@ -45,16 +50,14 @@ public sealed class AndroidRecreatingTestsDriftTests
     public void EveryAllowlistedTest_StillExists()
     {
         var root = BnRepo.Root();
-        var entries = File.ReadAllLines(Path.Combine(root, ".github", "android-recreating-tests.txt"))
-            .Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#'))
-            .Select(l => l.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0]).ToList();
+        var entries = Entries(File.ReadAllLines(Path.Combine(root, ".github", "android-recreating-tests.txt")));
 
         Assert.True(entries.Count >= 11, $"only {entries.Count} allowlist entries parsed; the parse may be reading the wrong file.");
         Assert.Contains("RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame", entries);
 
         var dir = Path.Combine(root, "src", "BlazorNative.Jni", "src", "androidTest");
         var files = Directory.EnumerateFiles(dir, "*.kt", SearchOption.AllDirectories)
-            .Select(f => (Name: Path.GetFileName(f), Text: File.ReadAllText(f))).ToList();
+            .Select(File.ReadAllText).ToList();
 
         var stale = Stale(entries, files);
         Assert.True(stale.Count == 0,
@@ -66,10 +69,10 @@ public sealed class AndroidRecreatingTestsDriftTests
     [Fact]
     public void Stale_ReportsAPlantedRenamedMethod_AndAMovedClass()
     {
-        (string, string)[] files =
+        string[] files =
         [
-            ("A.kt", "class AAndroidTest {\n  @Test fun renamed_method() {}\n  @Test fun `a backticked name`() {}\n  @Test fun kept() {}\n}"),
-            ("B.kt", "class BAndroidTest {\n  @Test fun on_another_class() {}\n}"),
+            "class AAndroidTest {\n  @Test fun renamed_method() {}\n  @Test fun `a backticked name`() {}\n  @Test fun kept() {}\n}",
+            "class BAndroidTest {\n  @Test fun on_another_class() {}\n}",
         ];
 
         var stale = Stale(
@@ -83,4 +86,10 @@ public sealed class AndroidRecreatingTestsDriftTests
 
         Assert.Equal(["AAndroidTest.old_method", "BAndroidTest.kept", "MissingClass.kept"], stale);
     }
+
+    /// <summary>The parser skips comments and blanks and reads the first field through spaces, tabs and CRLF.</summary>
+    [Fact]
+    public void Entries_SkipsCommentsAndBlanks_AndTakesTheFirstFieldThroughTabsAndCrlf() =>
+        Assert.Equal(["Foo.bar", "Baz.qux"],
+            Entries(["# Format: Class.method <max>", "", "Foo.bar 2  # reason", "Baz.qux\t2\r", "   \t "]));
 }
