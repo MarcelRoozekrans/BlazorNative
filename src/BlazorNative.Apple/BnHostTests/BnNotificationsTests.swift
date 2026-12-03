@@ -188,8 +188,11 @@ final class BnNotificationsTests: BnHostTestCase {
             "{\"action\":\"schedule\",\"id\":\"7\",\"title\":\"Hello (soon)\",\"body\":\"A scheduled notification\","
                 + "\"when\":\"\(whenMs)\",\"route\":\"/notifications\"}")
 
-        XCTAssertTrue(pollUntil { self.capturedStatuses() == [BnNotificationStatus.granted] },
-                      "schedule never completed Granted")
+        // #765: the failure names what was captured and the add trace, so a recurrence
+        // tells a late center, a handler already gone and an unexpected status apart.
+        let completed = pollUntil { self.capturedStatuses() == [BnNotificationStatus.granted] }
+        let diagnosis = diagnose("unit schedule", observed: "captured statuses \(capturedStatuses())")
+        XCTAssertTrue(completed, "schedule never completed Granted. \(diagnosis)")
         let req = try XCTUnwrap(BnNotifications.lastAddedRequestForTest)
         XCTAssertEqual(req.identifier, "7")
         XCTAssertEqual(req.content.userInfo["route"] as? String, "/notifications")
