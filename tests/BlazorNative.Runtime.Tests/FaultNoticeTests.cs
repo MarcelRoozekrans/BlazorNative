@@ -115,46 +115,74 @@ public sealed class FaultNoticeTests
     /// test process exits. Something still running can
     /// deliver a late notice into the next fact. Thrown from a finally, that exception replaces
     /// the fact's own; DispatchProbe and DispatchTwo, which tear down from a catch, throw both
-    /// in an <see cref="AggregateException"/>.</para></summary>
+    /// in an <see cref="AggregateException"/>.</para>
+    ///
+    /// <para>Any other exception, such as the #711 guard's InvalidOperationException when this
+    /// runs on a pool thread, does not skip the cleanup either: the observer is restored and the
+    /// session and the bridge are reset in finally blocks, and then the exception surfaces.
+    /// FaultNoticePoolGuardTests pins that the observer is restored.</para></summary>
     internal static void TearDown(List<Task> pending, Action<ulong, string, Task>? previousObserver,
         Action? release = null)
     {
         var stillRunning = new List<string>();
         bool dispatchOverran = false;
-        release?.Invoke();
-        if (s_overrunDispatch is { } overrun)
+        // The restores and resets below run in finally blocks, whatever a step above them
+        // throws, so an unexpected exception, such as the #711 guard's, still leaves the next
+        // fact a clean observer, session and bridge, and then surfaces.
+        try
         {
-            s_overrunDispatch = null;
-            // Once it has returned, the dispatch has handed its notice send to the tap.
-            if (!overrun.Join(Budget))
+            release?.Invoke();
+            if (s_overrunDispatch is { } overrun)
             {
-                dispatchOverran = true;
-                stillRunning.Add("the dispatch that overran its budget has not returned");
+                s_overrunDispatch = null;
+                // Once it has returned, the dispatch has handed its notice send to the tap.
+                if (!overrun.Join(Budget))
+                {
+                    dispatchOverran = true;
+                    stillRunning.Add("the dispatch that overran its budget has not returned");
+                }
+            }
+            FakeShellHost.AutoCompleteHostCall = true;
+            // Complete every call still open, as the shell would once the user answers. A call
+            // that already completed answers rc 1, which is benign here.
+            foreach (var call in FakeShellHost.HostCalls())
+                NativeShellBridge.CompleteHostCall(call.RequestId, 0, null);
+            Task[] snapshot;
+            lock (pending) snapshot = pending.ToArray();
+            if (WaitBounded(snapshot, "pending dispatch Task(s)") is { } running)
+                stillRunning.Add(running);
+            // After the pending Tasks: one that faulted only once its call was answered above
+            // sends its notice now, and the send must land in this fact.
+            try { WaitForNoticeSends(); }
+            catch (TimeoutException ex) { stillRunning.Add(ex.Message); }
+        }
+        finally
+        {
+            try
+            {
+                // Then answer what those sends began.
+                foreach (var call in FakeShellHost.HostCalls())
+                    NativeShellBridge.CompleteHostCall(call.RequestId, 0, null);
+            }
+            finally
+            {
+                Exports.PendingDispatchObserver = previousObserver;
+                try
+                {
+                    // A dispatch still running holds the render thread, and a dispose would wait
+                    // on it with no bound. Abandon the session instead, as the BackHoldProbe fact
+                    // does.
+                    if (dispatchOverran)
+                        HostSession.AbandonForTests();
+                    else
+                        HostSession.ResetForTests();
+                }
+                finally
+                {
+                    NativeShellBridge.ResetForTests();
+                }
             }
         }
-        FakeShellHost.AutoCompleteHostCall = true;
-        // Complete every call still open, as the shell would once the user answers. A call
-        // that already completed answers rc 1, which is benign here.
-        foreach (var call in FakeShellHost.HostCalls())
-            NativeShellBridge.CompleteHostCall(call.RequestId, 0, null);
-        Task[] snapshot;
-        lock (pending) snapshot = pending.ToArray();
-        if (WaitBounded(snapshot, "pending dispatch Task(s)") is { } running)
-            stillRunning.Add(running);
-        // After the pending Tasks: one that faulted only once its call was answered above sends
-        // its notice now, and the send must land in this fact. Then answer what it began.
-        try { WaitForNoticeSends(); }
-        catch (TimeoutException ex) { stillRunning.Add(ex.Message); }
-        foreach (var call in FakeShellHost.HostCalls())
-            NativeShellBridge.CompleteHostCall(call.RequestId, 0, null);
-        Exports.PendingDispatchObserver = previousObserver;
-        // A dispatch still running holds the render thread, and a dispose would wait on it with
-        // no bound. Abandon the session instead, as the BackHoldProbe fact does.
-        if (dispatchOverran)
-            HostSession.AbandonForTests();
-        else
-            HostSession.ResetForTests();
-        NativeShellBridge.ResetForTests();
         if (stillRunning.Count > 0)
             throw new TimeoutException($"each of TearDown's waits was bounded by {Budget.TotalSeconds:0} s, and these were still running: "
                 + string.Join("; ", stillRunning) + ". One can still send a late FaultNotice into the next fact (#564).");
