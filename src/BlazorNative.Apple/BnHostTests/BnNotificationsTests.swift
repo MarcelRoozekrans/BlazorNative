@@ -566,9 +566,9 @@ final class BnNotificationsTests: BnHostTestCase {
     // schedule that moment is after the poll for Granted ends, so a passing schedule,
     // which completes Granted only once the add has completed, shows its completion and
     // latency. A schedule that fails the poll prints at the same moment, with or without
-    // a completion. For a show the moment comes at Granted, before the add can complete,
-    // so a passing show's trace usually reads "no completion yet" with no latency; the
-    // callback can still land first, so the trace is a snapshot that may show either state.
+    // a completion. For a show the moment is after the poll for Granted ends, and a show
+    // does not wait for the add, so the callback may or may not have landed by then: the
+    // trace is a snapshot that may show either state, with or without a latency.
     //
     // What the add waits on, kept as history: lane run 40624968569 showed that the
     // center completes an IMMEDIATE request's add only after the app has answered
@@ -588,8 +588,9 @@ final class BnNotificationsTests: BnHostTestCase {
         return String(444_000 + notificationIdSeq)
     }
 
-    /// The add traces, as one line, also logged. A show's trace is a snapshot taken at
-    /// Granted. The add's callback can land before it is read, so it may show either state.
+    /// The add traces, as one line, also logged. A show's trace is a snapshot taken
+    /// after the poll for Granted ends. The add's callback may or may not have landed by
+    /// then, so it may show either state.
     private func diagnose(_ what: String, observed: String) -> String {
         let traces = BnNotifications.addTracesForTest().map(\.summary)
         let line = "[#444] \(what): \(observed); adds [\(traces.joined(separator: "; "))]"
