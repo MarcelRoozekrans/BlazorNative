@@ -11,13 +11,14 @@
 # Allowlist line: "Class.method <max-instances>  # reason" (see .github/android-recreating-tests.txt).
 # A line with a missing or non-numeric max fails the script, and so does a missing allowlist.
 #
+# Exit 1 when logcats exist but none holds a MainActivity lifecycle record, for the same reason.
 # Exit 1 when no logcat is found: a lane that stopped capturing logcats must not read as green.
 # Limit: a test with no per-test logcat is unchecked (273 files for 280 tests on a green run,
 # 2026-12-03).
 set -u
 
 check() {
-  local root=$1 allow=$2 files=() f base cls name key hashes n failed=0 checked=0
+  local root=$1 allow=$2 files=() f base cls name key hashes n failed=0 checked=0 seen=0
   [ -r "$allow" ] || { echo "::error::no allowlist at $allow (#582)" >&2; return 1; }
   while IFS= read -r f; do files+=("$f"); done < <(find "$root" -type f -name 'logcat-*.txt' 2>/dev/null | sort)
   local line key2 max rest bad=0 lineno=0
@@ -43,6 +44,7 @@ check() {
     hashes=$(grep -o 'MainActivity@[0-9a-fA-F]* in: PRE_ON_CREATE' "$f" | grep -o '@[0-9a-fA-F]*' | sort -u | tr '\n' ' ')
     n=$(printf '%s' "$hashes" | wc -w | tr -d ' ')
     checked=$((checked + 1))
+    [ "$n" -ge 1 ] && seen=$((seen + 1))
     [ "$n" -le 1 ] && continue
     max=$(tr -d '\r' < "$allow" | sed -e 's/[[:space:]]*#.*$//' | awk -v k="$key" '$1 == k { print $2; exit }')
     if [ -n "$max" ]; then
@@ -55,6 +57,12 @@ check() {
     failed=1
   done
   [ "$failed" -eq 0 ] || return 1
+  # Logcats that exist but hold no lifecycle record at all mean the capture broke, not that
+  # nothing relaunched. A zero-record file stays valid when another file has a record.
+  if [ "$seen" -eq 0 ]; then
+    echo "::error::$checked logcat(s) under $root hold no MainActivity lifecycle record (#582)" >&2
+    return 1
+  fi
   echo "relaunch check: $checked logcat(s) checked, no unexplained relaunch"
 }
 
@@ -81,6 +89,10 @@ self_test() {
   printf 'RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame 2\r\n' > "$allow.crlf"
   expect listed-crlf 0 "$fx/listed" "relaunch check: 1 logcat(s) checked" "$allow.crlf"
   expect empty 1 "$fx/empty" 'no per-test logcat under'
+  # Logcats with no lifecycle record at all are a broken capture, not a clean run.
+  expect no-records 1 "$fx/no-records" 'hold no MainActivity lifecycle record'
+  # A zero-record file beside one with a record is valid.
+  expect some-records 0 "$fx/some-records" 'relaunch check: 2 logcat(s) checked'
   # A line with no max must fail the script, not read as an entry with no limit.
   printf 'X.y\n' > "$allow.malformed"
   expect malformed 1 "$fx/listed" "needs 'Class.method <max-instances>'" "$allow.malformed"
