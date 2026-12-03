@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3130 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3136 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2423,7 +2423,8 @@ jobs:
       # 3110 -> 3112 (19.5 Task 3 review, +1 fact on each of two target frameworks, 2026-12-02): Runtime 1371 -> 1372, measured with dotnet test of the solution on net10.0 and net11.0. StrictParkingEdgeTests +1 for #593: a non-binding fault from a child's SetParametersAsync parks, so its batch is delivered before the fault surfaces.
       # 3112 -> 3116 (19.5 final fix wave, +2 facts on each of two target frameworks, 2026-12-02): Runtime 1372 -> 1374, measured with dotnet test of the solution on net10.0 and net11.0. StrictBindingAbortTests +1 for #593 and #164: a strict binding fault with nothing parked aborts its batch with no frame. StrictDrainedFramesFaultTests +1 for #593: a drained Frames subscriber fault behind a parked fault is logged once.
       # 3116 -> 3130 (19.5 CodeRabbit rounds, +7 facts on each of two target frameworks, 2026-12-02): Runtime 1374 -> 1381, measured with dotnet test of the solution on net10.0 and net11.0. StrictFailedMountTests +7 for #593: a mount whose first render faults removes the root it delivered, through HostSession, a direct mount and MountAsync, retires its root after a #164 abort in strict and production mode without sending a node patch, logs a fault of its own removal once, and still delivers its removal behind a pending Frames subscriber fault.
-      - name: .NET tests (assert 3130 passed / 0 skipped)
+      # 3130 -> 3136 (19.5 CodeRabbit round 3, +3 test cases on each of two target frameworks, 2026-12-03): Runtime 1381 -> 1384, measured with dotnet test of the solution on net10.0 and net11.0. DroppedBatchDisposedViewsTests +3 for #593: a failed mount whose re-render a #164 abort dropped leaves no view on the host, in strict and production mode, and the next frame after a dropped batch removes only the views of the components it disposed, ahead of its creates.
+      - name: .NET tests (assert 3136 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2441,8 +2442,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3130 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3130 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3136 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3136 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It
