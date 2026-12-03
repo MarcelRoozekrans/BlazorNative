@@ -17,6 +17,9 @@ namespace BlazorNative.Runtime.Tests;
 //   - A file that declares several classes: the method is matched against the whole file, so
 //     a method that belongs to another class in the same file satisfies the entry. Not handled.
 //   - The max-instances field, and the reason text; only the first field is read.
+//   - An entry with a space in it. Both this parser and scripts/android-relaunch-check.sh split
+//     a line on whitespace, so an entry cannot name a backticked method whose name has spaces;
+//     such a test cannot be allowlisted at all.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// <summary>The relaunch allowlist has no stale entries.</summary>
@@ -71,7 +74,7 @@ public sealed class AndroidRecreatingTestsDriftTests
     {
         string[] files =
         [
-            "class AAndroidTest {\n  @Test fun renamed_method() {}\n  @Test fun `a backticked name`() {}\n  @Test fun kept() {}\n}",
+            "class AAndroidTest {\n  @Test fun renamed_method() {}\n  @Test fun `kept_ticked`() {}\n  @Test fun kept() {}\n}",
             "class BAndroidTest {\n  @Test fun on_another_class() {}\n}",
         ];
 
@@ -79,7 +82,7 @@ public sealed class AndroidRecreatingTestsDriftTests
         [
             "AAndroidTest.old_method",
             "AAndroidTest.kept",
-            "AAndroidTest.a backticked name",
+            "AAndroidTest.kept_ticked",
             "BAndroidTest.kept",
             "MissingClass.kept",
         ], files);
