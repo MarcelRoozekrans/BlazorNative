@@ -7,8 +7,9 @@
 # Finds logcat-<pkg.Class>-<method>.txt recursively under <logcat-root>, derives Class.method
 # (simple class name) from each file name, and counts the distinct
 # "MainActivity@<hex> in: PRE_ON_CREATE" instances in it. A test on more than one instance fails
-# unless <allowlist> lists it (format documented in .github/android-recreating-tests.txt).
-# A listed test is never failed, whatever its count.
+# unless <allowlist> lists it; a listed test fails when its count exceeds its allowlisted max.
+# Allowlist line: "Class.method <max-instances>  # reason" (see .github/android-recreating-tests.txt).
+# A line with a missing or non-numeric max fails the script.
 #
 # Exit 1 when no logcat is found: a lane that stopped capturing logcats must not read as green.
 # Limit: a test with no per-test logcat is unchecked (273 files for 280 tests on a green run,
@@ -18,6 +19,18 @@ set -u
 check() {
   local root=$1 allow=$2 files=() f base cls name key hashes n failed=0 checked=0
   while IFS= read -r f; do files+=("$f"); done < <(find "$root" -type f -name 'logcat-*.txt' 2>/dev/null | sort)
+  local line key2 max rest bad=0 lineno=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    line=$(printf '%s' "$line" | sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    [ -z "$line" ] && continue
+    set -- $line
+    if [ "$#" -ne 2 ] || ! printf '%s' "$2" | grep -Eq '^[0-9]+$'; then
+      echo "::error::$allow line $lineno needs 'Class.method <max-instances>': $line (#582)" >&2
+      bad=1
+    fi
+  done < "$allow"
+  [ "$bad" -eq 0 ] || return 1
   if [ "${#files[@]}" -eq 0 ]; then
     echo "::error::no per-test logcat under $root (#582)" >&2
     return 1
@@ -30,7 +43,11 @@ check() {
     n=$(printf '%s' "$hashes" | wc -w | tr -d ' ')
     checked=$((checked + 1))
     [ "$n" -le 1 ] && continue
-    if sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$allow" | grep -Fxq -- "$key"; then
+    max=$(sed -e 's/[[:space:]]*#.*$//' "$allow" | awk -v k="$key" '$1 == k { print $2; exit }')
+    if [ -n "$max" ]; then
+      if [ "$n" -le "$max" ]; then continue; fi
+      echo "::error::$key ran on $n MainActivity instances, more than its allowlisted $max: ${hashes% } (#582)" >&2
+      failed=1
       continue
     fi
     echo "::error::$key ran on $n MainActivity instances: ${hashes% } (#582)" >&2
@@ -45,7 +62,8 @@ self_test() {
   here=$(cd "$(dirname "$0")" && pwd)
   fx=$here/android-relaunch-check-fixtures
   allow=$(mktemp)
-  echo 'RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame # fixture' > "$allow"
+  printf '%s\n' 'RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame 2  # fixture' \
+    'RecreationAndroidTest.a_recreated_activity_on_an_unrouted_page_keeps_that_page 2  # fixture' > "$allow"
   expect() { # name expected-rc root [required-output]
     local o r
     o=$(check "$3" "$allow" 2>&1); r=$?
@@ -57,6 +75,7 @@ self_test() {
   }
   expect two-hashes 1 "$fx/two-hashes" '::error::BnDeepLinkVectorTest.everyVector_parsesToTheSharedExpectation ran on 2 MainActivity instances'
   expect listed 0 "$fx/listed"
+  expect listed-three 1 "$fx/listed-three" 'more than its allowlisted 2'
   expect empty 1 "$fx/empty" 'no per-test logcat under'
   rm -f "$allow"
   [ "$rc" -eq 0 ] && echo "self-test passed"

@@ -1213,6 +1213,7 @@ jobs:
       # test to the allowlist only with a reason, recorded beside its line. The self-test runs
       # first, so a broken checker cannot read as a clean lane.
       - name: Self-test the relaunch check
+        if: always()
         shell: bash
         run: bash scripts/android-relaunch-check.sh --self-test
 
