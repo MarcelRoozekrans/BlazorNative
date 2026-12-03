@@ -57,8 +57,14 @@
    - **I1-161-ARM**, the reconstructed 16.1 red, enters `BnFaultNoticeTests.swift:119`, which 16.6 listed as entered by no row.
    - **A14 still keeps the hold** after #575 changed `BackHoldProbe.Hold`.
    - **Method, reusable:** a `plan` job feeds a matrix from `scratch/matrix.json`. There are three Swift jobs, each running `scratch/loop.sh`: `BASE`, then apply, `xcodebuild test -only-testing`, revert. Each .NET mutant gets its own job, with the patch applied before the publish.
-6. **Next is Task 13**, re-run what a late edit staled. Task 12 changed only the record and the plan, so check whether any edit since each route's reds touched a subject or test file. Then Task 14 closes the phase.
-7. **Standing rules:**
+6. **Task 13 is done** (`d14caf5b`): record §4.15. No commit after any route's reds touched `src`, `tests`, `templates`, `.github` or `scripts`, so nothing was re-staled or re-run.
+7. **Task 14 Steps 1 and 2 are done** (`074ecb6e`):
+   - **Survivors, owner ruled fix in 19.6:** N13 is an equivalent mutant, proved by reading (record §4.16). E20 is closed by a new pin, `SlowHandlerFrameworkKeyTests`, red under E20 and under its own anchor mutants. The .NET count is 3150 → 3152 in `ci.yml` and the README.
+   - **Reds the re-run cells still owed:** record §4.17. Task 9 had run only the #562 site mutants of `:611` and `:612`, and skipped cited reds in `:553`, `:595`, `:617` and `:618`. All now run, all red, no survivor.
+   - **Register:** every re-run cell cites its 19.6 red, no `Stale, named in 18.11` text is left, and five rows were added for 19.6's new pins.
+   - **#717 remainder:** six cells, posted on #717 and accepted by the owner (comments 7392495574 and 7392503803). The cells link the list.
+8. **Next: Task 14 Step 3.** Wait for every lane on the final head at attempt 1 (compare `headSha`), check `reviewDecision` and unresolved threads, mark #768 ready, request `@coderabbitai review` once, handle its findings. The PR body lists #711, #582, #716, #717, #562 and #765 as "to be closed". Then Step 4 after the owner merges.
+9. **Standing rules:**
    - No Claude signature, no `Co-Authored-By` trailer and no session link.
    - No closing keywords. The PR body says "to be closed".
    - Ask with AskUserQuestion, with one option marked (Recommended).
