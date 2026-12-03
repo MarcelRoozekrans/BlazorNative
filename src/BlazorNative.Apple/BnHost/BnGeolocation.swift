@@ -151,9 +151,10 @@ final class BnGeolocation: NSObject, CLLocationManagerDelegate {
             }
             // #765: a callback that ran on main before this hop has already answered the
             // request; answering again would hand .NET the same id twice. See
-            // `unansweredRequestIds`. CoreLocation calls the delegate on the thread that
-            // created the manager, which is main (`ensureManager` runs only in main work),
-            // so no callback runs between this check and the answer below.
+            // `unansweredRequestIds`. That no callback runs between this check and the
+            // answer below rests on two things no repo test pins: Apple's contract that
+            // CLLocationManager calls its delegate on the thread that created it, and
+            // `ensureManager` being called only from main-queue work, so that thread is main.
             guard self.isUnanswered(requestId) else { return }
             let status = self.currentAuthorizationStatus()
             switch status {

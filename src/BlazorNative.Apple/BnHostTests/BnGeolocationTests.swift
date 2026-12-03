@@ -280,7 +280,9 @@ final class BnGeolocationTests: BnHostTestCase {
         bridge.geolocation.fireAuthorizationChangeForTest(.denied) // answers 70; the status now reads .denied
         XCTAssertEqual(captured.map({ $0.id }), [70], "the denial callback did not answer request 70")
 
-        drainMainQueue() // the held hop runs now, and reads .denied
+        // The held hop runs now, and reads .denied. The hop holds the handler weakly, so the
+        // bridge must outlive the drain whatever the optimiser does with its lifetime.
+        withExtendedLifetime(bridge) { drainMainQueue() }
         XCTAssertEqual(captured.count, 1,
                        "#765: begin's main hop answered request 70 again after the denial callback had "
                         + "answered it, so .NET gets the id twice and answers the second rc 1. Captured \(captured)")
@@ -295,7 +297,7 @@ final class BnGeolocationTests: BnHostTestCase {
 
         beginOffMain(bridge, 71)
         XCTAssertTrue(captured.isEmpty, "the hop ran before the drain, so this control does not test the queued hop")
-        drainMainQueue()
+        withExtendedLifetime(bridge) { drainMainQueue() }
         XCTAssertEqual(captured.map({ $0.id }), [71], "#765 control: begin's hop no longer answers its own request")
         XCTAssertEqual(captured.map({ $0.status }), [BnHostCallStatus.deniedPermanently])
     }
@@ -311,7 +313,7 @@ final class BnGeolocationTests: BnHostTestCase {
         beginOffMain(bridge, 72)
         beginOffMain(bridge, 73) // overwrites the slot before 72's hop runs
         XCTAssertTrue(captured.isEmpty, "a hop ran before the drain, so this control does not test queued hops")
-        drainMainQueue()
+        withExtendedLifetime(bridge) { drainMainQueue() }
         XCTAssertEqual(captured.map({ $0.id }), [72, 73],
                        "#765 control: each queued hop must answer its own request once")
     }
