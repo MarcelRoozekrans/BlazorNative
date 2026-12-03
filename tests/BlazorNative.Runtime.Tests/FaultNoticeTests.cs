@@ -184,13 +184,23 @@ public sealed class FaultNoticeTests
     /// has handed on and <see cref="WaitForNoticeSends"/> has not yet seen complete.</summary>
     private static readonly List<Task> s_noticeSends = [];
 
+    /// <summary>Refuses a thread-pool thread (#711): a notice wait sleep-polls for a send whose
+    /// path crosses the pool, so on a pool thread it would hold a thread its own notice needs.</summary>
+    internal static void ThrowIfOnPool(string helper)
+    {
+        if (Thread.CurrentThread.IsThreadPoolThread)
+            throw new InvalidOperationException(
+                $"{helper} must not run on a thread-pool thread: it blocks on a FaultNotice whose send needs the pool. Run the fact through OffPool.Run (#711).");
+    }
+
     /// <summary>Waits, bounded by <see cref="Budget"/> and without a pool thread, until every
     /// recorded FaultNotice send has completed, so its notice is in the fake's log. A send whose
     /// task is complete has begun its host call, because SendNotice begins it synchronously.
     /// Throws a <see cref="TimeoutException"/> naming the sends still running when the budget
     /// runs out (18.9, #564).</summary>
-    private static void WaitForNoticeSends()
+    internal static void WaitForNoticeSends()
     {
+        ThrowIfOnPool(nameof(WaitForNoticeSends));
         Task[] sends;
         lock (s_noticeSends) sends = s_noticeSends.Where(t => !t.IsCompleted).ToArray();
         s_waitingForNoticeSends?.Invoke(sends.Length);
@@ -201,8 +211,9 @@ public sealed class FaultNoticeTests
                 + $"{Budget.TotalSeconds:0} s, so a notice can still land in the next fact (#564)");
     }
 
-    private static bool WaitUntil(Func<bool> condition, TimeSpan budget)
+    internal static bool WaitUntil(Func<bool> condition, TimeSpan budget)
     {
+        ThrowIfOnPool(nameof(WaitUntil));
         var sw = Stopwatch.StartNew();
         while (sw.Elapsed < budget)
         {
@@ -380,7 +391,7 @@ public sealed class FaultNoticeTests
     });
 
     [Fact]
-    public void ASynchronousFault_IsRc2_AndSendsNoFaultNotice()
+    public Task ASynchronousFault_IsRc2_AndSendsNoFaultNotice() => OffPool.Run(() =>
     {
         // The other branch. A synchronous fault before the handler began a host call or a
         // fetch is the export's own rc 2, and a notice as well would report one fault twice.
@@ -404,7 +415,7 @@ public sealed class FaultNoticeTests
             HostSession.ResetForTests();
             NativeShellBridge.ResetForTests();
         }
-    }
+    });
 
     // ── The reserved host events, back and navigate ─────────────────────────
 
@@ -691,7 +702,7 @@ public sealed class FaultNoticeTests
     }
 
     [Fact]
-    public void TheBackHoldProbe_HoldsTheRenderThread_AndTheShellsAnswerReleasesIt()
+    public Task TheBackHoldProbe_HoldsTheRenderThread_AndTheShellsAnswerReleasesIt() => OffPool.Run(() =>
     {
         // Guards that BackHoldProbe holds the render thread on an asynchronously answered camera
         // call and releases when the shell answers. The probe starts the capture on the pool, so
@@ -781,7 +792,7 @@ public sealed class FaultNoticeTests
                 HostSession.AbandonForTests();
             NativeShellBridge.ResetForTests();
         }
-    }
+    });
 
     private sealed class InitAwaitMountProbe : ComponentBase
     {
@@ -1455,7 +1466,7 @@ public sealed class FaultNoticeTests
     }
 
     [Fact]
-    public void TheReRenderAfterAnInlineHandlerCompletes_IsItsOwnDispatchs()
+    public Task TheReRenderAfterAnInlineHandlerCompletes_IsItsOwnDispatchs() => OffPool.Run(() =>
     {
         // A's handler completes inside B's window, and ComponentBase queues its after-handler
         // re-render there. B's batch renders it after A's handler Task has completed, so A's
@@ -1503,7 +1514,7 @@ public sealed class FaultNoticeTests
                 $"the FaultNotice carried '{notices[0]["message"]}', not a-after-render: A's notice does not carry the fault in Blazor's re-render after A's handler.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
     public void ATaggedReRendersFault_LeavesTheWindowsOwnFault_Rc2()
@@ -2040,7 +2051,7 @@ public sealed class FaultNoticeTests
     }
 
     [Fact]
-    public void ADispatchPastItsBudget_LeavesTheNextFactOnlyItsOwnNotice_AndRestoresItsObserver()
+    public Task ADispatchPastItsBudget_LeavesTheNextFactOnlyItsOwnNotice_AndRestoresItsObserver() => OffPool.Run(() =>
     {
         // One dispatch is forced past ExportBudget: its handler begins a host call, then waits on
         // a gate in its synchronous part, then throws. That fault is a FaultNotice, sent from the
@@ -2094,7 +2105,7 @@ public sealed class FaultNoticeTests
             lateReader?.Join(Budget);
             Exports.PendingDispatchObserver = outer;
         }
-    }
+    });
 
     [Fact]
     public void ADispatchPastItsBudget_WhoseNoticeIsSlowToBegin_StillLeavesTheNextFactOnlyItsOwnNotice()

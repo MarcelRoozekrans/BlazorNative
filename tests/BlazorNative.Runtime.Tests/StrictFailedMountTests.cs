@@ -124,7 +124,7 @@ public sealed class StrictFailedMountTests
     }
 
     [Fact]
-    public async Task AFailedStrictMountAsync_RemovesWhatItDelivered()
+    public Task AFailedStrictMountAsync_RemovesWhatItDelivered() => OffPool.Run(() =>
     {
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
@@ -135,7 +135,7 @@ public sealed class StrictFailedMountTests
             FailHost.Reset();
             FailChild.ThrowOnRender = true;
 
-            Exception? thrown = await Record.ExceptionAsync(() => renderer.MountAsync<FailHost>());
+            Exception? thrown = Record.Exception(() => renderer.MountAsync<FailHost>().GetAwaiter().GetResult());
 
             Assert.True(thrown is not null && Chain(thrown).Any(e => e.Message == FailChild.Message),
                 $"MountAsync did not surface its child's render fault: {thrown}");
@@ -147,13 +147,13 @@ public sealed class StrictFailedMountTests
 
             int before;
             lock (frames) before = frames.Count;
-            await renderer.Dispatcher.InvokeAsync(failed.Refresh);
+            renderer.Dispatcher.InvokeAsync(failed.Refresh).GetAwaiter().GetResult();
             int sent;
             lock (frames) sent = frames.Count - before;
             Assert.True(sent == 0, $"a refresh of the failed root sent {sent} frame(s): the root is still live.");
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
     public void ABindingAbortInAMount_RemovesNothing_AndSendsNoNodePatch() => BindingAbortInAMount(strict: true);
