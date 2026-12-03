@@ -4,7 +4,7 @@
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
 **Phase:** 19.6, CI and pin hygiene (#711, #582, #716, #717, #562, plus #765), `[status: active]`.
 - Design: `docs/superpowers/specs/2026-12-03-phase-19.6-design.md`, approved.
-- Plan: `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`, approved by the owner on 2026-12-03. Tasks 1–8 are ticked.
+- Plan: `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`, approved by the owner on 2026-12-03. Tasks 1–9 are ticked.
 - Record: `docs/plans/2026-12-03-phase-19.6-record.md`.
 
 **Branch:** `feat/19.6-ci-and-pin-hygiene`. Draft PR **#768**, retitled `fix: phase 19.6 CI and pin hygiene`, the format that pr-title and footer-check need. Another worktree may hold the branch. If so, work on a local alias and push with `git push origin HEAD:feat/19.6-ci-and-pin-hygiene`.
@@ -36,9 +36,14 @@
 
 ## Recommended Next Step
 
-1. **Task 8 is done** (`5a125218`): record §4 holds the red worklist, 79 cells to re-run (36 #717, 37 #711, 6 staled by Stage 1) and 6 remainder (`:555`, `:556`, `:557`, `:558`, `:559`, `:621`). Rows by route: .NET 49, JVM 8, Android 6, iOS 9. The owner ruled on 2026-12-03: `:568`, `:591` and `:595` re-run, and the six Stage-1-staled cells (`:606`, `:611`, `:612`, `:636`, `:637`, `:639`) are in. `OffPool.cs` stales nothing (doc-comment only). Row A5 should pick an allowlist entry other than the `old_pages_frame` one, so it does not also red the drift test.
-2. **Next is Task 9, .NET reds** (§4.5 .NET rows): sonnet subagent, about 15 rows per chunk, one after another, never parallel. One `dotnet test` at a time as a direct command. Commit per chunk, then a fresh session for Task 10 JVM.
-3. **Then:** Task 10 JVM, Task 11 Android, Task 12 iOS, Task 13 re-stale check, Task 14 closing. Fresh session at each route boundary.
+1. **Task 8 was done** (`5a125218`): record §4 holds the red worklist, 79 cells to re-run (36 #717, 37 #711, 6 staled by Stage 1) and 6 remainder (`:555`, `:556`, `:557`, `:558`, `:559`, `:621`). Rows by route: .NET 49, JVM 8, Android 6, iOS 9. The owner ruled on 2026-12-03: `:568`, `:591` and `:595` re-run, and the six Stage-1-staled cells (`:606`, `:611`, `:612`, `:636`, `:637`, `:639`) are in. `OffPool.cs` stales nothing (doc-comment only). Row A5 should pick an allowlist entry other than the `old_pages_frame` one, so it does not also red the drift test.
+2. **Task 9 is done** (`21de1966`): record §4.8 to §4.11 hold the .NET reds, all 49 rows (N1 to N49), in four commits. Every row reds. Findings for Task 14 and the owner, all in the sections:
+   - **Stale register text, red found by a nearest equivalent:** N10 (`Done` removal alone is green; `FinishWhenSettled` also marks it), 16.7 M7 (`BackHoldProbe` guard green at HEAD; the mount guard still reds at `NativeRenderer.cs:282`), 17.1 N1 (reds at `TearDown`'s `:187`, not the anchor `:674`), p3 alone (green since 19.5; reds only as p3+), 18.1-S3.
+   - **Survivors:** N13's `SendBackState` try/catch removal (18 facts green, maybe equivalent, unproven), N15 E20 (no fact separates a per-call-site key from a per-instance one), N19 F1 (equivalent per its cell).
+   - **Not reproducible or not run:** 17.5 M1 and 18.8 G-M1 (600 s sleeper), 17.3 M5 to M7 (no recorded mutation), 16.7 M9 to M14 (not in N28's filter), mutants whose target is gone.
+   - Task 9 Steps 2 and 3 are covered by N39, N40 and N44, all red at the expected lines.
+   - Decide in Task 14 whether the survivors and stale texts become register edits or a filed issue.
+3. **Next is Task 10, JVM** (§4.5 JVM rows J1 to J8, controller-driven on scratch refs `scratch/19.6-jvm-N`). Then Task 11 Android, Task 12 iOS, Task 13 re-stale check, Task 14 closing. Fresh session at each route boundary.
 4. **Standing rules:**
    - No Claude signature, no `Co-Authored-By` trailer and no session link.
    - No closing keywords. The PR body says "to be closed".
