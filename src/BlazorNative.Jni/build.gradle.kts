@@ -130,7 +130,7 @@ dependencies {
     // lifecycle-runtime 2.10.0, whose published constraints align every lifecycle
     // artifact to 2.10.0. That was read from the published Gradle module metadata, not
     // from a Gradle dependency report, so "changes no resolved version" is inferred.
-    implementation("androidx.lifecycle:lifecycle-viewmodel:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.1")
 
     // Kotlin stdlib
     implementation(kotlin("stdlib-jdk8", kotlinVersion))
