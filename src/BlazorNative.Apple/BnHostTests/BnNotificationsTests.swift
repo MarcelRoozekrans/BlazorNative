@@ -557,11 +557,12 @@ final class BnNotificationsTests: BnHostTestCase {
     // Since 18.10 a show completes Granted once its request is handed to the center, so
     // nothing here waits on the center's add; the held-presentation pin
     // (testShowCompletesGrantedWhilePresentationIsHeld) is the proof. The add trace
-    // stays as history and as a diagnosis aid: it says whether the center ever called
-    // back, with what error, and whether the handler was alive to route it (true for schedule only; a show
-    // prints n/a). A passing show logs the same line, but that trace is a snapshot taken
-    // at Granted, before the add can complete, so it reads "no completion yet" and no
-    // latency is recorded for a passing show.
+    // stays as history and as a diagnosis aid: it records, as of the moment it is
+    // printed, whether the center has called back, with what error, and whether the
+    // handler was alive to route it (true for schedule only; a show prints n/a). For a
+    // schedule that moment comes after the add completes. For a show it comes at
+    // Granted, before the add can complete, so a passing show's trace reads "no
+    // completion yet" and no latency is recorded for it.
     //
     // What the add waits on, kept as history: lane run 40624968569 showed that the
     // center completes an IMMEDIATE request's add only after the app has answered
