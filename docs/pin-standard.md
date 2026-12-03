@@ -710,6 +710,14 @@ restating it.
 Summary sub-clauses and sibling statements next to a redded statement are **not** graded. A phase
 may still record reds for them, and those reds stand; they are just not required.
 
+**Floors are not sites.** By owner ruling, 2026-12-03, stated in
+[the 19.6 design](superpowers/specs/2026-12-03-phase-19.6-design.md) "Owner decisions" item 2, an
+unlabelled anti-vacuity floor, such as `LogPrivacyDriftTests.cs:117`, `:152` and `:187`, is not a
+graded site. Those three are #562's numbers, on `d31e9989`; they are `:122`, `:157` and `:192` on
+`9bf9b12f`. A floor guards the walk under Rule 2, not a claim the test makes about its subject, and
+Rule 7's vacuity contrast, not a red, is what shows it is load-bearing. A floor that the test's own
+comment or message calls an anchor is a labelled anchor, and is graded as one.
+
 **2. The red standard, RS1.** Stated in [the 17.7 record](plans/2026-10-17-phase-17.7-record.md)
 §4 "Rulings" and ratified by the owner on 2026-10-21. A red is a run in which the site fails under
 one mutation of:

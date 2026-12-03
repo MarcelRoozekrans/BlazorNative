@@ -1143,11 +1143,16 @@ public sealed class FaultNoticeTests
             Assert.True(run.RcB == 2, $"rc was {run.RcB}: B faulted in its own synchronous part after completing the gate, "
                 + "and that fault must be its rc 2, not lost behind A's.");
             Assert.True(WaitUntil(() => Notices().Count > 0, Budget), "no FaultNotice for A's fault.");
+            WaitForNoticeSends();
             var notices = Notices().Select(n => NativeShellBridge.ParseFlatJsonObject(n.Args)).ToList();
-            var single = Assert.Single(notices);
+            // 19.6 (#562): this count carries "B's own fault is not sent as a notice". A separate
+            // check for b-own among the notices could only fail after this count had already failed.
+            Assert.True(notices.Count == 1, $"{notices.Count} FaultNotices were sent, not one, with messages "
+                + $"[{string.Join(", ", notices.Select(n => n["message"]))}]: only A's fault is late, and B's own "
+                + "fault is its rc 2, not a notice.");
+            var single = notices[0];
             Assert.Equal(run.HandlerA.ToString(CultureInfo.InvariantCulture), single["handlerId"]);
             Assert.Equal("a-late", single["message"]);
-            Assert.DoesNotContain(notices, n => n["message"] == "b-own");
         }
         finally { TearDown(run.Pending, run.Previous); }
     }
