@@ -190,8 +190,8 @@ public sealed class FaultNoticeTests
     /// <para>Its reach is limited: xUnit 2 runs synchronous facts on its own threads, not on
     /// pool threads, so the guard trips only for code that reaches the helper on a pool thread,
     /// such as an async fact resumed after an await or a body under Task.Run. A blocking
-    /// synchronous fact is not caught: the Step 5 read-through wrapped those, and nothing pins
-    /// it.</para></summary>
+    /// synchronous fact is not caught: each such fact is wrapped in OffPool.Run by hand (#711),
+    /// and nothing pins it.</para></summary>
     internal static void ThrowIfOnPool(string helper)
     {
         if (Thread.CurrentThread.IsThreadPoolThread)
