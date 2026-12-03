@@ -4,7 +4,7 @@
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
 **Phase:** 19.6, CI and pin hygiene (#711, #582, #716, #717, #562, plus #765), `[status: active]`.
 - Design: `docs/superpowers/specs/2026-12-03-phase-19.6-design.md`, approved.
-- Plan: `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`, approved by the owner on 2026-12-03. Tasks 1–11 are ticked.
+- Plan: `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`, approved by the owner on 2026-12-03. Tasks 1–12 are ticked.
 - Record: `docs/plans/2026-12-03-phase-19.6-record.md`.
 
 **Branch:** `feat/19.6-ci-and-pin-hygiene`. Draft PR **#768**, retitled `fix: phase 19.6 CI and pin hygiene`, the format that pr-title and footer-check need. Another worktree may hold the branch. If so, work on a local alias and push with `git push origin HEAD:feat/19.6-ci-and-pin-hygiene`.
@@ -51,8 +51,14 @@
    - **A2:** the four mutants that skip `afterAuth` leak the key's hold. The pin reds first, but the lane's JUnit XML keeps only the `@After` held-key failure; the pin's red is in the logcat.
    - **A6** also fails the `no-records` fixture. A3-S4 reds in `Poll.kt:105` only. §4.5 filed Q1 to Q3b under A3; they are A4's.
    - **Method, reusable for Task 12:** one scratch run with a matrix: `publish-so` per .NET mutant (patch applied before the publish), one emulator job per manifest running `scratch/loop.sh` (apply, filtered `connectedAndroidTest`, revert). Read the first red from the logcat's `TestRunner: failed` block, not the XML.
-5. **Next is Task 12, iOS** (§4.5 rows I1 to I9, `ios.yml` by `workflow_dispatch` on scratch refs, one run at a time). Then Task 13 re-stale check, Task 14 closing. Fresh session at each route boundary.
-6. **Standing rules:**
+5. **Task 12 is done** (`docs(19.6): iOS reds`): record §4.14 holds the iOS reds, I1 to I9, 34 mutants in one run, 47190255767, attempt 1, `headSha` checked. The scratch ref is deleted. Every row reds, and each expected green held: A11b, A14 and A16. Findings for Task 14, all in §4.14:
+   - **I4, stale register text:** 17.5 S1 reds 3 tests, not "6 in all". The cell `:623` and the 17.5 record miscounted.
+   - **I9-b reds both #765 controls**, not one. I9-a's red is at `:317`, not `:316`.
+   - **I1-161-ARM**, the reconstructed 16.1 red, enters `BnFaultNoticeTests.swift:119`, which 16.6 listed as entered by no row.
+   - **A14 still keeps the hold** after #575 changed `BackHoldProbe.Hold`.
+   - **Method, reusable:** a `plan` job feeds a matrix from `scratch/matrix.json`. There are three Swift jobs, each running `scratch/loop.sh`: `BASE`, then apply, `xcodebuild test -only-testing`, revert. Each .NET mutant gets its own job, with the patch applied before the publish.
+6. **Next is Task 13**, re-run what a late edit staled. Task 12 changed only the record and the plan, so check whether any edit since each route's reds touched a subject or test file. Then Task 14 closes the phase.
+7. **Standing rules:**
    - No Claude signature, no `Co-Authored-By` trailer and no session link.
    - No closing keywords. The PR body says "to be closed".
    - Ask with AskUserQuestion, with one option marked (Recommended).
