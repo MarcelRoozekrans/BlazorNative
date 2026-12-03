@@ -512,7 +512,11 @@ public sealed class NativeRenderer : BlazorRenderer
     /// build that fails after it updated the widget tree, the path of
     /// StrictParkingEdgeTests.AParkedFault_SurfacesWhenTheFrameBuildFails, can leave ids there
     /// the host never received. The removal may then send removes for them, which is harmless:
-    /// both shells treat a remove of an unknown id as a no-op.</para>
+    /// both shells treat a remove of an unknown id as a no-op. A re-render inside the mount, such
+    /// as one an OnAfterRender queues, can dispose a child and then be dropped by a #164 abort.
+    /// Blazor never reports that child again, so this unmount does not list it; the
+    /// <see cref="PruneDisposedComponents"/> at the head of the unmount's batch removes its views
+    /// instead. Pinned by DroppedBatchDisposedViewsTests.</para>
     /// <para><b>The original fault wins.</b> The caller rethrows the mount's fault unchanged. A
     /// fault the removal raises itself is logged once, under
     /// <see cref="FailedMountCleanupFaultLogLabel"/>, and dropped. The removal logs nothing
@@ -822,7 +826,7 @@ public sealed class NativeRenderer : BlazorRenderer
             // before pass 1, and inside the try, so a fault in the cleanup it runs is routed
             // like any other frame fault.
             if (_disposedComponentsMayLinger)
-                PruneDisposedComponents(batch);
+                PruneDisposedComponents(batch, ref patches);
 
             // Disposed components, pass 1 of 2 (Phase 7.2 — the ORDER is the
             // fix): emit their root-view RemoveNodePatches FIRST, before any
@@ -2651,8 +2655,20 @@ public sealed class NativeRenderer : BlazorRenderer
     /// ids again, so without this their type, tree
     /// buckets, event registrations and live-set entry would stay for the renderer's
     /// lifetime, whatever the component's type. The faulted path then ends in the same
-    /// bookkeeping state as the normal one. It does not recover the remove patches for the
-    /// component's views, which the faulted batch never delivered (#593). The call sites of the
+    /// bookkeeping state as the normal one.
+    ///
+    /// Since 19.5 (#593, CodeRabbit round 3) the prune also sends the removes the faulted batch
+    /// never delivered: a RemoveNode for each root-level view of every component it cleans up,
+    /// read from the component's tree bucket before the cleanup drops it. They go at the head of
+    /// this frame, before pass 1 and the diffs, because the cleanup trims the component's sibling
+    /// slot first and every later InsertIndex translates against that trimmed state, as pass 1's
+    /// comment explains. A view under the component's own elements leaves with its root-level
+    /// view. A view of a nested disposed component is removed by that component's own entry, or
+    /// with an ancestor, and a repeated or unknown id is a no-op on both shells. The bucket holds
+    /// only the component's own nodes, so no other root's view is touched. Without this, a failed
+    /// mount whose re-render a #164 abort dropped left a disposed top-level child on the host,
+    /// against <see cref="RemoveFailedRoot"/>'s safety property. Pinned by
+    /// DroppedBatchDisposedViewsTests. The call sites of the
     /// batch's disposed handler ids are not this method's job: a rethrow that drops a batch
     /// forgets them first, exactly, in <see cref="ForgetDroppedBatchHandlerCallSites"/>.
     ///
@@ -2664,7 +2680,7 @@ public sealed class NativeRenderer : BlazorRenderer
     /// Blazor has no overridable disposal hook, so this runs at the start of the next batch
     /// after any fault, outside the flow-change callback, since a lookup by component can call
     /// app code. Render thread only.</summary>
-    private void PruneDisposedComponents(BnRenderBatch batch)
+    private void PruneDisposedComponents(scoped BnRenderBatch batch, ref PooledList<RenderPatch> patches)
     {
         _disposedComponentsMayLinger = false;
         List<int>? dead = null;
@@ -2677,6 +2693,9 @@ public sealed class NativeRenderer : BlazorRenderer
             return;
         foreach (ref var disposedNow in batch.DisposedComponentIDs)
             dead.Remove(disposedNow);
+        var removed = new HashSet<int>();
+        foreach (int id in dead)
+            EmitDisposedComponentRemoves(id, ref patches, removed);
         foreach (int id in dead)
             CleanupDisposedComponent(id);
     }
