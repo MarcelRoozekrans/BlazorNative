@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..40f5d2d6 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -601,7 +601,7 @@ class BlazorNativeRuntime(
+         // waited out, within the same 5 s budget, so onFrame sees no frame after this returns.
+         // Not from inside a callback, which would wait for itself.
+         if (!insideCallback.get()) {
+-            while (callbacksInFlight.get() > 0 && System.nanoTime() < deadline) Thread.sleep(1)
++            while (callbacksInFlight.get() > 0 && System.nanoTime() < deadline) Thread.sleep(9_000) // #562 row 5
+         }
+         return drained
+     }
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..40f5d2d6 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -601,7 +601,7 @@ class BlazorNativeRuntime(
+         // waited out, within the same 5 s budget, so onFrame sees no frame after this returns.
+         // Not from inside a callback, which would wait for itself.
+         if (!insideCallback.get()) {
+-            while (callbacksInFlight.get() > 0 && System.nanoTime() < deadline) Thread.sleep(1)
++            while (callbacksInFlight.get() > 0 && System.nanoTime() < deadline) Thread.sleep(9_000) // #562 row 5
+         }
+         return drained
+     }

@@ -370,10 +370,9 @@ internal static unsafe class HostSession
     /// the fault still reaches stderr.</summary>
     internal static void Shutdown()
     {
-        (NativeRenderer? renderer, FrameGate? gate) = Detach();
-        CloseGateAndClearCallback(gate);
-        if (renderer is not null)
-            JoinRenderThread(renderer);
+        _ = Detach();
+        // J3-both: the frame-gate close and the render-thread join both lost; the pointer is still cleared
+        Volatile.Write(ref s_frameCallback, IntPtr.Zero);
     }
 
     /// <summary>Test-only: tears down the session singleton so "no session"

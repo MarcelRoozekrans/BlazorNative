@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..cfd6babc 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -209,7 +209,7 @@ class BlazorNativeRuntime(
+      * dispatch faulted (handler/re-render/frame delivery threw), rc 3 =
+      * malformed args (writer bug — should be impossible from this API).
+      */
+-    fun dispatchEvent(handlerId: Int, eventName: String, payload: String? = null) {
++    internal fun dispatchEvent(handlerId: Int, eventName: String, payload: String? = null) {
+         dispatchEvent(handlerId, eventName, payload, onComplete = {})
+     }
+ 
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..cfd6babc 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -209,7 +209,7 @@ class BlazorNativeRuntime(
+      * dispatch faulted (handler/re-render/frame delivery threw), rc 3 =
+      * malformed args (writer bug — should be impossible from this API).
+      */
+-    fun dispatchEvent(handlerId: Int, eventName: String, payload: String? = null) {
++    internal fun dispatchEvent(handlerId: Int, eventName: String, payload: String? = null) {
+         dispatchEvent(handlerId, eventName, payload, onComplete = {})
+     }
+ 

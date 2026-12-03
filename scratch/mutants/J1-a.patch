@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/ShellBridge.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
+index cbc2998e..b7787307 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
+@@ -366,7 +366,7 @@ class BridgeRegistrar(
+             // pushed later via BridgeHostCallCompleter (the fetchBegin shape).
+             val argsJson = argsJsonUtf8.getString(0, "UTF-8")
+             when (op) {
+-                HostCallOp.FAULT_NOTICE -> deliverFaultNotice(requestId, argsJson)
++                // J1-a: the BridgeRegistrar FaultNotice intercept disabled; op 5 falls through to the host's handlers
+                 HostCallOp.BACK_STATE -> deliverBackState(requestId, argsJson)
+                 HostCallOp.BACK_UNHANDLED -> deliverBackUnhandled(requestId)
+                 else -> handlers.hostCallBegin(requestId, op, argsJson)
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/ShellBridge.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
+index cbc2998e..b7787307 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/ShellBridge.kt
+@@ -366,7 +366,7 @@ class BridgeRegistrar(
+             // pushed later via BridgeHostCallCompleter (the fetchBegin shape).
+             val argsJson = argsJsonUtf8.getString(0, "UTF-8")
+             when (op) {
+-                HostCallOp.FAULT_NOTICE -> deliverFaultNotice(requestId, argsJson)
++                // J1-a: the BridgeRegistrar FaultNotice intercept disabled; op 5 falls through to the host's handlers
+                 HostCallOp.BACK_STATE -> deliverBackState(requestId, argsJson)
+                 HostCallOp.BACK_UNHANDLED -> deliverBackUnhandled(requestId)
+                 else -> handlers.hostCallBegin(requestId, op, argsJson)

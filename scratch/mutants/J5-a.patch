@@ -1,0 +1,58 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..0534ecc8 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -70,6 +70,7 @@ class BlazorNativeRuntime(
+     private val perfMark: ((String) -> Unit)? = null,
+ ) {
+     private val callback = object : NativeBindings.FrameCallback {
++        private val altFrameForMutation = java.util.concurrent.atomic.AtomicInteger(0) // J5-a
+         override fun invoke(frame: Pointer) {
+             callbacksInFlight.incrementAndGet()
+             insideCallback.set(true)
+@@ -86,7 +87,15 @@ class BlazorNativeRuntime(
+                 // NativeFrameAdapter.read copies everything (arena memory is
+                 // valid only during this invocation), so onFrame receives a
+                 // fully detached RenderFrame.
+-                onFrame(NativeFrameAdapter.read(frame))
++                val rf = NativeFrameAdapter.read(frame)
++                // J5-a: every other frame is delivered from a fresh thread
++                if (altFrameForMutation.getAndIncrement() % 2 == 1) {
++                    val fresh = Thread { onFrame(rf) }
++                    fresh.start()
++                    fresh.join()
++                } else {
++                    onFrame(rf)
++                }
+             } catch (t: Throwable) {
+                 onError("frame dropped (adapter/consumer threw)", t)
+             } finally {
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..0534ecc8 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -70,6 +70,7 @@ class BlazorNativeRuntime(
+     private val perfMark: ((String) -> Unit)? = null,
+ ) {
+     private val callback = object : NativeBindings.FrameCallback {
++        private val altFrameForMutation = java.util.concurrent.atomic.AtomicInteger(0) // J5-a
+         override fun invoke(frame: Pointer) {
+             callbacksInFlight.incrementAndGet()
+             insideCallback.set(true)
+@@ -86,7 +87,15 @@ class BlazorNativeRuntime(
+                 // NativeFrameAdapter.read copies everything (arena memory is
+                 // valid only during this invocation), so onFrame receives a
+                 // fully detached RenderFrame.
+-                onFrame(NativeFrameAdapter.read(frame))
++                val rf = NativeFrameAdapter.read(frame)
++                // J5-a: every other frame is delivered from a fresh thread
++                if (altFrameForMutation.getAndIncrement() % 2 == 1) {
++                    val fresh = Thread { onFrame(rf) }
++                    fresh.start()
++                    fresh.join()
++                } else {
++                    onFrame(rf)
++                }
+             } catch (t: Throwable) {
+                 onError("frame dropped (adapter/consumer threw)", t)
+             } finally {

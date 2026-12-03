@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..caa20a97 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -128,7 +128,7 @@ class BlazorNativeRuntime(
+     internal fun checkFrameProducer(current: Thread = Thread.currentThread()) {
+         if (frameProducer.compareAndSet(null, current)) return
+         val first = frameProducer.get()
+-        if (first !== current) {
++        if (false && first !== current) { // J2-b: the detector disabled
+             val msg = "frame delivered on thread '${current.name}', but this runtime's frames " +
+                 "come from '${first?.name}': a second frame producer (single-producer contract)"
+             onError(msg, IllegalStateException(msg))
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..caa20a97 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -128,7 +128,7 @@ class BlazorNativeRuntime(
+     internal fun checkFrameProducer(current: Thread = Thread.currentThread()) {
+         if (frameProducer.compareAndSet(null, current)) return
+         val first = frameProducer.get()
+-        if (first !== current) {
++        if (false && first !== current) { // J2-b: the detector disabled
+             val msg = "frame delivered on thread '${current.name}', but this runtime's frames " +
+                 "come from '${first?.name}': a second frame producer (single-producer contract)"
+             onError(msg, IllegalStateException(msg))
