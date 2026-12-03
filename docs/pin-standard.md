@@ -712,9 +712,10 @@ may still record reds for them, and those reds stand; they are just not required
 
 **Floors are not sites.** By owner ruling, 2026-12-03, stated in
 [the 19.6 design](superpowers/specs/2026-12-03-phase-19.6-design.md) "Owner decisions" item 2, an
-unlabelled anti-vacuity floor, such as `LogPrivacyDriftTests.cs:117`, `:152` and `:187`, is not a
-graded site. Those three are #562's numbers, on `d31e9989`; they are `:122`, `:157` and `:192` on
-`9bf9b12f`. A floor guards the walk under Rule 2, not a claim the test makes about its subject, and
+unlabelled anti-vacuity floor is not a graded site. Examples are the `seamHits >= 2` checks in
+`LogPrivacyDriftTests`' `NoAndroidLog_OutsideBnShellLog`, `NoSystemErr_OutsideBnDiagnostics` and
+`NoOtherConsoleWriter_OutsidePreviewHost`, which #562 names; [the 19.6 record](plans/2026-12-03-phase-19.6-record.md)
+§1 gives their lines. A floor guards the walk under Rule 2, not a claim the test makes about its subject, and
 Rule 7's vacuity contrast, not a red, is what shows it is load-bearing. A floor that the test's own
 comment or message calls an anchor is a labelled anchor, and is graded as one.
 
