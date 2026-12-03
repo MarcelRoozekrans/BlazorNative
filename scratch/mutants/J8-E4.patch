@@ -1,0 +1,28 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
+index 20ba10e0..56385715 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
+@@ -21,8 +21,8 @@ enum class BnPrivacy { REDACTED, SAFE }
+  */
+ object BnDiagnostics {
+     @Volatile
+-    @JvmField
+     var sink: (level: Int, message: String, t: Throwable?) -> Unit = { _, message, t ->
+         if (t == null) System.err.println(message) else System.err.println("$message: $t")
+     }
++        set(value) {} // E4: the setter ignores what it is given
+ }
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
+index 20ba10e0..56385715 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
+@@ -21,8 +21,8 @@ enum class BnPrivacy { REDACTED, SAFE }
+  */
+ object BnDiagnostics {
+     @Volatile
+-    @JvmField
+     var sink: (level: Int, message: String, t: Throwable?) -> Unit = { _, message, t ->
+         if (t == null) System.err.println(message) else System.err.println("$message: $t")
+     }
++        set(value) {} // E4: the setter ignores what it is given
+ }

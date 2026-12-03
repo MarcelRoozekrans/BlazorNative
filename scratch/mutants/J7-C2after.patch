@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..951a0bb7 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -403,6 +403,8 @@ class BlazorNativeRuntime(
+      * unwrapped. A retired runtime throws RejectedExecutionException to the caller (unlike
+      * [dispatchHostEvent], which drops).
+      */
++    fun dispatchHostEventAndWait(name: String): Int = 0
++
+     internal fun dispatchHostEventAndWait(event: BnHostEvent, payload: String? = null): Int {
+         val future = dispatchLane.submit(java.util.concurrent.Callable {
+             hostEventCore(event.wireName, payload)
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..951a0bb7 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -403,6 +403,8 @@ class BlazorNativeRuntime(
+      * unwrapped. A retired runtime throws RejectedExecutionException to the caller (unlike
+      * [dispatchHostEvent], which drops).
+      */
++    fun dispatchHostEventAndWait(name: String): Int = 0
++
+     internal fun dispatchHostEventAndWait(event: BnHostEvent, payload: String? = null): Int {
+         val future = dispatchLane.submit(java.util.concurrent.Callable {
+             hostEventCore(event.wireName, payload)
