@@ -9,7 +9,7 @@
 # "MainActivity@<hex> in: PRE_ON_CREATE" instances in it. A test on more than one instance fails
 # unless <allowlist> lists it; a listed test fails when its count exceeds its allowlisted max.
 # Allowlist line: "Class.method <max-instances>  # reason" (see .github/android-recreating-tests.txt).
-# A line with a missing or non-numeric max fails the script.
+# A line with a missing or non-numeric max fails the script, and so does a missing allowlist.
 #
 # Exit 1 when no logcat is found: a lane that stopped capturing logcats must not read as green.
 # Limit: a test with no per-test logcat is unchecked (273 files for 280 tests on a green run,
@@ -18,6 +18,7 @@ set -u
 
 check() {
   local root=$1 allow=$2 files=() f base cls name key hashes n failed=0 checked=0
+  [ -r "$allow" ] || { echo "::error::no allowlist at $allow (#582)" >&2; return 1; }
   while IFS= read -r f; do files+=("$f"); done < <(find "$root" -type f -name 'logcat-*.txt' 2>/dev/null | sort)
   local line key2 max rest bad=0 lineno=0
   while IFS= read -r line || [ -n "$line" ]; do
@@ -80,7 +81,12 @@ self_test() {
   printf 'RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame 2\r\n' > "$allow.crlf"
   expect listed-crlf 0 "$fx/listed" "relaunch check: 1 logcat(s) checked" "$allow.crlf"
   expect empty 1 "$fx/empty" 'no per-test logcat under'
-  rm -f "$allow" "$allow.crlf"
+  # A line with no max must fail the script, not read as an entry with no limit.
+  printf 'X.y\n' > "$allow.malformed"
+  expect malformed 1 "$fx/listed" "needs 'Class.method <max-instances>'" "$allow.malformed"
+  # A missing allowlist must fail, not read as an empty one.
+  expect missing-allowlist 1 "$fx/listed" 'no allowlist at' "$allow.missing"
+  rm -f "$allow" "$allow.crlf" "$allow.malformed"
   [ "$rc" -eq 0 ] && echo "self-test passed"
   return "$rc"
 }
