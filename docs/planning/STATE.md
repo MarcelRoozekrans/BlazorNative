@@ -1,6 +1,6 @@
 # Session State
 
-**Last session:** 2026-12-03
+**Last session:** 2026-12-04
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
 **Phase:** 19.6, CI and pin hygiene (#711, #582, #716, #717, #562, plus #765), `[status: active]`.
 - Design: `docs/superpowers/specs/2026-12-03-phase-19.6-design.md`, approved.
@@ -63,8 +63,12 @@
    - **Reds the re-run cells still owed:** record §4.17. Task 9 had run only the #562 site mutants of `:611` and `:612`, and skipped cited reds in `:553`, `:595`, `:617` and `:618`. All now run, all red, no survivor.
    - **Register:** every re-run cell cites its 19.6 red, no `Stale, named in 18.11` text is left, and five rows were added for 19.6's new pins.
    - **#717 remainder:** six cells, posted on #717 and accepted by the owner (comments 7392495574 and 7392503803). The cells link the list.
-8. **Next: Task 14 Step 3.** Wait for every lane on the final head at attempt 1 (compare `headSha`), check `reviewDecision` and unresolved threads, mark #768 ready, request `@coderabbitai review` once, handle its findings. The PR body lists #711, #582, #716, #717, #562 and #765 as "to be closed". Then Step 4 after the owner merges.
-9. **Standing rules:**
+8. **Task 14 Step 3 is done, except CodeRabbit's verdict.** #768 is ready, not draft, and its body lists #711, #582, #716, #717, #562 and #765 as "to be closed".
+   - Lanes: every workflow green at attempt 1 on `0ccf284f`, `headSha` checked (ci, ios, android-instrumented, baseline-checks, commitlint).
+   - CodeRabbit's review of the ready PR found one real Minor: unescaped `||` in register row `:620` split the cell. Fixed in `0ccf284f` with the pre-existing `[BN|W|BnLog]` in `:624`; the thread is answered and resolved, 0 open.
+   - **`reviewDecision` is still CHANGES_REQUESTED**, from that review. `@coderabbitai review` was refused: rate-limited, and it does not re-review seen commits. `mergeStateStatus` is BEHIND `main`.
+9. **Next, on the owner's "Merged ?":** update the branch from `main` (that push gets an incremental CodeRabbit review, which should replace the CHANGES_REQUESTED), parse-check the squash message, wait for lanes and an APPROVED or cleared review, squash-merge, verify. Then **Task 14 Step 4:** comment the record link at the merge commit on #711, #582, #716, #562, #765 and #717 and close each (#717's acceptance is on it, comments 7392495574 and 7392503803), and run `complete-phase` for 19.6 in its own PR, ticking the M19 DoD lines for #711, #582, #716, #717 and #562 in `docs/planning/MILESTONE.md`.
+10. **Standing rules:**
    - No Claude signature, no `Co-Authored-By` trailer and no session link.
    - No closing keywords. The PR body says "to be closed".
    - Ask with AskUserQuestion, with one option marked (Recommended).
