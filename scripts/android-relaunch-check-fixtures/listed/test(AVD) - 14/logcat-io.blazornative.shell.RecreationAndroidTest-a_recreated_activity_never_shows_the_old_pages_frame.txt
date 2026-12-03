@@ -1,0 +1,2 @@
+12-03 01:52:52.588  5749  5749 D LifecycleMonitor: Lifecycle status change: io.blazornative.shell.MainActivity@584ce78 in: PRE_ON_CREATE
+12-03 01:52:52.588  5749  5749 D LifecycleMonitor: Lifecycle status change: io.blazornative.shell.MainActivity@9d8e7f6 in: PRE_ON_CREATE

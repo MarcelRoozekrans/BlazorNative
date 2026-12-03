@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Fails the Android instrumented lane on an unexplained MainActivity relaunch (#582).
+#
+# usage: android-relaunch-check.sh <logcat-root> <allowlist>
+#        android-relaunch-check.sh --self-test
+#
+# Finds logcat-<pkg.Class>-<method>.txt recursively under <logcat-root>, derives Class.method
+# (simple class name) from each file name, and counts the distinct
+# "MainActivity@<hex> in: PRE_ON_CREATE" instances in it. A test on more than one instance fails
+# unless <allowlist> lists it (format documented in .github/android-recreating-tests.txt).
+# A listed test is never failed, whatever its count.
+#
+# Exit 1 when no logcat is found: a lane that stopped capturing logcats must not read as green.
+# Limit: a test with no per-test logcat is unchecked (273 files for 280 tests on a green run,
+# 2026-12-03).
+set -u
+
+check() {
+  local root=$1 allow=$2 files=() f base cls name key hashes n failed=0 checked=0
+  while IFS= read -r f; do files+=("$f"); done < <(find "$root" -type f -name 'logcat-*.txt' 2>/dev/null | sort)
+  if [ "${#files[@]}" -eq 0 ]; then
+    echo "::error::no per-test logcat under $root (#582)" >&2
+    return 1
+  fi
+  for f in "${files[@]}"; do
+    base=${f##*/}; base=${base#logcat-}; base=${base%.txt}
+    cls=${base%%-*}; name=${base#*-}; cls=${cls##*.}
+    key="$cls.$name"
+    hashes=$(grep -o 'MainActivity@[0-9a-fA-F]* in: PRE_ON_CREATE' "$f" | grep -o '@[0-9a-fA-F]*' | sort -u | tr '\n' ' ')
+    n=$(printf '%s' "$hashes" | wc -w | tr -d ' ')
+    checked=$((checked + 1))
+    [ "$n" -le 1 ] && continue
+    if sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$allow" | grep -Fxq -- "$key"; then
+      continue
+    fi
+    echo "::error::$key ran on $n MainActivity instances: ${hashes% } (#582)" >&2
+    failed=1
+  done
+  [ "$failed" -eq 0 ] || return 1
+  echo "relaunch check: $checked logcat(s) checked, no unexplained relaunch"
+}
+
+self_test() {
+  local here fx allow rc=0 out
+  here=$(cd "$(dirname "$0")" && pwd)
+  fx=$here/android-relaunch-check-fixtures
+  allow=$(mktemp)
+  echo 'RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame # fixture' > "$allow"
+  expect() { # name expected-rc root [required-output]
+    local o r
+    o=$(check "$3" "$allow" 2>&1); r=$?
+    printf '%s\n' "$o"
+    if [ "$r" -ne "$2" ]; then echo "self-test FAILED: $1 exited $r, expected $2" >&2; rc=1; return; fi
+    if [ -n "${4:-}" ] && ! printf '%s' "$o" | grep -Fq -- "$4"; then
+      echo "self-test FAILED: $1 did not print: $4" >&2; rc=1
+    fi
+  }
+  expect two-hashes 1 "$fx/two-hashes" '::error::BnDeepLinkVectorTest.everyVector_parsesToTheSharedExpectation ran on 2 MainActivity instances'
+  expect listed 0 "$fx/listed"
+  expect empty 1 "$fx/empty" 'no per-test logcat under'
+  rm -f "$allow"
+  [ "$rc" -eq 0 ] && echo "self-test passed"
+  return "$rc"
+}
+
+if [ "${1:-}" = "--self-test" ]; then self_test; exit $?; fi
+if [ "$#" -ne 2 ]; then echo "usage: $0 <logcat-root> <allowlist> | --self-test" >&2; exit 2; fi
+check "$1" "$2"
