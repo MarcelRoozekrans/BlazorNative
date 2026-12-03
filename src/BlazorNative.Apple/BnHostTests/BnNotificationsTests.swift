@@ -563,9 +563,12 @@ final class BnNotificationsTests: BnHostTestCase {
     // stays as history and as a diagnosis aid: it records, as of the moment it is
     // printed, whether the center has called back, with what error, and whether the
     // handler was alive to route it (true for schedule only; a show prints n/a). For a
-    // schedule that moment comes after the add completes. For a show it comes at
-    // Granted, before the add can complete, so a passing show's trace reads "no
-    // completion yet" and no latency is recorded for it.
+    // schedule that moment is after the poll for Granted ends, so a passing schedule,
+    // which completes Granted only once the add has completed, shows its completion and
+    // latency. A schedule that fails the poll prints at the same moment, with or without
+    // a completion. For a show the moment comes at Granted, before the add can complete,
+    // so a passing show's trace reads "no completion yet" and no latency is recorded for
+    // it.
     //
     // What the add waits on, kept as history: lane run 40624968569 showed that the
     // center completes an IMMEDIATE request's add only after the app has answered
