@@ -410,7 +410,7 @@ class AndroidHostCallContractTest {
             val read = begin("""{"action":"getWithAuth","key":"$key","reason":"test"}""")
             val gate = awaitGate("getWithAuth")
             val del = begin(deleteArgs)
-            bridge.drainForTest()
+            assertTrue("the executors did not drain within 5 s; a negative check would read too early", bridge.drainForTest())
             assertNull("anchor: the delete completed while the getWithAuth's prompt was up: #506", completionNow(del))
 
             onMain { gate.succeed() }
@@ -697,7 +697,9 @@ class AndroidHostCallContractTest {
     // bridge's prompt. Holds and prompts are keyed by bridge and request id, because these tests
     // make up their own ids and two bridges can share one. A final destroy denies its own bridge's
     // prompts and the prompts a configuration change orphaned into its Activity, never a prompt
-    // whose bridge's Activity is still alive.
+    // whose bridge's Activity is still alive. Since 19.5 (#621) it knows those orphans through
+    // AndroidShellBridge.takeOver, and an unrelated instance's orphan is left alone;
+    // PromptOwnershipChainTest pins that.
     //
     // Bridge `a` is the test's own [bridge]; `b` is a second bridge in the same process, as a
     // recreated Activity's is. SecureHoldAcrossRecreationAndroidTest drives the orphan case
@@ -798,9 +800,11 @@ class AndroidHostCallContractTest {
         awaitGate("auth set on the first bridge")
         val del = begin(deleteArgs, on = b)
 
-        // A rotation destroys a's Activity and keeps its prompt up; then the new Activity, b's,
-        // is finished, and androidx drops the prompt it now hosts.
+        // A rotation destroys a's Activity and keeps its prompt up; the new Activity's bridge, b,
+        // takes a over, as MainActivity.onCreate does through its BridgeHandover since 19.5
+        // (#621); then the new Activity is finished, and androidx drops the prompt it now hosts.
         onMain { a.onHostActivityDestroyed(isChangingConfigurations = true) }
+        onMain { b.takeOver(a) }
         onMain { b.onHostActivityDestroyed(isChangingConfigurations = false) }
         assertEquals("the orphaned prompt was never denied: its key is held forever",
             SecureStorageStatus.AUTH_FAILED, completionFor(set)?.status)

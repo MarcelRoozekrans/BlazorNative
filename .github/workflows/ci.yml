@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3080 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3136 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2418,7 +2418,13 @@ jobs:
       # 3044 -> 3048 (19.3 load sampler fix, +2 facts on each of two target frameworks, 2026-11-30): Runtime 1348 -> 1350, measured with dotnet test of the Runtime tests project on net10.0 and net11.0. PerfCollectorTests +2: Windows has no load average and the sampler says so in one line, and an unavailable reason collapses line breaks and whitespace and is capped.
       # 3048 -> 3078 (19.4 performance fixes, +15 facts on each of two target frameworks, 2026-12-01): Renderer 147 -> 157 and Runtime 1350 -> 1355, measured with dotnet test of the solution on net10.0 and net11.0. Renderer +10: ComponentBucketIndexTests +5 for the #12 per-component bucket index, HostInsertIndexEquivalenceTests +5 for the #13 tail-insert early exit against a frozen reference. Runtime +5: HostCallResumeContextTests +3 for #575 resuming a host-call result on the caller context, NoticeResumeContextTests +2 for notices never posting to their sender context.
       # 3078 -> 3080 (19.4 CodeRabbit fix, +1 fact on each of two target frameworks, 2026-12-01): Runtime 1355 -> 1356, measured with dotnet test of the Runtime tests project on net10.0 and net11.0. HostCallRegistrationReleaseTests +1: a secret read answered after its context stopped does not keep the payload on its token.
-      - name: .NET tests (assert 3080 passed / 0 skipped)
+      # 3080 -> 3088 (19.5 Tasks 1 and 2, +4 facts on each of two target frameworks, 2026-12-02): Runtime 1356 -> 1360, measured with dotnet test of the solution on net10.0 and net11.0. DroppedBatchCallSiteTests +2 for #593: a #164 binding abort forgets the call sites of the handler ids its dropped batch disposed, and the sample's DroppedBatchProbe echoes the prune's line through the exports. StrictBatchDeliveryTests +2 for #593: a strict render fault delivers its batch and then surfaces, and a fault in a batch an OnAfterRender queued parks too.
+      # 3088 -> 3110 (19.5 Task 3, +11 facts on each of two target frameworks, 2026-12-02): Runtime 1360 -> 1371, measured with dotnet test of the solution on net10.0 and net11.0. StrictParkingEdgeTests +11 for #593: a parked fault surfaces behind a #164 binding abort, a failed frame build and the replaced-root drop; a strict mount fault logs as before parking, through HostSession and on a direct mount, 2 cases; the first of two faults wins; an OnAfterRender fault still rethrows at once; a dispose fault parks in a render batch and in an unmount; a released fault skips OnAfterRender for its frame; and an exception Blazor throws itself with nothing parked surfaces once and prunes its batch's disposed handler ids.
+      # 3110 -> 3112 (19.5 Task 3 review, +1 fact on each of two target frameworks, 2026-12-02): Runtime 1371 -> 1372, measured with dotnet test of the solution on net10.0 and net11.0. StrictParkingEdgeTests +1 for #593: a non-binding fault from a child's SetParametersAsync parks, so its batch is delivered before the fault surfaces.
+      # 3112 -> 3116 (19.5 final fix wave, +2 facts on each of two target frameworks, 2026-12-02): Runtime 1372 -> 1374, measured with dotnet test of the solution on net10.0 and net11.0. StrictBindingAbortTests +1 for #593 and #164: a strict binding fault with nothing parked aborts its batch with no frame. StrictDrainedFramesFaultTests +1 for #593: a drained Frames subscriber fault behind a parked fault is logged once.
+      # 3116 -> 3130 (19.5 CodeRabbit rounds, +7 facts on each of two target frameworks, 2026-12-02): Runtime 1374 -> 1381, measured with dotnet test of the solution on net10.0 and net11.0. StrictFailedMountTests +7 for #593: a mount whose first render faults removes the root it delivered, through HostSession, a direct mount and MountAsync, retires its root after a #164 abort in strict and production mode without sending a node patch, logs a fault of its own removal once, and still delivers its removal behind a pending Frames subscriber fault.
+      # 3130 -> 3136 (19.5 CodeRabbit round 3, +3 test cases on each of two target frameworks, 2026-12-03): Runtime 1381 -> 1384, measured with dotnet test of the solution on net10.0 and net11.0. DroppedBatchDisposedViewsTests +3 for #593: a failed mount whose re-render a #164 abort dropped leaves no view on the host, in strict and production mode, and the next frame after a dropped batch removes only the views of the components it disposed, ahead of its creates.
+      - name: .NET tests (assert 3136 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2436,8 +2442,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3080 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3080 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3136 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3136 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It
@@ -2884,7 +2890,10 @@ jobs:
       #    once, and reportFullyDrawn is called at Warn too.
       # 214 -> 216 (19.2 Task 5 fix, +2, 2026-11-22): BnPerfMarkTest — boot.start at the default
       #    threshold reads no clock and writes nothing, and bootContentPending is true until its flag fires.
-      - name: JVM tests (Gradle testDebugUnitTest — assert 216 passed / 0 failed)
+      # 216 -> 217 (19.5 Task 1, +1, 2026-12-02): DroppedBatchProbeTest, #593 — a #164 binding abort in the
+      #    published NativeAOT dll logs the dropped-batch prune line with N >= 1, so the reflective read of
+      #    Blazor's batch builder runs there and the batch's disposed handler ids are forgotten.
+      - name: JVM tests (Gradle testDebugUnitTest — assert 217 passed / 0 failed)
         working-directory: src/BlazorNative.Jni
         run: |
           $stepClock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -2916,8 +2925,9 @@ jobs:
           }
           Write-Host "JVM test totals across $($xmls.Count) suites: tests=$tests failures=$failures errors=$errors skipped=$skipped"
           # 19.2 Task 5: +4 for BnPerfMarkTest (default threshold, Verbose line, once, Warn reportFullyDrawn), +2 in the fix round (bootStart at the default threshold, bootContentPending).
-          if ($tests -ne 216 -or $failures -ne 0 -or $errors -ne 0 -or $skipped -ne 0) {
-            throw "JVM test baseline drift: expected 216 passed / 0 failed / 0 skipped, got tests=$tests failures=$failures errors=$errors skipped=$skipped"
+          # 19.5 Task 1: +1 for DroppedBatchProbeTest, #593.
+          if ($tests -ne 217 -or $failures -ne 0 -or $errors -ne 0 -or $skipped -ne 0) {
+            throw "JVM test baseline drift: expected 217 passed / 0 failed / 0 skipped, got tests=$tests failures=$failures errors=$errors skipped=$skipped"
           }
 
       # the instrumented-sources compile gate moved to its own required job

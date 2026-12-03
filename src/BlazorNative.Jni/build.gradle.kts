@@ -122,6 +122,16 @@ dependencies {
     // met by the 1.19.1 pin above.
     implementation("androidx.activity:activity:1.13.0")
 
+    // Phase 19.5 (#621): androidx.lifecycle's lifecycle-viewmodel, pinned EXPLICITLY.
+    // MainActivity imports ViewModel and ViewModelProvider for its BridgeHandover, so the
+    // shell uses this artifact directly; until this pin it arrived only transitively,
+    // through androidx.activity. 2.10.0 is the version the graph already resolves:
+    // activity 1.13.0 asks for lifecycle 2.6.1, but the core 1.19.1 pin above asks for
+    // lifecycle-runtime 2.10.0, whose published constraints align every lifecycle
+    // artifact to 2.10.0. That was read from the published Gradle module metadata, not
+    // from a Gradle dependency report, so "changes no resolved version" is inferred.
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.10.0")
+
     // Kotlin stdlib
     implementation(kotlin("stdlib-jdk8", kotlinVersion))
 

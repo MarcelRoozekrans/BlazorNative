@@ -1,58 +1,48 @@
 # Session State
 
-**Last session:** 2026-12-01
+**Last session:** 2026-12-02
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
-**Phase:** 19.4, Performance fixes, `[status: active]`. All five plan tasks are done. PR #756 is open against `main` and waits for the owner's merge.
-**Branch:** `feat/19.4-performance-fixes`. Another worktree holds that branch name, so work detached at the branch tip and push with `git push origin HEAD:feat/19.4-performance-fixes`.
-**PR:** https://github.com/MarcelRoozekrans/BlazorNative/pull/756, titled "fix(19.4): remove the #12, #13 and #575 performance costs".
-**Record:** `docs/plans/2026-12-01-phase-19.4-record.md`. The after-data is in `docs/plans/perf-data/2026-12-01-phase-19.4/after/`.
-**Spec:** `docs/superpowers/specs/2026-12-01-phase-19.4-design.md`, approved, then amended on 2026-12-01 with the owner's decisions.
-**Plan:** `docs/superpowers/plans/2026-12-01-phase-19.4-performance-fixes.md`. Its boxes are still unticked. Tick them at complete-phase.
+**Phase:** 19.5, Android and batch correctness (#621, #600, #593), is `[status: complete]`. Its code is in PR #757 against `main`. **The owner asked, on 2026-12-02: merge #757 once CI is green and CodeRabbit approves.**
+**Branch:** `feat/19.5-android-batch-correctness`. PR #757 is open and ready for review. Another worktree holds the branch, so work detached or on a local alias, and push with `git push origin HEAD:feat/19.5-android-batch-correctness`.
 
 ## Current Position
 
-- **Verdicts:** #12, #13 and #575 are all fixed and re-measured.
-  - #13: the depth-tail ratio fell from 79.9x to 9.3x.
-  - #575: 200 of 200 held continuations now run before the release, against 0 of 200 before. The idle minus control paired median fell from 141.5 µs to 9.5 µs.
-  - #12: the bucket-scan cost went from 30x to 1.2-1.7x across bucket counts, so it is now flat.
-- **CI at `d683fddf`:** 22 checks pass, including Android emulator and iOS simulator. 2 were skipped: deploy and CodeRabbit.
-  - `reviewDecision` was still CHANGES_REQUESTED, from CodeRabbit's first review. Both of its threads are fixed in `8539be7b` and `f12f9458`, replied to and resolved.
-  - A re-review was requested with "@coderabbitai review".
-  - **This STATE commit is a new head**, so the lanes run again on it.
-- **The .NET count is 3080:** 3048 before, plus 16 new facts on each of the two target frameworks.
-- **Owner decisions of 2026-12-01 (recorded in the spec amendment):**
-  1. Keep option A for #575. `BackHoldProbe` now blocks on a capture started inside `Task.Run`.
-  2. `ShutdownQuiescenceTests` may change only in comments and message strings.
-  3. The "blocking the render thread on this deadlocks" remark goes on `IMobileBridge` and the Device interfaces.
-- **Found and fixed during the phase:**
-  - Notices keep their pool resume (`resumeOnCaller: false`).
-  - The tail check classifies `SlotKind.None` as a view, as the old code did.
-  - A host call's token registration is released on completion. Before the fix, it kept a secret's plaintext alive after shutdown.
-- **Filed:** #755. Fetch results still hop through the pool; this needs an owner decision.
+- **19.5 executed 2026-12-02**, subagent-driven, 7 tasks:
+  - every task passed its review;
+  - the final whole-branch review had no Critical findings, and its single fix wave passed its re-review.
+- **Record:** `docs/plans/2026-12-02-phase-19.5-record.md`. It holds the fixes, the owner rulings, the reds table, the uncovered patch lines and the known gaps.
+- **Counts at the head:** .NET 3130, JVM 217, Android instrumented 280.
+- **Owner rulings taken during execution (2026-12-02):**
+  1. #593: `Renderer._batchBuilder` is read through a cached `FieldInfo`. On .NET 10 `[UnsafeAccessorType]` cannot type that field, so the rest of the chain stays `[UnsafeAccessor]`. A NativeAOT pin backs it: the JVM `DroppedBatchProbeTest`, which runs on win-x64 only.
+  2. #593: a released strict fault keeps skipping `OnAfterRender` for its frame. Pinned by `AReleasedFault_SkipsOnAfterRenderForItsFrame`.
+- **Filed:** #759. A strict `OnAfterRender` fault surfaces as `AggregateException`. This predates 19.5, and the fix needs an owner call.
 
 ## Open Decisions
 
-- **The #12 criterion (owner to confirm).** The spec's criterion, "cleanup 1000 within 2x of cleanup 10", misses: it measures 2.3x to 6.1x. The cause is that `cleanup` also times `RemoveComponentSlot`'s `List.Remove`. That call is unchanged and was never part of #12. The controller's ruling is to judge #12 on the `bucket-scan` series, which is flat. The PR body and the record both state this. If the owner rejects the ruling, the next step is a follow-up issue for the list removal.
-- **The CHANGELOG for the release containing #756.** release-please renders only commit headers and BREAKING CHANGE notes, so the "Behaviour change" paragraph will not reach the changelog. The owner adds a "### Behaviour changes" entry to the release PR's `CHANGELOG.md` by hand, as for 0.17.0. The entry says: a capability call's result now resumes on the caller's context, and blocking the render thread on one deadlocks.
+- None.
 
 ## Blockers
 
-- None. The PR waits for the owner's merge.
+- None. The owner merges #757.
 
 ## Recommended Next Step
 
-1. `resume-work`. Do not run `start-next-phase`'s routing for 19.4 until PR #756 is merged.
-2. Watch PR #756 on its latest head with ci-watch, Wait stage only: all lanes must be green, and `reviewDecision` must have cleared with no unresolved threads. Fix any new CodeRabbit finding in the PR. When the owner asks "Merged ?", follow the standing approval in memory: update-branch if behind, parse-check, squash-merge, verify.
-3. After the merge, finish Task 5 Step 3:
-   - comment on #12, #13 and #575 with the before and after figures, linking the record at the merge commit, and close each one;
-   - update the M19 DoD line in `docs/planning/MILESTONE.md`.
-4. Tick the plan's boxes, run complete-phase for 19.4, then run `start-next-phase`. Next is 19.5, Android and batch correctness: #621, #600 and #593.
-5. Standing rules:
-   - no Claude signature, `Co-Authored-By` trailer or session link;
+1. **Merge loop for #757, in progress.** Use `coderabbit-merge`, then the Merge stage of `ci-watch`.
+   - **CodeRabbit:** two finding rounds are fixed and their threads resolved. The last `@coderabbitai review`, at 20:07 UTC on 2026-12-02, was rate-limited without a wait time. Request one review once that hour has passed, unless CodeRabbit has already reviewed the head.
+   - **New findings:** verify each one first. Fix the genuine ones with pins and mutation reds, then reply and resolve the thread. If a fix changes `NativeRenderer.cs` or `AndroidShellBridge.kt`, the affected reds in `docs/plans/2026-12-02-phase-19.5-record.md` go stale under pin-standard rule 4. Re-run the .NET reds locally. Re-run the JVM row 4 and the Android rows 26 to 39 on scratch refs: a draft PR with `continue-on-error` on the .NET step for JVM, and `gh workflow run android-instrumented.yml --ref scratch/...` for Android. Then update the record.
+   - **Before merging:** compare each lane's `headSha`, and check `reviewDecision` and that no CodeRabbit thread is unresolved. `codecov/patch` is not required, and the record lists its uncovered lines.
+   - **Merge** with a squash and an explicit body, through the ci-watch sanitizer.
+2. **After the owner merges #757:** this is plan Task 7 Step 3, ticked ahead in the plan because it runs after the merge.
+   - Comment on #593, #621 and #600 with the fix and the record link at the merge commit, then close each one by hand. No closing keywords were used.
+   - Update the M19 Definition of Done line for #621, #600 and #593 in `docs/planning/MILESTONE.md`.
+   - Confirm that the `fix:` commit appears in the release-please PR.
+3. **Then:** `resume-work`, then `start-next-phase`. That is Phase 19.6, CI and pin hygiene (#711, #582, #716, #717, #562), which is `pending`, so it starts with brainstorming.
+4. **Standing rules:**
+   - no Claude signature, no `Co-Authored-By` trailer and no session link;
    - no closing keywords unless intended;
    - ask with AskUserQuestion, with one option marked (Recommended);
-   - subagents never dispatch CI and never run test suites in parallel;
+   - execution is subagent-driven, and every dispatch names its model;
+   - subagents never dispatch CI, never push, and never run test suites in parallel;
    - never `pkill -f`, and never `&` in Bash;
    - run one `dotnet test` at a time;
-   - iOS regressions (#753) are worked only after 19.7 confirms them;
-   - execution is subagent-driven, and every dispatch names its model.
+   - iOS regressions (#753) are worked only after 19.7 confirms them.

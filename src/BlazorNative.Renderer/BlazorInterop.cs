@@ -33,6 +33,12 @@ internal static class BlazorInterop
 {
     public static readonly Version BlazorCompatVersion = new(10, 0);
 
+    private const string RenderBatchBuilderFullName =
+        "Microsoft.AspNetCore.Components.Rendering.RenderBatchBuilder";
+
+    internal const string RenderBatchBuilderTypeName =
+        RenderBatchBuilderFullName + ", Microsoft.AspNetCore.Components";
+
     private const string EventFieldInfoTypeName =
         "Microsoft.AspNetCore.Components.RenderTree.EventFieldInfo, Microsoft.AspNetCore.Components";
 
@@ -226,6 +232,11 @@ internal static class BlazorInterop
         if (PendingQueuedRenderFieldProblem(typeof(ComponentBase)) is { } pendingFlagProblem)
             failures.Add(pendingFlagProblem);
 
+        // Phase 19.5 (#593): the dropped-batch call-site prune reads Renderer._batchBuilder, then
+        // its DisposedEventHandlerIds (an internal ArrayBuilder<ulong>), then Buffer and Count.
+        if (BatchBuilderProblem() is { } batchBuilderProblem)
+            failures.Add(batchBuilderProblem);
+
         if (failures.Count > 0)
             throw new BlazorVersionMismatchException(
                 "Blazor internal-layout drift detected:\n  - " + string.Join("\n  - ", failures));
@@ -242,6 +253,79 @@ internal static class BlazorInterop
             ? null
             : "ComponentBase._hasPendingQueuedRender (bool) field not found; " +
               "Phase 18.2's queued-fault attribution reads it";
+
+    /// <summary>Phase 19.5 (#593): <c>Renderer._batchBuilder</c>, read by reflection. It is the one
+    /// link of the dropped-batch read that cannot be an <c>[UnsafeAccessor]</c>: the field's type,
+    /// <c>RenderBatchBuilder</c>, is internal, and .NET 10 does not let <c>[UnsafeAccessorType]</c>
+    /// type a field accessor's return. Measured on the 10.0.14 runtime against Blazor 10.0.15:
+    /// <c>ref object</c> and <c>ref readonly object</c> throw "NotSupportedException: Invalid usage
+    /// of UnsafeAccessorTypeAttribute.", a non-ref <c>object</c> throws "BadImageFormatException:
+    /// Invalid usage of UnsafeAccessorAttribute.", and a generic <c>ref T</c> accessor throws
+    /// MissingFieldException. No Blazor method returns the builder. A <c>GetField</c> with a constant
+    /// name on <c>typeof</c> is a pattern ILC recognises, so the NativeAOT build keeps the field and
+    /// reports no trim warning. <see cref="BatchBuilderProblem"/> checks the field at load; the
+    /// <c>GetValue</c> itself runs only on a dropped batch. The JVM <c>DroppedBatchProbeTest</c> runs
+    /// it in the published dll, in CI's build-test lane, which publishes win-x64 only: the Android
+    /// and iOS builds are not measured.</summary>
+    private static readonly FieldInfo? s_batchBuilderField =
+        typeof(BlazorRenderer).GetField("_batchBuilder", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    /// <summary>Phase 19.5 (#593): the failure text when the reads behind
+    /// <see cref="CurrentBatchDisposedEventHandlerIds"/> cannot bind, else null. The field is
+    /// checked by name and type, since reading it needs a renderer. The accessor chain after it is
+    /// RUN on a fresh, empty <c>RenderBatchBuilder</c>, so the generic
+    /// <c>ArrayBuilder&lt;ulong&gt;</c> accessors bind now, at load, in the JIT and the NativeAOT
+    /// build alike, and not at the first dropped batch. That matters beyond a late failure: the
+    /// read runs inside <c>HandleException</c>, where a throw is routed as a plain render fault
+    /// and swallows the abort it was serving.</summary>
+    private static string? BatchBuilderProblem()
+    {
+        if (s_batchBuilderField?.FieldType.FullName != RenderBatchBuilderFullName)
+            return "BlazorRenderer._batchBuilder (" + RenderBatchBuilderFullName + ") field not found; " +
+                   "Phase 19.5's dropped-batch call-site prune reads it";
+        try
+        {
+            object builder = RefAccessors.NewRenderBatchBuilder();
+            try
+            {
+                object ids = RefAccessors.DisposedEventHandlerIds(builder);
+                _ = ArrayBuilderAccessors<ulong>.Buffer(ids);
+                _ = ArrayBuilderAccessors<ulong>.Count(ids);
+            }
+            finally
+            {
+                ((IDisposable)builder).Dispose();
+            }
+            return null;
+        }
+        // NotSupportedException and BadImageFormatException are what a runtime throws for an accessor
+        // shape it rejects (measured for a field accessor, see s_batchBuilderField), so a future
+        // runtime that rejects one of these still fails load as drift, not as a raw type-init fault.
+        catch (Exception ex) when (ex is MissingMemberException or TypeLoadException or InvalidCastException
+                                       or NotSupportedException or BadImageFormatException)
+        {
+            return "RenderBatchBuilder.DisposedEventHandlerIds (ArrayBuilder<ulong>) Buffer/Count did not bind (" +
+                   ex.GetType().Name + ": " + ex.Message + "); Phase 19.5's dropped-batch call-site prune reads them";
+        }
+    }
+
+    /// <summary>Phase 19.5 (#593): the handler ids Blazor's batch builder holds as disposed in the
+    /// batch it is building now, read before Blazor's <c>finally</c> clears them. Empty when the
+    /// builder holds none. The span aliases Blazor's pooled buffer: read it at once, on the render
+    /// thread, and keep none of it. The field is read through <see cref="s_batchBuilderField"/>, the
+    /// rest through <see cref="RefAccessors"/> and <see cref="ArrayBuilderAccessors{T}"/>, all
+    /// checked at load by <see cref="BatchBuilderProblem"/>.</summary>
+    internal static ReadOnlySpan<ulong> CurrentBatchDisposedEventHandlerIds(BlazorRenderer renderer)
+    {
+        object? builder = s_batchBuilderField?.GetValue(renderer);
+        if (builder is null)
+            return ReadOnlySpan<ulong>.Empty;
+        object ids = RefAccessors.DisposedEventHandlerIds(builder);
+        int count = ArrayBuilderAccessors<ulong>.Count(ids);
+        if (count == 0)
+            return ReadOnlySpan<ulong>.Empty;
+        return ArrayBuilderAccessors<ulong>.Buffer(ids).AsSpan(0, count);
+    }
 
     public static Task DispatchEventViaAccessor(
         BlazorRenderer renderer,
@@ -522,4 +606,38 @@ internal static class RefAccessors
     // (verified in VerifyAccessors).
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_hasPendingQueuedRender")]
     public static extern ref bool HasPendingQueuedRender(ComponentBase component);
+
+    // Phase 19.5 (#593): RenderBatchBuilder is internal. The dropped-batch call-site prune reads
+    // the builder's disposed handler ids through these; the builder itself comes from
+    // BlazorInterop.s_batchBuilderField, by reflection (see there for why). Verified in
+    // VerifyAccessors, which runs the constructor and the getter on a fresh builder.
+    [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
+    [return: UnsafeAccessorType(BlazorInterop.RenderBatchBuilderTypeName)]
+    public static extern object NewRenderBatchBuilder();
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_DisposedEventHandlerIds")]
+    [return: UnsafeAccessorType(ArrayBuilderAccessors<ulong>.ClosedTypeName)]
+    public static extern object DisposedEventHandlerIds(
+        [UnsafeAccessorType(BlazorInterop.RenderBatchBuilderTypeName)] object builder);
+}
+
+/// <summary>Phase 19.5 (#593): Blazor's internal <c>ArrayBuilder&lt;T&gt;</c>. The accessors sit in a
+/// class generic over the same <c>T</c>, the shape a generic target's accessor needs, and name the
+/// target with <c>!0</c>, this class's type parameter. Verified in VerifyAccessors for
+/// <c>T = ulong</c>, the only instantiation used.</summary>
+internal static class ArrayBuilderAccessors<T>
+{
+    private const string OpenTypeName =
+        "Microsoft.AspNetCore.Components.RenderTree.ArrayBuilder`1[[!0]], Microsoft.AspNetCore.Components";
+
+    /// <summary>The <c>ArrayBuilder&lt;ulong&gt;</c> name, for an accessor outside this class that
+    /// returns one.</summary>
+    internal const string ClosedTypeName =
+        "Microsoft.AspNetCore.Components.RenderTree.ArrayBuilder`1[[System.UInt64, System.Private.CoreLib]], Microsoft.AspNetCore.Components";
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_Buffer")]
+    public static extern T[] Buffer([UnsafeAccessorType(OpenTypeName)] object builder);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_Count")]
+    public static extern int Count([UnsafeAccessorType(OpenTypeName)] object builder);
 }

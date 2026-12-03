@@ -396,6 +396,21 @@ public static class Exports
     /// <c>BlazorInterop.ParameterBindingFrames</c> for the exact boundary.
     /// </para>
     /// <para>
+    /// AFTER A PARAMETER-BINDING rc 2, THE HOST'S VIEW TREE IS UNDEFINED until
+    /// the next successful mount (19.5, #593). The abort drops the render batch
+    /// it ends, so that batch's frame, its creates, diffs and removes, never
+    /// reaches the shell, while the renderer's own trees have moved on. Mount
+    /// again before relying on the screen. This holds in strict mode too.
+    /// </para>
+    /// <para>
+    /// A FAILED MOUNT REMOVES WHAT IT DELIVERED (19.5, #593). Before rc 2 returns, the
+    /// renderer unmounts the root whose first render faulted: every view that root's frames
+    /// put on the shell gets its remove, and the root is gone, so it renders nothing later and
+    /// the next mount does not stack beside it. In strict mode this matters most, because
+    /// there a render fault's batch is delivered before the fault surfaces. After a
+    /// parameter-binding abort nothing was delivered, and the unmount removes nothing.
+    /// </para>
+    /// <para>
     /// NO NEW rc, DELIBERATELY: <c>BlazorNativeRuntime.kt</c>'s mount <c>when</c>
     /// ends in <c>else -&gt; throw</c>, so an unknown rc is fatal — a "non-fatal
     /// rc 4" would hard-crash every consumer still on an older COPIED shell.

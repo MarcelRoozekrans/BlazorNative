@@ -47,8 +47,16 @@ for the tier table and the compatibility statement.
   device façades, the capability result types, `BlazorNativeApp`) is what freezes at 1.0.
 - **Render faults log-and-continue** (`rc 0`) — crashing a running app over one bad click
   handler would be worse — except a parameter-binding fault, which aborts the mount with
-  `rc 2` instead of reporting success over a half-rendered screen. There is no *programmatic*
-  error channel beyond those return codes yet.
+  `rc 2` instead of reporting success over a half-rendered screen. That abort drops the
+  frame it was building, so after it the host's view tree is undefined until the next
+  successful mount. The same holds after the mount: a parameter-binding fault in a later
+  render that no export started, such as one a timer or a pool thread queues through
+  `InvokeAsync`, drops that frame too, and no export returns an `rc` for it: the fault logs
+  its error line and faults the Task that `InvokeAsync` returned. A mount whose first
+  render faults removes, before it returns `rc 2`, every view that render delivered, so it
+  leaves nothing of itself on the screen. A first render that is still running when the
+  mount returns is not a fault: its `rc 2` keeps the root and what it drew (#761).
+  There is no *programmatic* error channel beyond those return codes yet.
 
 ## Quick start
 
@@ -191,9 +199,9 @@ re-parses this table against the gates, so these numbers can't quietly go stale.
 
 | Surface | Command | Count | Asserted by |
 |---|---|---|---|
-| .NET | `dotnet test` | 3080 passed / 0 skipped | `ci.yml` → `build-test` — **required, gates the PR** |
-| JVM (JNA + win-x64 .dll) | `gradlew testDebugUnitTest` | 216 | `ci.yml` → `build-test` — **required, gates the PR** |
-| Android (instrumented, AVD) | `gradlew connectedAndroidTest` | 273 | `android-instrumented.yml` — advisory (nightly/dispatch) |
+| .NET | `dotnet test` | 3136 passed / 0 skipped | `ci.yml` → `build-test` — **required, gates the PR** |
+| JVM (JNA + win-x64 .dll) | `gradlew testDebugUnitTest` | 217 | `ci.yml` → `build-test` — **required, gates the PR** |
+| Android (instrumented, AVD) | `gradlew connectedAndroidTest` | 280 | `android-instrumented.yml` — advisory (nightly/dispatch) |
 | iOS (XCTest, simulator) | `xcodebuild test` | 315 | `ios.yml` — advisory (on-merge/dispatch) |
 
 ## Prerequisites
