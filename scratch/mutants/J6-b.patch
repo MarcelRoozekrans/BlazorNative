@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+index b293f519..af5b78ab 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+@@ -91,7 +91,7 @@ class BackStateBuffer {
+          * with a lone-CommitFrame frame (`BackState false | CommitFrame only | BnDemo`). That
+          * frame is not removal-only, so it carries the value one runnable early. Harmless: the
+          * screen is blank both before and after it. */
+-        fun isRemovalOnly(batch: List<RenderPatch>): Boolean =
++        fun isRemovalOnly(batch: List<RenderPatch>): Boolean = false && // J6-b: the removal-only rule ignored
+             batch.any { it is RenderPatch.RemoveNode } &&
+                 batch.all { it is RenderPatch.RemoveNode || it is RenderPatch.DetachEvent || it is RenderPatch.CommitFrame }
+     }
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+index b293f519..af5b78ab 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+@@ -91,7 +91,7 @@ class BackStateBuffer {
+          * with a lone-CommitFrame frame (`BackState false | CommitFrame only | BnDemo`). That
+          * frame is not removal-only, so it carries the value one runnable early. Harmless: the
+          * screen is blank both before and after it. */
+-        fun isRemovalOnly(batch: List<RenderPatch>): Boolean =
++        fun isRemovalOnly(batch: List<RenderPatch>): Boolean = false && // J6-b: the removal-only rule ignored
+             batch.any { it is RenderPatch.RemoveNode } &&
+                 batch.all { it is RenderPatch.RemoveNode || it is RenderPatch.DetachEvent || it is RenderPatch.CommitFrame }
+     }

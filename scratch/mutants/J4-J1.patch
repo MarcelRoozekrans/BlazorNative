@@ -1,0 +1,26 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..3a98b918 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -79,7 +79,7 @@ class BlazorNativeRuntime(
+                 // dropped.
+                 if (retired) {
+                     framesDroppedAfterRetire.incrementAndGet()
+-                    return
++                    // J1: the drop removed, the frame still counts and is delivered
+                 }
+                 perfMark?.invoke("frame.recv")
+                 checkFrameProducer()
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..3a98b918 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -79,7 +79,7 @@ class BlazorNativeRuntime(
+                 // dropped.
+                 if (retired) {
+                     framesDroppedAfterRetire.incrementAndGet()
+-                    return
++                    // J1: the drop removed, the frame still counts and is delivered
+                 }
+                 perfMark?.invoke("frame.recv")
+                 checkFrameProducer()

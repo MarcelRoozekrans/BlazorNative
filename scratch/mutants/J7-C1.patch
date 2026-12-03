@@ -1,0 +1,52 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..901912ef 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -403,7 +403,7 @@ class BlazorNativeRuntime(
+      * unwrapped. A retired runtime throws RejectedExecutionException to the caller (unlike
+      * [dispatchHostEvent], which drops).
+      */
+-    internal fun dispatchHostEventAndWait(event: BnHostEvent, payload: String? = null): Int {
++    fun dispatchHostEventAndWait(event: BnHostEvent, payload: String? = null): Int {
+         val future = dispatchLane.submit(java.util.concurrent.Callable {
+             hostEventCore(event.wireName, payload)
+         })
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnWireVocabulary.g.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnWireVocabulary.g.kt
+index de9813d5..f8f0c8d2 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnWireVocabulary.g.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnWireVocabulary.g.kt
+@@ -67,7 +67,7 @@ internal object BnWireVocabulary {
+  * rather than the raw-String test seams, so the Kotlin and Swift spellings
+  * cannot drift the way they did before #300.
+  */
+-internal enum class BnHostEvent(val wireName: String) {
++enum class BnHostEvent(val wireName: String) {
+     Back("back"), // reserved
+     Navigate("navigate"), // reserved
+     SafeAreaChanged("safeAreaChanged"), // reserved
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..901912ef 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -403,7 +403,7 @@ class BlazorNativeRuntime(
+      * unwrapped. A retired runtime throws RejectedExecutionException to the caller (unlike
+      * [dispatchHostEvent], which drops).
+      */
+-    internal fun dispatchHostEventAndWait(event: BnHostEvent, payload: String? = null): Int {
++    fun dispatchHostEventAndWait(event: BnHostEvent, payload: String? = null): Int {
+         val future = dispatchLane.submit(java.util.concurrent.Callable {
+             hostEventCore(event.wireName, payload)
+         })
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnWireVocabulary.g.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnWireVocabulary.g.kt
+index de9813d5..f8f0c8d2 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnWireVocabulary.g.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnWireVocabulary.g.kt
+@@ -67,7 +67,7 @@ internal object BnWireVocabulary {
+  * rather than the raw-String test seams, so the Kotlin and Swift spellings
+  * cannot drift the way they did before #300.
+  */
+-internal enum class BnHostEvent(val wireName: String) {
++enum class BnHostEvent(val wireName: String) {
+     Back("back"), // reserved
+     Navigate("navigate"), // reserved
+     SafeAreaChanged("safeAreaChanged"), // reserved

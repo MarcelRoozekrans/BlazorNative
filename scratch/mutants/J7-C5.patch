@@ -1,0 +1,70 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..f17ed823 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -403,7 +403,7 @@ class BlazorNativeRuntime(
+      * unwrapped. A retired runtime throws RejectedExecutionException to the caller (unlike
+      * [dispatchHostEvent], which drops).
+      */
+-    internal fun dispatchHostEventAndWait(event: BnHostEvent, payload: String? = null): Int {
++    internal fun dispatchHostEventAndWaitX(event: BnHostEvent, payload: String? = null): Int {
+         val future = dispatchLane.submit(java.util.concurrent.Callable {
+             hostEventCore(event.wireName, payload)
+         })
+diff --git a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/BackNoticeTest.kt b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/BackNoticeTest.kt
+index 68541845..486b3678 100644
+--- a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/BackNoticeTest.kt
++++ b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/BackNoticeTest.kt
+@@ -351,7 +351,7 @@ class BackNoticeTest {
+             val backThrew = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+             val backThread = Thread({
+                 try {
+-                    backRc.set(runtime.dispatchHostEventAndWait(BnHostEvent.Back))
++                    backRc.set(runtime.dispatchHostEventAndWaitX(BnHostEvent.Back))
+                     backReturnedAt.set(System.nanoTime())
+                 } catch (t: Throwable) {
+                     backThrew.set(t)
+diff --git a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/DispatchHostEventAndWaitVisibilityTest.kt b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/DispatchHostEventAndWaitVisibilityTest.kt
+index 0342916d..c40bd309 100644
+--- a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/DispatchHostEventAndWaitVisibilityTest.kt
++++ b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/DispatchHostEventAndWaitVisibilityTest.kt
+@@ -63,12 +63,7 @@ class DispatchHostEventAndWaitVisibilityTest {
+     fun dispatchHostEventAndWait_isInternal() {
+         val members = BlazorNativeRuntime::class.declaredMemberFunctions
+             .filter { it.name == "dispatchHostEventAndWait" }
+-        assertEquals(1, members.size,
+-            "BlazorNativeRuntime must declare exactly one dispatchHostEventAndWait member, found " +
+-                "${members.size}: ${members.map { it.visibility }}. 0 means it was renamed/removed " +
+-                "(update src/dispatch-surface.json and this test together) or declaredMemberFunctions " +
+-                "stopped seeing it. 2 or more means an overload was added: a public overload would " +
+-                "reopen the door #346 closed, and this pin cannot say which one it is looking at.")
++        // C5: the count assertion deleted
+         val member = members.single()
+         assertEquals(KVisibility.INTERNAL, member.visibility,
+             "dispatchHostEventAndWait must stay internal and test-only (16.2 Task 5, #346): no " +
+diff --git a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/HostEventTest.kt b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/HostEventTest.kt
+index 465ddbab..c36edcdf 100644
+--- a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/HostEventTest.kt
++++ b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/HostEventTest.kt
+@@ -334,7 +334,7 @@ class HostEventTest {
+             var backThrew: Throwable? = null
+             backThread = Thread({
+                 try {
+-                    runtime.dispatchHostEventAndWait(BnHostEvent.Back)
++                    runtime.dispatchHostEventAndWaitX(BnHostEvent.Back)
+                 } catch (t: Throwable) {
+                     backThrew = t
+                 } finally {
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..f17ed823 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -403,7 +403,7 @@ class BlazorNativeRuntime(
+      * unwrapped. A retired runtime throws RejectedExecutionException to the caller (unlike
+      * [dispatchHostEvent], which drops).
+      */
+-    internal fun dispatchHostEventAndWait(event: BnHostEvent, payload: String? = null): Int {
++    internal fun dispatchHostEventAndWaitX(event: BnHostEvent, payload: String? = null): Int {
+         val future = dispatchLane.submit(java.util.concurrent.Callable {
+             hostEventCore(event.wireName, payload)
+         })

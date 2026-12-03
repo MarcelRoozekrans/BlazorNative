@@ -1,0 +1,28 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+index b293f519..2f4e987f 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+@@ -67,7 +67,8 @@ class BackStateBuffer {
+      * batch that [isRemovalOnly] carries nothing and leaves the buffer alone; any other batch
+      * takes the value, clearing the buffer, so one value rides one batch. */
+     fun takeForBatch(batch: List<RenderPatch>): Boolean? {
+-        if (isRemovalOnly(batch)) return null
++        // J6-d: the fix-round-1 rule put back: only a batch that creates a parentless node carries the value
++        if (batch.none { it is RenderPatch.CreateNode && it.parentId == null }) return null
+         return synchronized(lock) {
+             val value = buffered
+             buffered = null
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+index b293f519..2f4e987f 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/shell/BackStateBuffer.kt
+@@ -67,7 +67,8 @@ class BackStateBuffer {
+      * batch that [isRemovalOnly] carries nothing and leaves the buffer alone; any other batch
+      * takes the value, clearing the buffer, so one value rides one batch. */
+     fun takeForBatch(batch: List<RenderPatch>): Boolean? {
+-        if (isRemovalOnly(batch)) return null
++        // J6-d: the fix-round-1 rule put back: only a batch that creates a parentless node carries the value
++        if (batch.none { it is RenderPatch.CreateNode && it.parentId == null }) return null
+         return synchronized(lock) {
+             val value = buffered
+             buffered = null

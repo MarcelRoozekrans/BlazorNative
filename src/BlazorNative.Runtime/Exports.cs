@@ -317,7 +317,7 @@ public static class Exports
             // a handler that never yields. The session is detached, so a later
             // mount builds a fresh one. The static cstrings are intentionally
             // leaked — process-scoped lifetime.
-            HostSession.Shutdown();
+            HostSession.SetFrameCallback(IntPtr.Zero); // J3-pre161: the pre-16.1 body, which only cleared the pointer
         }
         catch (Exception ex)
         {

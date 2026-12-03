@@ -1,0 +1,122 @@
+diff --git a/src/BlazorNative.Jni/src/androidMain/kotlin/io/blazornative/shell/MainActivity.kt b/src/BlazorNative.Jni/src/androidMain/kotlin/io/blazornative/shell/MainActivity.kt
+index 26d577ac..dcf43e59 100644
+--- a/src/BlazorNative.Jni/src/androidMain/kotlin/io/blazornative/shell/MainActivity.kt
++++ b/src/BlazorNative.Jni/src/androidMain/kotlin/io/blazornative/shell/MainActivity.kt
+@@ -368,7 +368,7 @@ class MainActivity : FragmentActivity() {
+                 // Phase 19.2: `dispatch.post`, on the UI thread, before the hop to the
+                 // dispatch lane. Every event kind is marked; the report filters by id.
+                 BnPerfMark.mark("dispatch.post", h.toLong())
+-                runtime.dispatchEvent(h, n, p)
++                runtime.dispatchEventX(h, n, p)
+             },
+             // Phase 7.2: the scroll wire needs the COMPLETION signal — the
+             // conflation submits at most one scroll dispatch per
+@@ -376,7 +376,7 @@ class MainActivity : FragmentActivity() {
+             // freed. Same lane, same FIFO: scroll can never overtake a queued
+             // tap (the wire contract's ordering row).
+             onScrollEvent = { h, payload, done ->
+-                runtime.dispatchEvent(h, "scroll", payload, done)
++                runtime.dispatchEventX(h, "scroll", payload, done)
+             })
+ 
+         // Phase 16.2 (#346): back follows the pushed back state, applied on main with the
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..0b225065 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -209,8 +209,8 @@ class BlazorNativeRuntime(
+      * dispatch faulted (handler/re-render/frame delivery threw), rc 3 =
+      * malformed args (writer bug — should be impossible from this API).
+      */
+-    fun dispatchEvent(handlerId: Int, eventName: String, payload: String? = null) {
+-        dispatchEvent(handlerId, eventName, payload, onComplete = {})
++    fun dispatchEventX(handlerId: Int, eventName: String, payload: String? = null) {
++        dispatchEventX(handlerId, eventName, payload, onComplete = {})
+     }
+ 
+     /**
+@@ -237,7 +237,7 @@ class BlazorNativeRuntime(
+      * conflation slot — the pending offset would wait forever for a lane that
+      * already freed, and the list would stop following the finger.
+      */
+-    fun dispatchEvent(handlerId: Int, eventName: String, payload: String?, onComplete: () -> Unit) {
++    fun dispatchEventX(handlerId: Int, eventName: String, payload: String?, onComplete: () -> Unit) {
+         try {
+             dispatchLane.execute {
+                 try {
+diff --git a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/BackNoticeTest.kt b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/BackNoticeTest.kt
+index 68541845..d0aacdf7 100644
+--- a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/BackNoticeTest.kt
++++ b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/BackNoticeTest.kt
+@@ -332,7 +332,7 @@ class BackNoticeTest {
+                 mount.patches.filterIsInstance<RenderPatch.AttachEvent>().singleOrNull { it.eventName == "click" }
+             ) { "expected exactly one click wire, the Hold button; got ${mount.patches}" }.handlerId
+ 
+-            runtime.dispatchEvent(hold, "click")
++            runtime.dispatchEventX(hold, "click")
+             assertTrue(host.cameraCall.await(10, TimeUnit.SECONDS), "Hold never began the camera call")
+ 
+             // Release after 1.5 s, from a thread of its own, as the shell's completer would.
+diff --git a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/DispatchEventTest.kt b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/DispatchEventTest.kt
+index 2c9afe93..2cedf24e 100644
+--- a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/DispatchEventTest.kt
++++ b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/DispatchEventTest.kt
+@@ -173,7 +173,7 @@ class DispatchEventTest {
+         runtime.start(platformOs = "test-host")
+         val handlerId = latestHandlerId(frames.toList(), "click")
+ 
+-        runtime.dispatchEvent(handlerId, "click")
++        runtime.dispatchEventX(handlerId, "click")
+ 
+         assertTrue(
+             latch.await(5, TimeUnit.SECONDS),
+diff --git a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/HostEventTest.kt b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/HostEventTest.kt
+index 465ddbab..b63609c6 100644
+--- a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/HostEventTest.kt
++++ b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/HostEventTest.kt
+@@ -321,7 +321,7 @@ class HostEventTest {
+         try {
+             // Fire-and-forget dispatch of Take Photo. Its handler awaits the host call
+             // StallingCameraHost never completes: the #339 state.
+-            runtime.dispatchEvent(takePhoto, "click")
++            runtime.dispatchEventX(takePhoto, "click")
+             assertTrue(
+                 host.callReceived.await(10, TimeUnit.SECONDS),
+                 "the camera host call never arrived — the lane never even started the dispatch, " +
+diff --git a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/RetireLateContinuationTest.kt b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/RetireLateContinuationTest.kt
+index 1cdaa0b2..57dd5ed6 100644
+--- a/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/RetireLateContinuationTest.kt
++++ b/src/BlazorNative.Jni/src/test/kotlin/io/blazornative/jni/RetireLateContinuationTest.kt
+@@ -42,7 +42,7 @@ class RetireLateContinuationTest {
+         try {
+             // The production path: fire-and-forget on the lane. The export returns at the
+             // handler's first await, so the lane drains while the call is still held.
+-            runtime.dispatchEvent(takePhoto, "click")
++            runtime.dispatchEventX(takePhoto, "click")
+             awaitHeldCall(host)
+             assertTrue(runtime.retire(), "the lane must drain while the handler is suspended on the held call")
+             retired.set(true)
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+index bfae80e6..0b225065 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BlazorNativeRuntime.kt
+@@ -209,8 +209,8 @@ class BlazorNativeRuntime(
+      * dispatch faulted (handler/re-render/frame delivery threw), rc 3 =
+      * malformed args (writer bug — should be impossible from this API).
+      */
+-    fun dispatchEvent(handlerId: Int, eventName: String, payload: String? = null) {
+-        dispatchEvent(handlerId, eventName, payload, onComplete = {})
++    fun dispatchEventX(handlerId: Int, eventName: String, payload: String? = null) {
++        dispatchEventX(handlerId, eventName, payload, onComplete = {})
+     }
+ 
+     /**
+@@ -237,7 +237,7 @@ class BlazorNativeRuntime(
+      * conflation slot — the pending offset would wait forever for a lane that
+      * already freed, and the list would stop following the finger.
+      */
+-    fun dispatchEvent(handlerId: Int, eventName: String, payload: String?, onComplete: () -> Unit) {
++    fun dispatchEventX(handlerId: Int, eventName: String, payload: String?, onComplete: () -> Unit) {
+         try {
+             dispatchLane.execute {
+                 try {

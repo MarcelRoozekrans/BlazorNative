@@ -1,0 +1,28 @@
+diff --git a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
+index 20ba10e0..f41d9ca8 100644
+--- a/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
++++ b/src/BlazorNative.Jni/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
+@@ -21,8 +21,8 @@ enum class BnPrivacy { REDACTED, SAFE }
+  */
+ object BnDiagnostics {
+     @Volatile
+-    @JvmField
+     var sink: (level: Int, message: String, t: Throwable?) -> Unit = { _, message, t ->
+         if (t == null) System.err.println(message) else System.err.println("$message: $t")
+     }
++        set(value) { field = { _, m, t -> value(BnLogLevel.ERROR, m, t) } } // E4b: every level reported as ERROR
+ }
+diff --git a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
+index 20ba10e0..f41d9ca8 100644
+--- a/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
++++ b/templates/BlazorNative.Templates/content/BlazorNative.App/android/src/main/kotlin/io/blazornative/jni/BnDiagnostics.kt
+@@ -21,8 +21,8 @@ enum class BnPrivacy { REDACTED, SAFE }
+  */
+ object BnDiagnostics {
+     @Volatile
+-    @JvmField
+     var sink: (level: Int, message: String, t: Throwable?) -> Unit = { _, message, t ->
+         if (t == null) System.err.println(message) else System.err.println("$message: $t")
+     }
++        set(value) { field = { _, m, t -> value(BnLogLevel.ERROR, m, t) } } // E4b: every level reported as ERROR
+ }
