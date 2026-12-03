@@ -4,7 +4,7 @@
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
 **Phase:** 19.6, CI and pin hygiene (#711, #582, #716, #717, #562, plus #765), `[status: active]`.
 - Design: `docs/superpowers/specs/2026-12-03-phase-19.6-design.md`, approved.
-- Plan: `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`, approved by the owner on 2026-12-03. Tasks 1–7 are ticked.
+- Plan: `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`, approved by the owner on 2026-12-03. Tasks 1–8 are ticked.
 - Record: `docs/plans/2026-12-03-phase-19.6-record.md`.
 
 **Branch:** `feat/19.6-ci-and-pin-hygiene`. Draft PR **#768**, retitled `fix: phase 19.6 CI and pin hygiene`, the format that pr-title and footer-check need. Another worktree may hold the branch. If so, work on a local alias and push with `git push origin HEAD:feat/19.6-ci-and-pin-hygiene`.
@@ -36,21 +36,17 @@
 
 ## Recommended Next Step
 
-1. `resume-work`, then `start-next-phase`. 19.6 is active and its plan exists, so it continues execution with the subagent-driven method. Do not re-run Tasks 1–6.
-2. **Task 7 is done.** Stage 1 is frozen at `c7dfd3ad`. `reviewDecision` still reads CHANGES_REQUESTED from the first review; every thread is resolved, and CodeRabbit skips draft PRs, so ask it once with `@coderabbitai review` when the PR leaves draft.
-3. **Next is Task 8:** the red worklist.
-   - Inputs: #717's 42 cells, the cells citing every file that 19.6 edited, and §1 plus §5's wrapped-fact list.
-   - Carry: R14 now reds `:349`, so `LogPrivacyDriftTests`' count needs its own red, such as W1 on `warn`.
-   - Row 5 of §1 is timing-shaped, recorded as k of n.
-4. **Then the reds by route:** Task 9 .NET, Task 10 JVM, Task 11 Android, Task 12 iOS. Take a fresh session at each route boundary.
-5. **Standing rules:**
+1. **Task 8 is done** (`5a125218`): record §4 holds the red worklist, 79 cells to re-run (36 #717, 37 #711, 6 staled by Stage 1) and 6 remainder (`:555`, `:556`, `:557`, `:558`, `:559`, `:621`). Rows by route: .NET 49, JVM 8, Android 6, iOS 9. The owner ruled on 2026-12-03: `:568`, `:591` and `:595` re-run, and the six Stage-1-staled cells (`:606`, `:611`, `:612`, `:636`, `:637`, `:639`) are in. `OffPool.cs` stales nothing (doc-comment only). Row A5 should pick an allowlist entry other than the `old_pages_frame` one, so it does not also red the drift test.
+2. **Next is Task 9, .NET reds** (§4.5 .NET rows): sonnet subagent, about 15 rows per chunk, one after another, never parallel. One `dotnet test` at a time as a direct command. Commit per chunk, then a fresh session for Task 10 JVM.
+3. **Then:** Task 10 JVM, Task 11 Android, Task 12 iOS, Task 13 re-stale check, Task 14 closing. Fresh session at each route boundary.
+4. **Standing rules:**
    - No Claude signature, no `Co-Authored-By` trailer and no session link.
    - No closing keywords. The PR body says "to be closed".
    - Ask with AskUserQuestion, with one option marked (Recommended).
    - Execution is subagent-driven, and every dispatch names its model.
    - Subagents never push, never dispatch CI and never run a full suite.
-   - Run one `dotnet test` at a time, always as a direct command. If the test-guard denies it, wait.
    - Never `pkill -f`, and never `&` in Bash.
    - A change to `ci.yml`'s .NET count also changes the README row.
+   - PR #768 is a draft; CodeRabbit skips drafts, so request `@coderabbitai review` once when it leaves draft. Do not merge.
    - iOS regressions (#753) wait for 19.7.
    - Release PR #745 is the owner's call.
