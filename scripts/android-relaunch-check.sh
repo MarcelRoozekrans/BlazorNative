@@ -22,7 +22,7 @@ check() {
   local line key2 max rest bad=0 lineno=0
   while IFS= read -r line || [ -n "$line" ]; do
     lineno=$((lineno + 1))
-    line=$(printf '%s' "$line" | sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    line=$(printf '%s' "$line" | tr -d '\r' | sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
     [ -z "$line" ] && continue
     set -- $line
     if [ "$#" -ne 2 ] || ! printf '%s' "$2" | grep -Eq '^[0-9]+$'; then
@@ -43,7 +43,7 @@ check() {
     n=$(printf '%s' "$hashes" | wc -w | tr -d ' ')
     checked=$((checked + 1))
     [ "$n" -le 1 ] && continue
-    max=$(sed -e 's/[[:space:]]*#.*$//' "$allow" | awk -v k="$key" '$1 == k { print $2; exit }')
+    max=$(tr -d '\r' < "$allow" | sed -e 's/[[:space:]]*#.*$//' | awk -v k="$key" '$1 == k { print $2; exit }')
     if [ -n "$max" ]; then
       if [ "$n" -le "$max" ]; then continue; fi
       echo "::error::$key ran on $n MainActivity instances, more than its allowlisted $max: ${hashes% } (#582)" >&2
@@ -64,9 +64,9 @@ self_test() {
   allow=$(mktemp)
   printf '%s\n' 'RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame 2  # fixture' \
     'RecreationAndroidTest.a_recreated_activity_on_an_unrouted_page_keeps_that_page 2  # fixture' > "$allow"
-  expect() { # name expected-rc root [required-output]
+  expect() { # name expected-rc root [required-output] [allowlist]
     local o r
-    o=$(check "$3" "$allow" 2>&1); r=$?
+    o=$(check "$3" "${5:-$allow}" 2>&1); r=$?
     printf '%s\n' "$o"
     if [ "$r" -ne "$2" ]; then echo "self-test FAILED: $1 exited $r, expected $2" >&2; rc=1; return; fi
     if [ -n "${4:-}" ] && ! printf '%s' "$o" | grep -Fq -- "$4"; then
@@ -76,8 +76,11 @@ self_test() {
   expect two-hashes 1 "$fx/two-hashes" '::error::BnDeepLinkVectorTest.everyVector_parsesToTheSharedExpectation ran on 2 MainActivity instances'
   expect listed 0 "$fx/listed"
   expect listed-three 1 "$fx/listed-three" 'more than its allowlisted 2'
+  # A CRLF allowlist line with no comment: the max must read as 2, not 2 plus a carriage return.
+  printf 'RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame 2\r\n' > "$allow.crlf"
+  expect listed-crlf 0 "$fx/listed" "relaunch check: 1 logcat(s) checked" "$allow.crlf"
   expect empty 1 "$fx/empty" 'no per-test logcat under'
-  rm -f "$allow"
+  rm -f "$allow" "$allow.crlf"
   [ "$rc" -eq 0 ] && echo "self-test passed"
   return "$rc"
 }
