@@ -545,9 +545,13 @@ version, the tag and the changelog, and the merge does the rest:**
    > job's log; the failing step says which case it is:
    >
    > - **Exit code 2 from `check` or `apply` with a drain message.** An orphan `*REMOVED*`
-   >   entry, one with no matching `Shipped.txt` line, a duplicate line, or a package directory
-   >   holding only one of its two baseline files. Fix it in `Unshipped.txt` through an ordinary
-   >   PR: an ordinary PR may edit `Unshipped.txt`, never an existing `Shipped.txt`.
+   >   entry, one with no matching `Shipped.txt` line, or a duplicate line. Fix it in
+   >   `Unshipped.txt` through an ordinary PR: an ordinary PR may edit `Unshipped.txt`, never an
+   >   existing `Shipped.txt`.
+   > - **Exit code 2 naming a package directory that holds only one of its two baseline
+   >   files.** Add the missing file through an ordinary PR. For a lone `PublicAPI.Unshipped.txt`,
+   >   add a `PublicAPI.Shipped.txt` holding only the header line `#nullable enable`. For a lone
+   >   `PublicAPI.Shipped.txt`, add a `PublicAPI.Unshipped.txt` holding only that header line.
    > - **Exit code 2 from `check` or `apply` with an IO error** (a file that could not be read
    >   or written). Nothing in the tree is wrong; re-run the workflow.
    > - **The library build fails** (the step "Build every library with a Shipped baseline
@@ -562,7 +566,8 @@ version, the tag and the changelog, and the merge does the rest:**
    > (its `workflow_dispatch` trigger) on `main`.
    >
    > **A new package** may add its `PublicAPI.Shipped.txt` in an ordinary PR, as long as the
-   > file holds only the header line `#nullable enable` (a BOM or CRLF line ending is fine).
+   > file holds only the header line `#nullable enable` (a BOM, a CRLF line ending or a missing
+   > final newline is fine).
    > Its API goes in its `PublicAPI.Unshipped.txt` like any other, and the next release
    > drains it. Any other change to a `Shipped.txt` in an ordinary PR (an add with API lines,
    > an edit, a delete) reds `build-test`.
