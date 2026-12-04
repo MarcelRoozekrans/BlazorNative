@@ -4162,6 +4162,7 @@ the app's handler through a forwarding hook.
 
 #### Phase 19.8: API baseline drain (A5) [status: pending]
 **Goal:** Move the shipped API from every `PublicAPI.Unshipped.txt` into `PublicAPI.Shipped.txt` in a release, then hold the baselines unchanged for one release cycle, so 19.9 can grade A5.
+**Plan:** `docs/superpowers/plans/2026-12-04-phase-19.8-api-baseline-drain.md`
 **Surface:** Infra
 **HelpWanted:** no
 
