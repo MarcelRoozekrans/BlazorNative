@@ -116,11 +116,25 @@ public sealed class ApiDrainTests : IDisposable
     {
         WritePair("P2", "#nullable enable\n", "#nullable enable\n");
         WritePair("P1", "#nullable enable\n", "#nullable enable\n");
-        WritePair("P3", "#nullable enable\n", null);
+        Directory.CreateDirectory(Path.Combine(_root, "src", "NoBaselines"));
         IReadOnlyList<BaselinePair> pairs = BaselineDiscovery.Find(_root);
         Assert.Equal(new[] { "P1", "P2" }, pairs.Select(p => p.Package));
         Assert.EndsWith("PublicAPI.Shipped.txt", pairs[0].ShippedPath);
         Assert.EndsWith("PublicAPI.Unshipped.txt", pairs[0].UnshippedPath);
+    }
+
+    /// <summary>A package directory with only one of the two baselines is broken, not
+    /// "not a package": skipping it would leave its API undrained with no error.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Discover_LoneBaselineFile_ThrowsNamingTheDirectory(bool shippedOnly)
+    {
+        WritePair("P1", "#nullable enable\n", "#nullable enable\n");
+        WritePair("PLone", shippedOnly ? "#nullable enable\n" : null, shippedOnly ? null : "#nullable enable\n");
+        var ex = Assert.Throws<BaselineDrainException>(() => BaselineDiscovery.Find(_root));
+        Assert.Contains("PLone", ex.Message);
+        Assert.Contains(shippedOnly ? "PublicAPI.Unshipped.txt" : "PublicAPI.Shipped.txt", ex.Message);
     }
 
     [Fact]
