@@ -11,9 +11,11 @@ public static class Program
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
+        if (args.Length > 0 && args[0] == "guard") return Guard(args, stdout, stderr);
+
         if (args.Length != 2 || (args[0] != "apply" && args[0] != "check"))
         {
-            stderr.WriteLine("usage: BlazorNative.ApiDrain apply|check <repoRoot>");
+            stderr.WriteLine("usage: BlazorNative.ApiDrain apply|check <repoRoot> | guard <repoRoot> " + GuardUsage);
             return 2;
         }
 
@@ -33,6 +35,43 @@ public static class Program
             }
 
             return 0;
+        }
+        catch (Exception ex) when (ex is BaselineDrainException or IOException or UnauthorizedAccessException)
+        {
+            stderr.WriteLine(ex.Message);
+            return 2;
+        }
+    }
+
+    private const string GuardUsage = "--changed-files <path> --head-ref <ref> --author <login> --head-repo <repo> --base-repo <repo>";
+
+    /// <summary>"guard": exit 0 when Ok, 1 with a GitHub error annotation on stdout when not, 2 on a usage or drain error.</summary>
+    private static int Guard(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        var opts = new Dictionary<string, string>(StringComparer.Ordinal);
+        string[] required = ["--changed-files", "--head-ref", "--author", "--head-repo", "--base-repo"];
+        bool valid = args.Length == 2 + required.Length * 2;
+        for (int i = 2; valid && i < args.Length; i += 2)
+            valid = required.Contains(args[i]) && opts.TryAdd(args[i], args[i + 1]);
+        if (!valid)
+        {
+            stderr.WriteLine("usage: BlazorNative.ApiDrain guard <repoRoot> " + GuardUsage);
+            return 2;
+        }
+
+        try
+        {
+            string repoRoot = args[1];
+            bool isRelease = ReleasePrIdentity.IsReleasePr(opts["--head-ref"], opts["--author"], opts["--head-repo"], opts["--base-repo"]);
+            string[]? changed = File.Exists(opts["--changed-files"])
+                ? File.ReadAllLines(opts["--changed-files"]).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray()
+                : null;
+            // Only a release PR needs the tree read; an ordinary PR must not depend on it.
+            bool drained = isRelease && BaselineDrain.IsDrained(repoRoot);
+
+            GuardResult result = ShippedGuard.Evaluate(changed, isRelease, drained);
+            stdout.WriteLine(result.Ok ? result.Message : "::error::" + result.Message);
+            return result.Ok ? 0 : 1;
         }
         catch (Exception ex) when (ex is BaselineDrainException or IOException or UnauthorizedAccessException)
         {

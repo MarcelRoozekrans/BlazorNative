@@ -190,7 +190,7 @@ public sealed class ApiDrainTests : IDisposable
     }
 
     [Fact]
-    public void Cli_Apply_WriteFailure_ExitsTwoWithMessageOnStderr()
+    public void Cli_Apply_IoFailure_ExitsTwoWithMessageOnStderr()
     {
         WritePair("PkgW", "#nullable enable\nA\n", "#nullable enable\nB\n");
         string shipped = Path.Combine(_root, "src", "PkgW", "PublicAPI.Shipped.txt");
