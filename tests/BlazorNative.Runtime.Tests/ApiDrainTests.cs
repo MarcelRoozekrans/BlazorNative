@@ -217,6 +217,37 @@ public sealed class ApiDrainTests : IDisposable
     }
 
     [Fact]
+    public void Cli_Apply_WriteFailure_LeavesPairIntactAndRetrySucceeds()
+    {
+        WritePair("PkgT", "#nullable enable\nA\n", "#nullable enable\nB\n");
+        string shipped = Path.Combine(_root, "src", "PkgT", "PublicAPI.Shipped.txt");
+        string unshipped = Path.Combine(_root, "src", "PkgT", "PublicAPI.Unshipped.txt");
+        byte[] shippedBefore = File.ReadAllBytes(shipped);
+        byte[] unshippedBefore = File.ReadAllBytes(unshipped);
+
+        // A shared read hold does not block a write on Linux (.NET takes only a shared flock for it),
+        // so the failing write is injected: Shipped is written, then Unshipped throws.
+        var o = new StringWriter();
+        var e = new StringWriter();
+        int code = Program.Run(["apply", _root], o, e, (path, text) =>
+        {
+            if (path == unshipped) throw new IOException("injected write failure: " + path);
+            File.WriteAllText(path, text);
+        });
+        Assert.Equal(2, code);
+        Assert.Contains("PublicAPI.Unshipped.txt", e.ToString());
+
+        Assert.Equal(shippedBefore, File.ReadAllBytes(shipped));
+        Assert.Equal(unshippedBefore, File.ReadAllBytes(unshipped));
+
+        var (retryCode, retryOut, _) = RunCli("apply", _root);
+        Assert.Equal(0, retryCode);
+        Assert.Equal("PkgT: +1 -0\n", retryOut.Replace("\r\n", "\n"));
+        Assert.Equal("#nullable enable\nA\nB\n", File.ReadAllText(shipped));
+        Assert.Equal("#nullable enable\n", File.ReadAllText(unshipped));
+    }
+
+    [Fact]
     public void Drain_DuplicateLineInShipped_Throws()
     {
         var ex = Assert.Throws<BaselineDrainException>(() =>

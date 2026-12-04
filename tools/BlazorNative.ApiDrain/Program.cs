@@ -9,7 +9,11 @@ public static class Program
     /// <summary>"apply &lt;repoRoot&gt;" writes the drained files; "check &lt;repoRoot&gt;" writes nothing and exits 1 if any pair would change. Exit 2 on a drain error.</summary>
     public static int Run(string[] args) => Run(args, Console.Out, Console.Error);
 
-    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr) =>
+        Run(args, stdout, stderr, WriteUtf8NoBom);
+
+    /// <summary>The seam for the write phase: tests inject a writer that fails on a chosen path, which no file lock can do portably.</summary>
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr, Action<string, string> writeFile)
     {
         if (args.Length > 0 && args[0] == "guard") return Guard(args, stdout, stderr);
 
@@ -25,12 +29,10 @@ public static class Program
             bool anyChanged = evaluated.Any(e => e.Result.Changed);
             if (args[0] == "check") return anyChanged ? 1 : 0;
 
-            var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
             foreach (var (pair, result) in evaluated)
             {
                 if (!result.Changed) continue;
-                File.WriteAllText(pair.ShippedPath, result.ShippedText, utf8);
-                File.WriteAllText(pair.UnshippedPath, result.UnshippedText, utf8);
+                WritePair(pair, result, writeFile);
                 stdout.WriteLine($"{result.Package}: +{result.Added} -{result.Removed}");
             }
 
@@ -41,6 +43,37 @@ public static class Program
             stderr.WriteLine(ex.Message);
             return 2;
         }
+    }
+
+    private static void WriteUtf8NoBom(string path, string text) =>
+        File.WriteAllText(path, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+    /// <summary>
+    /// Writes Shipped then Unshipped. If either write fails, both files are put back as they were, so a
+    /// retry sees the original pair instead of a duplicate-entry error. The restore is best effort and
+    /// never replaces the original error.
+    /// </summary>
+    private static void WritePair(BaselinePair pair, DrainResult result, Action<string, string> writeFile)
+    {
+        byte[] shippedOriginal = File.ReadAllBytes(pair.ShippedPath);
+        byte[] unshippedOriginal = File.ReadAllBytes(pair.UnshippedPath);
+        try
+        {
+            writeFile(pair.ShippedPath, result.ShippedText);
+            writeFile(pair.UnshippedPath, result.UnshippedText);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            TryRestore(pair.ShippedPath, shippedOriginal);
+            TryRestore(pair.UnshippedPath, unshippedOriginal);
+            throw;
+        }
+    }
+
+    private static void TryRestore(string path, byte[] original)
+    {
+        try { File.WriteAllBytes(path, original); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private const string GuardUsage = "--changed-files <path> --added-files <path> --head-ref <ref> --author <login> --head-repo <repo> --base-repo <repo>";
