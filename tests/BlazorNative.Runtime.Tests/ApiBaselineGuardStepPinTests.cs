@@ -120,7 +120,7 @@ public sealed class ApiBaselineGuardStepPinTests
         Assert.True(diffs.Length >= 2, $"found {diffs.Length} git diff commands in the guard step; expected the changed list and the added list.\n{RunBlock()}");
         foreach (string diff in diffs)
             Assert.True(diff.Contains("git -c core.quotePath=false diff --name-only --no-renames", StringComparison.Ordinal),
-                $"this git diff in the guard step does not start with `git -c core.quotePath=false diff --name-only --no-renames`: {diff}");
+                $"this git diff in the guard step does not contain `git -c core.quotePath=false diff --name-only --no-renames`: {diff}");
     }
 
     /// <summary>The added list is the PR's added paths and reaches the guard,
