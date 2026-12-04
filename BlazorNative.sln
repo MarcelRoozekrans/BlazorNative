@@ -46,6 +46,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BlazorNative.LogExitProbe",
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BlazorNative.PerfBench", "tests\BlazorNative.PerfBench\BlazorNative.PerfBench.csproj", "{40C5DEC4-9E29-46D3-AC26-36B832B3F909}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BlazorNative.ApiDrain", "tools\BlazorNative.ApiDrain\BlazorNative.ApiDrain.csproj", "{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -272,6 +274,18 @@ Global
 		{40C5DEC4-9E29-46D3-AC26-36B832B3F909}.Release|x64.Build.0 = Release|Any CPU
 		{40C5DEC4-9E29-46D3-AC26-36B832B3F909}.Release|x86.ActiveCfg = Release|Any CPU
 		{40C5DEC4-9E29-46D3-AC26-36B832B3F909}.Release|x86.Build.0 = Release|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Debug|x64.Build.0 = Debug|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Debug|x86.Build.0 = Debug|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Release|Any CPU.Build.0 = Release|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Release|x64.ActiveCfg = Release|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Release|x64.Build.0 = Release|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Release|x86.ActiveCfg = Release|Any CPU
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -291,5 +305,6 @@ Global
 		{1DA248F6-5554-41DF-B676-6D2795CF7DFF} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 		{D8940C3A-F8E4-48BD-BF55-A49CA7AAE8A7} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{40C5DEC4-9E29-46D3-AC26-36B832B3F909} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{424EBA9A-37A3-47B1-BDD6-B2C5F7B28608} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 	EndGlobalSection
 EndGlobal
