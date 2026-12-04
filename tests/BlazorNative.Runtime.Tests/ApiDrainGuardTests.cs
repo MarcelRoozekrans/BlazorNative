@@ -165,4 +165,59 @@ public sealed class ApiDrainGuardTests : IDisposable
         Assert.Equal("", output);
         Assert.Contains("usage:", err);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Guard_QuotedPath_FailsClosed(bool isReleasePr)
+    {
+        GuardResult r = ShippedGuard.Evaluate(["\"src/F\\303\\266/PublicAPI.Shipped.txt\""], isReleasePr, releaseBranchDrained: true);
+        Assert.False(r.Ok);
+        Assert.Contains("core.quotePath=false", r.Message);
+    }
+
+    [Fact]
+    public void Cli_Guard_QuotedPathLine_ExitsOneWithAnnotation()
+    {
+        var (code, output, _) = RunCli(GuardArgs(Changed("\"src/F\\303\\266/PublicAPI.Shipped.txt\"\n"), "feature/x", "marcel"));
+        Assert.Equal(1, code);
+        Assert.StartsWith("::error::", output);
+        Assert.Contains("core.quotePath=false", output);
+    }
+
+    [Fact]
+    public void Cli_Guard_DuplicateOption_ExitsTwoWithUsage()
+    {
+        var (code, output, err) = RunCli("guard", _root, "--changed-files", Changed(""), "--head-ref", "a", "--author", "b", "--head-repo", "o/r", "--head-repo", "o/r");
+        Assert.Equal(2, code);
+        Assert.Equal("", output);
+        Assert.Contains("usage:", err);
+    }
+
+    [Fact]
+    public void Cli_Guard_UnknownOption_ExitsTwoWithUsage()
+    {
+        var (code, output, err) = RunCli("guard", _root, "--changed-files", Changed(""), "--head-ref", "a", "--author", "b", "--head-repo", "o/r", "--bogus", "o/r");
+        Assert.Equal(2, code);
+        Assert.Equal("", output);
+        Assert.Contains("usage:", err);
+    }
+
+    [Fact]
+    public void Cli_Guard_ReleaseBranchWithWrongAuthor_ShippedEdit_ExitsOne()
+    {
+        var (code, output, _) = RunCli(GuardArgs(Changed("src/P/PublicAPI.Shipped.txt\n"), "release-please--branches--main", "marcel"));
+        Assert.Equal(1, code);
+        Assert.StartsWith("::error::", output);
+        Assert.Contains("src/P/PublicAPI.Shipped.txt", output);
+    }
+
+    [Fact]
+    public void Cli_Guard_ReleaseBranchFromFork_ShippedEdit_ExitsOne()
+    {
+        var (code, output, _) = RunCli(GuardArgs(Changed("src/P/PublicAPI.Shipped.txt\n"), "release-please--branches--main", "github-actions[bot]", headRepo: "fork/r"));
+        Assert.Equal(1, code);
+        Assert.StartsWith("::error::", output);
+        Assert.Contains("src/P/PublicAPI.Shipped.txt", output);
+    }
 }

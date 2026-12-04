@@ -28,6 +28,10 @@ public static class ShippedGuard
         if (changedPaths is null)
             return new GuardResult(false, "cannot see the diff: the changed-files list is unavailable, so the Shipped baseline guard cannot run");
 
+        // git quotes non-ASCII and special paths by default; a quoted line would slip past the match.
+        if (changedPaths.Any(p => p.TrimStart().StartsWith('"')))
+            return new GuardResult(false, "the changed-files list contains a quoted path, which cannot be matched reliably; produce it with git -c core.quotePath=false diff --name-only --no-renames");
+
         if (isReleasePr)
         {
             return releaseBranchDrained
