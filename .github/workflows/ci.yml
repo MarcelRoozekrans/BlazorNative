@@ -161,6 +161,7 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
+          PR_REF: ${{ github.ref }}
         run: |
           $base = "origin/$env:BASE_REF"
           git fetch --no-tags --depth=200 origin "+refs/heads/$($env:BASE_REF):refs/remotes/$base"
@@ -170,13 +171,18 @@ jobs:
             $mergeBase = git merge-base $base HEAD 2>$null
             if ($LASTEXITCODE -ne 0) { $mergeBase = $null }
             if (-not $mergeBase) {
-              git fetch --no-tags --deepen=200 origin
+              # Explicit refspecs: the base AND the merge ref we are on (HEAD), so
+              # both shallow boundaries deepen and no other branch is fetched.
+              git fetch --no-tags --deepen=200 origin "+refs/heads/$($env:BASE_REF):refs/remotes/$base" "+$($env:PR_REF):refs/remotes/origin/pr-merge"
               if ($LASTEXITCODE -ne 0) { Write-Host "::error::git fetch --deepen failed (exit $LASTEXITCODE)"; exit 1 }
             }
           }
           if (-not $mergeBase) { Write-Host "::error::No merge base between $base and HEAD after deepening; the API baseline guard cannot compute the PR diff."; exit 1 }
           $changed = Join-Path $env:RUNNER_TEMP "changed.txt"
           Remove-Item $changed -ErrorAction SilentlyContinue
+          # git writes UTF-8 paths; without this pwsh decodes them with the Windows
+          # OEM codepage and a non-ASCII path reaches the guard mangled.
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $files = git -c core.quotePath=false diff --name-only --no-renames "$base...HEAD"
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::git diff $base...HEAD failed (exit $LASTEXITCODE)"; exit 1 }
           # A diff with no files leaves an empty (but present) file: the guard
