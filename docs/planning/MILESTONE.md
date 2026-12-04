@@ -31,7 +31,8 @@ Scope comes from the owner's decision of 2026-11-04 and the brainstorm of 2026-1
 - [ ] **The timing marks are silent at `Warn`**, proven both ways like Q1: zero marks at the default and marks present at `Verbose`.
 - [x] **#621, #600 and #593 are closed**, each fixed with a pin that reds without the fix, or, for #593, the drop is documented where consumers read it, if the owner chooses that branch.
   - *Done 2026-12-03 (19.5, #757, merged as `fd71fd5f`):* #621, #600 and #593 are fixed and closed, each with pins that red without the fix; the reds are in `docs/plans/2026-12-02-phase-19.5-record.md`. For #593 the strict batch is delivered before its fault surfaces, a dropped batch forgets its call sites and removes its disposed components' views at the next frame, and the remaining #164 drop is documented where consumers read it.
-- [ ] **#711, #582 and #716 are closed**, and **#717 and #562 are closed or reduced to a written, owner-accepted remainder** on the issue.
+- [x] **#711, #582 and #716 are closed**, and **#717 and #562 are closed or reduced to a written, owner-accepted remainder** on the issue.
+  - *Done 2026-12-04 (19.6, #768, merged as `f2884d0d`):* #711, #582, #716, #562 and #765 are closed, each with the record link at the merge commit. #717 is closed with its six structural cells as the owner-accepted remainder, written on the issue. The reds are in `docs/plans/2026-12-03-phase-19.6-record.md`. #765's notifications schedule flake moved to #769.
 - [ ] **P3 is graded** against its five acceptance items from a real-iPhone session, with a record under `docs/plans/`. Any finding from the session is fixed or filed and graded against 1.0.
 - [ ] **The criteria file is re-graded** on the final head: every row has a state and evidence dated in M19, the scoreboard is rewritten, and any new blocker found since July is added with its class.
 - [ ] **The 1.0 outcome is recorded:** either 1.0.0 is published (a `Release-As: 1.0.0` commit merged by the owner, the release PR merged by the owner, and every package `.nupkg` answering a HEAD request on nuget.org), or the criteria file and STATE.md list every open blocker with its owner, and no tag is cut.
@@ -45,7 +46,7 @@ No milestone tag, per `CONVENTIONS.md`: release-please owns releases.
 3. Phase 19.3 — baseline run and report [complete]
 4. Phase 19.4 — performance fixes (#575, regressions, #12/#13 verdicts) [complete]
 5. Phase 19.5 — Android and batch correctness (#621, #600, #593) [complete]
-6. Phase 19.6 — CI and pin hygiene (#711, #582, #716, #717, #562, #765) [active]
+6. Phase 19.6 — CI and pin hygiene (#711, #582, #716, #717, #562, #765) [complete]
 7. Phase 19.7 — real-iPhone session (P3 and iOS real-device perf) [pending]
 8. Phase 19.8 — API baseline drain (A5) [pending]
 9. Phase 19.9 — the 1.0 decision [pending]
