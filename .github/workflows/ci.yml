@@ -139,10 +139,14 @@ jobs:
       # An ordinary PR that edits one rewrites history the analyzers then trust,
       # so a removed or renamed public member stops reddening anywhere. Only the
       # release-please PR may touch Shipped, and only when it drains Unshipped
-      # into it. What reds it: any non-release PR whose diff names a
-      # PublicAPI.Shipped.txt, a release PR that leaves Unshipped non-empty, and
-      # a diff the step cannot compute (the guard fails closed, so a missing or
-      # quoted-path file reds rather than passes). Spec:
+      # into it. One exception: an ordinary PR may ADD a PublicAPI.Shipped.txt
+      # that holds only the `#nullable enable` header line (a new package's
+      # empty record); the guard reads its content from the checkout. What reds
+      # it: any non-release PR whose diff names a PublicAPI.Shipped.txt other
+      # than such a header-only add (any other add, any modify, any delete), a
+      # release PR that is not drained (check mode would change a file), and a
+      # diff the step cannot compute (the guard fails closed, so a missing or
+      # quoted-path list reds rather than passes). Spec:
       # docs/superpowers/specs/2026-12-04-phase-19.8-design.md
       #
       # The diff is THREE-dot (origin/<base>...HEAD), not two-dot: the checkout is
@@ -179,16 +183,22 @@ jobs:
           }
           if (-not $mergeBase) { Write-Host "::error::No merge base between $base and HEAD after deepening; the API baseline guard cannot compute the PR diff."; exit 1 }
           $changed = Join-Path $env:RUNNER_TEMP "changed.txt"
-          Remove-Item $changed -ErrorAction SilentlyContinue
+          $added = Join-Path $env:RUNNER_TEMP "added.txt"
+          Remove-Item $changed, $added -ErrorAction SilentlyContinue
           # git writes UTF-8 paths; without this pwsh decodes them with the Windows
           # OEM codepage and a non-ASCII path reaches the guard mangled.
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $files = git -c core.quotePath=false diff --name-only --no-renames "$base...HEAD"
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::git diff $base...HEAD failed (exit $LASTEXITCODE)"; exit 1 }
+          # The paths the PR adds: the only Shipped baselines an ordinary PR may
+          # touch, and only when the added file is the header line alone.
+          $addedFiles = git -c core.quotePath=false diff --name-only --no-renames --diff-filter=A "$base...HEAD"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::git diff --diff-filter=A $base...HEAD failed (exit $LASTEXITCODE)"; exit 1 }
           # A diff with no files leaves an empty (but present) file: the guard
           # reads present-and-empty as "nothing changed" and absent as "unknown".
           Set-Content -Path $changed -Value $files -Encoding utf8NoBOM
-          dotnet run --project tools/BlazorNative.ApiDrain -c Release -- guard . --changed-files $changed --head-ref $env:HEAD_REF --author $env:PR_AUTHOR --head-repo $env:HEAD_REPO --base-repo $env:BASE_REPO
+          Set-Content -Path $added -Value $addedFiles -Encoding utf8NoBOM
+          dotnet run --project tools/BlazorNative.ApiDrain -c Release -- guard . --changed-files $changed --added-files $added --head-ref $env:HEAD_REF --author $env:PR_AUTHOR --head-repo $env:HEAD_REPO --base-repo $env:BASE_REPO
           exit $LASTEXITCODE
 
       - name: Setup JDK 25 (Temurin — Gradle daemon + sdkmanager)
