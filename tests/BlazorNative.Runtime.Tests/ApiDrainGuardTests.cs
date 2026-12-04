@@ -22,10 +22,75 @@ public sealed class ApiDrainGuardTests : IDisposable
     public void IsReleasePr_RequiresBranchAuthorAndSameRepo(string head, string author, string headRepo, string baseRepo, bool expected) =>
         Assert.Equal(expected, ReleasePrIdentity.IsReleasePr(head, author, headRepo, baseRepo));
 
+    /// <summary>The pre-2b shape: nothing added, no file readable.</summary>
+    private static GuardResult Eval(IReadOnlyList<string>? changed, bool isReleasePr, bool releaseBranchDrained) =>
+        ShippedGuard.Evaluate(changed, [], _ => null, isReleasePr, releaseBranchDrained);
+
+    private const string NewShipped = "src/BlazorNative.New/PublicAPI.Shipped.txt";
+
+    // ── 2b: an ordinary PR may ADD a header-only Shipped baseline (a new package) ──
+
+    [Theory]
+    [InlineData("#nullable enable\n")]
+    [InlineData("#nullable enable\r\n")]
+    [InlineData("\uFEFF#nullable enable\n")]
+    public void Guard_OrdinaryPr_AddedHeaderOnlyShipped_Passes(string content)
+    {
+        GuardResult r = ShippedGuard.Evaluate([NewShipped, "src/BlazorNative.New/PublicAPI.Unshipped.txt"], [NewShipped],
+            p => p == NewShipped ? content : null, isReleasePr: false, releaseBranchDrained: false);
+        Assert.True(r.Ok, r.Message);
+    }
+
+    [Theory]
+    [InlineData("#nullable enable\nA.B() -> void\n")]
+    [InlineData("#nullable enable")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void Guard_OrdinaryPr_AddedShippedThatIsNotHeaderOnly_Fails(string? content)
+    {
+        GuardResult r = ShippedGuard.Evaluate([NewShipped], [NewShipped], _ => content, false, false);
+        Assert.False(r.Ok);
+        Assert.Contains(NewShipped, r.Message);
+    }
+
+    [Fact]
+    public void Guard_OrdinaryPr_ModifiedToHeaderOnly_Fails()
+    {
+        // Changed but not added: an existing baseline emptied to its header is a rewrite of history.
+        GuardResult r = ShippedGuard.Evaluate([ShippedCore], [], _ => "#nullable enable\n", false, false);
+        Assert.False(r.Ok);
+        Assert.Contains(ShippedCore, r.Message);
+    }
+
+    [Fact]
+    public void Guard_OrdinaryPr_AdmitsOnlyTheHeaderOnlyAdd_NotItsNeighbour()
+    {
+        GuardResult r = ShippedGuard.Evaluate([NewShipped, ShippedCore], [NewShipped], _ => "#nullable enable\n", false, false);
+        Assert.False(r.Ok);
+        Assert.Contains(ShippedCore, r.Message);
+        Assert.DoesNotContain(NewShipped, r.Message);
+    }
+
+    [Fact]
+    public void Guard_NullAddedList_Fails()
+    {
+        GuardResult r = ShippedGuard.Evaluate(["src/A.cs"], null, _ => null, isReleasePr: false, releaseBranchDrained: false);
+        Assert.False(r.Ok);
+        Assert.Contains("added-files", r.Message);
+    }
+
+    [Fact]
+    public void Guard_QuotedAddedPath_FailsClosed()
+    {
+        GuardResult r = ShippedGuard.Evaluate(["src/A.cs"], ["\"src/F\\303\\266/PublicAPI.Shipped.txt\""], _ => null, false, false);
+        Assert.False(r.Ok);
+        Assert.Contains("core.quotePath=false", r.Message);
+    }
+
     [Fact]
     public void Guard_OrdinaryPr_ShippedChange_Fails()
     {
-        GuardResult r = ShippedGuard.Evaluate(["README.md", ShippedCore], isReleasePr: false, releaseBranchDrained: true);
+        GuardResult r = Eval(["README.md", ShippedCore], isReleasePr: false, releaseBranchDrained: true);
         Assert.False(r.Ok);
         Assert.Contains(ShippedCore, r.Message);
         Assert.DoesNotContain("README.md", r.Message);
@@ -35,7 +100,7 @@ public sealed class ApiDrainGuardTests : IDisposable
     public void Guard_OrdinaryPr_DeletedShipped_Fails()
     {
         // A deletion appears in `git diff --name-only --no-renames` like any other change.
-        GuardResult r = ShippedGuard.Evaluate(["src/Gone/PublicAPI.Shipped.txt"], false, true);
+        GuardResult r = Eval(["src/Gone/PublicAPI.Shipped.txt"], false, true);
         Assert.False(r.Ok);
         Assert.Contains("src/Gone/PublicAPI.Shipped.txt", r.Message);
     }
@@ -43,7 +108,7 @@ public sealed class ApiDrainGuardTests : IDisposable
     [Fact]
     public void Guard_OrdinaryPr_BackslashPath_StillCaught()
     {
-        Assert.False(ShippedGuard.Evaluate(["src\\BlazorNative.Core\\PublicAPI.Shipped.txt"], false, true).Ok);
+        Assert.False(Eval(["src\\BlazorNative.Core\\PublicAPI.Shipped.txt"], false, true).Ok);
     }
 
     [Theory]
@@ -53,23 +118,23 @@ public sealed class ApiDrainGuardTests : IDisposable
     [InlineData("src/BlazorNative.Core/publicapi.shipped.txt")]
     [InlineData("src/PublicAPI.Shipped.txt")]
     public void Guard_OrdinaryPr_NonBaselinePaths_Pass(string path) =>
-        Assert.True(ShippedGuard.Evaluate([path], false, true).Ok);
+        Assert.True(Eval([path], false, true).Ok);
 
     [Fact]
     public void Guard_OrdinaryPr_UnshippedChangeOnly_Passes()
     {
-        Assert.True(ShippedGuard.Evaluate(["src/BlazorNative.Core/PublicAPI.Unshipped.txt", "src/A.cs"], false, false).Ok);
-        Assert.True(ShippedGuard.Evaluate([], false, false).Ok);
+        Assert.True(Eval(["src/BlazorNative.Core/PublicAPI.Unshipped.txt", "src/A.cs"], false, false).Ok);
+        Assert.True(Eval([], false, false).Ok);
     }
 
     [Fact]
     public void Guard_ReleasePr_ShippedChange_Drained_Passes() =>
-        Assert.True(ShippedGuard.Evaluate([ShippedCore], isReleasePr: true, releaseBranchDrained: true).Ok);
+        Assert.True(Eval([ShippedCore], isReleasePr: true, releaseBranchDrained: true).Ok);
 
     [Fact]
     public void Guard_ReleasePr_Undrained_Fails()
     {
-        GuardResult r = ShippedGuard.Evaluate([ShippedCore], isReleasePr: true, releaseBranchDrained: false);
+        GuardResult r = Eval([ShippedCore], isReleasePr: true, releaseBranchDrained: false);
         Assert.False(r.Ok);
         Assert.Contains("drain", r.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -77,7 +142,7 @@ public sealed class ApiDrainGuardTests : IDisposable
     [Fact]
     public void Guard_NullChangedList_Fails()
     {
-        GuardResult r = ShippedGuard.Evaluate(null, isReleasePr: true, releaseBranchDrained: true);
+        GuardResult r = Eval(null, isReleasePr: true, releaseBranchDrained: true);
         Assert.False(r.Ok);
         Assert.Contains("diff", r.Message);
     }
@@ -106,8 +171,71 @@ public sealed class ApiDrainGuardTests : IDisposable
         return (code, o.ToString(), e.ToString());
     }
 
-    private string[] GuardArgs(string changedFile, string head, string author, string headRepo = "o/r") =>
-        ["guard", _root, "--changed-files", changedFile, "--head-ref", head, "--author", author, "--head-repo", headRepo, "--base-repo", "o/r"];
+    private string Added(string? content)
+    {
+        string path = Path.Combine(_root, "added.txt");
+        if (content is not null) File.WriteAllText(path, content);
+        return path;
+    }
+
+    private string[] GuardArgs(string changedFile, string head, string author, string headRepo = "o/r", string? addedFile = null) =>
+        ["guard", _root, "--changed-files", changedFile, "--added-files", addedFile ?? Added(""), "--head-ref", head, "--author", author, "--head-repo", headRepo, "--base-repo", "o/r"];
+
+    private void WriteFile(string relative, string content)
+    {
+        string path = Path.Combine(_root, relative.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content, new UTF8Encoding(false));
+    }
+
+    [Fact]
+    public void Cli_Guard_AddedHeaderOnlyShipped_Passes()
+    {
+        WriteFile(NewShipped, "#nullable enable\r\n");
+        var (code, output, err) = RunCli(GuardArgs(Changed(NewShipped + "\n"), "feature/x", "marcel", addedFile: Added(NewShipped + "\n")));
+        Assert.Equal(0, code);
+        Assert.DoesNotContain("::error::", output);
+        Assert.Equal("", err);
+    }
+
+    [Fact]
+    public void Cli_Guard_AddedShippedWithApiLine_ExitsOne()
+    {
+        WriteFile(NewShipped, "#nullable enable\nA.B() -> void\n");
+        var (code, output, _) = RunCli(GuardArgs(Changed(NewShipped + "\n"), "feature/x", "marcel", addedFile: Added(NewShipped + "\n")));
+        Assert.Equal(1, code);
+        Assert.StartsWith("::error::", output);
+        Assert.Contains(NewShipped, output);
+    }
+
+    [Fact]
+    public void Cli_Guard_ModifiedToHeaderOnly_ExitsOne()
+    {
+        WriteFile(ShippedCore, "#nullable enable\n");
+        var (code, output, _) = RunCli(GuardArgs(Changed(ShippedCore + "\n"), "feature/x", "marcel", addedFile: Added("")));
+        Assert.Equal(1, code);
+        Assert.StartsWith("::error::", output);
+        Assert.Contains(ShippedCore, output);
+    }
+
+    [Fact]
+    public void Cli_Guard_DeletedShipped_ExitsOne()
+    {
+        // Deleted: in the changed list, absent from the added list and from the checkout.
+        var (code, output, _) = RunCli(GuardArgs(Changed(ShippedCore + "\n"), "feature/x", "marcel", addedFile: Added("")));
+        Assert.Equal(1, code);
+        Assert.StartsWith("::error::", output);
+        Assert.Contains(ShippedCore, output);
+    }
+
+    [Fact]
+    public void Cli_Guard_MissingAddedFile_Fails()
+    {
+        var (code, output, _) = RunCli(GuardArgs(Changed(""), "feature/x", "marcel", addedFile: Path.Combine(_root, "nope-added.txt")));
+        Assert.Equal(1, code);
+        Assert.StartsWith("::error::", output);
+        Assert.Contains("added-files", output);
+    }
 
     [Fact]
     public void Cli_Guard_ExitsOneOnShippedEdit()
@@ -171,7 +299,7 @@ public sealed class ApiDrainGuardTests : IDisposable
     [InlineData(true)]
     public void Guard_QuotedPath_FailsClosed(bool isReleasePr)
     {
-        GuardResult r = ShippedGuard.Evaluate(["\"src/F\\303\\266/PublicAPI.Shipped.txt\""], isReleasePr, releaseBranchDrained: true);
+        GuardResult r = Eval(["\"src/F\\303\\266/PublicAPI.Shipped.txt\""], isReleasePr, releaseBranchDrained: true);
         Assert.False(r.Ok);
         Assert.Contains("core.quotePath=false", r.Message);
     }
@@ -188,7 +316,7 @@ public sealed class ApiDrainGuardTests : IDisposable
     [Fact]
     public void Cli_Guard_DuplicateOption_ExitsTwoWithUsage()
     {
-        var (code, output, err) = RunCli("guard", _root, "--changed-files", Changed(""), "--head-ref", "a", "--author", "b", "--head-repo", "o/r", "--head-repo", "o/r");
+        var (code, output, err) = RunCli("guard", _root, "--changed-files", Changed(""), "--added-files", Added(""), "--head-ref", "a", "--author", "b", "--head-repo", "o/r", "--head-repo", "o/r");
         Assert.Equal(2, code);
         Assert.Equal("", output);
         Assert.Contains("usage:", err);
@@ -197,7 +325,7 @@ public sealed class ApiDrainGuardTests : IDisposable
     [Fact]
     public void Cli_Guard_UnknownOption_ExitsTwoWithUsage()
     {
-        var (code, output, err) = RunCli("guard", _root, "--changed-files", Changed(""), "--head-ref", "a", "--author", "b", "--head-repo", "o/r", "--bogus", "o/r");
+        var (code, output, err) = RunCli("guard", _root, "--changed-files", Changed(""), "--added-files", Added(""), "--head-ref", "a", "--author", "b", "--head-repo", "o/r", "--bogus", "o/r");
         Assert.Equal(2, code);
         Assert.Equal("", output);
         Assert.Contains("usage:", err);
