@@ -542,10 +542,30 @@ version, the tag and the changelog, and the merge does the rest:**
    every push to `main` and drops the drain commit; the job re-adds it, so wait for the new
    head before approving.
    > **If `api-drain` fails**, the release PR has no drain commit and cannot go green. Read the
-   > job's log. Exit code 2 from the tool means an orphan `*REMOVED*` entry, one with no matching
-   > `Shipped.txt` line, or a duplicate line. Fix it in `Unshipped.txt` through an ordinary PR:
-   > an ordinary PR may edit `Unshipped.txt`, never `Shipped.txt`. The next push to `main`
-   > re-runs the job.
+   > job's log; the failing step says which case it is:
+   >
+   > - **Exit code 2 from `check` or `apply` with a drain message.** An orphan `*REMOVED*`
+   >   entry, one with no matching `Shipped.txt` line, a duplicate line, or a package directory
+   >   holding only one of its two baseline files. Fix it in `Unshipped.txt` through an ordinary
+   >   PR: an ordinary PR may edit `Unshipped.txt`, never an existing `Shipped.txt`.
+   > - **Exit code 2 from `check` or `apply` with an IO error** (a file that could not be read
+   >   or written). Nothing in the tree is wrong; re-run the workflow.
+   > - **The library build fails** (the step "Build every library with a Shipped baseline
+   >   against the drained baselines"). The drained baselines do not match the code: an
+   >   analyzer error such as RS0016 or RS0017 names the member. Fix the API or its
+   >   `Unshipped.txt` entry through an ordinary PR.
+   > - **The push is rejected.** The release branch moved under the job, usually because
+   >   release-please rebuilt it. Nothing is wrong; re-run the workflow and it drains the new head.
+   >
+   > A fix merged to `main` re-runs the job with that push. To re-run without waiting for a
+   > push, start `release-please.yml` by hand: Actions, release-please, **Run workflow**
+   > (its `workflow_dispatch` trigger) on `main`.
+   >
+   > **A new package** may add its `PublicAPI.Shipped.txt` in an ordinary PR, as long as the
+   > file holds only the header line `#nullable enable` (a BOM or CRLF line ending is fine).
+   > Its API goes in its `PublicAPI.Unshipped.txt` like any other, and the next release
+   > drains it. Any other change to a `Shipped.txt` in an ordinary PR (an add with API lines,
+   > an edit, a delete) reds `build-test`.
    > **If you never click, nothing breaks — it stalls.** A required check that
    > never ran cannot be satisfied, so the PR cannot merge: no tag, no Release, no
    > publish. **The failure direction is safe.** This is the deliberate price of

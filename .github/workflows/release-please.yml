@@ -75,7 +75,8 @@
 #   shipped; draining after the release would ship a tag whose baselines still
 #   call its API unshipped. The release PR is the one diff that IS the release.
 #   ci.yml's guard enforces the other half: only this PR may touch Shipped, and
-#   only when it is fully drained.
+#   only when it is fully drained. The one exception is a new package: an
+#   ordinary PR may add its PublicAPI.Shipped.txt holding only the header line.
 #
 #   WHY GITHUB_TOKEN. Same decision as the action step's token below: no PAT, no
 #   App, no stored secret. The cost is the same too: the drain commit's checks
