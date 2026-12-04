@@ -1,5 +1,5 @@
 #nullable enable
-BlazorNative.Http.BridgeHttpHandler
+BlazorNative.Http.BridgeHttpHandler 
 BlazorNative.Http.BridgeHttpHandler.BridgeHttpHandler(BlazorNative.Core.IMobileBridge! bridge) -> void
 BlazorNative.Http.ServiceCollectionExtensions
 Microsoft.Extensions.DependencyInjection.BlazorNativeHttpServicesServiceCollectionExtensions
