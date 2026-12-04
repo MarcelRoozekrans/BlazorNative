@@ -106,8 +106,8 @@ public sealed class ApiDrainTests : IDisposable
     [Fact]
     public void Check_IgnoresCrlfAndBom_OnInput()
     {
-        string shipped = "﻿#nullable enable\r\nA\r\nB\r\n";
-        string unshipped = "﻿#nullable enable\r\n";
+        string shipped = "\uFEFF#nullable enable\r\nA\r\nB\r\n";
+        string unshipped = "\uFEFF#nullable enable\r\n";
         Assert.False(BaselineDrain.Drain("P", shipped, unshipped).Changed);
     }
 
@@ -158,13 +158,70 @@ public sealed class ApiDrainTests : IDisposable
     public void Cli_Apply_ExitsTwoOnDrainError_WithMessageOnStderr()
     {
         WritePair("PkgE", "#nullable enable\n", "#nullable enable\n*REMOVED*Nope\n");
-        TextWriter original = Console.Error;
-        var captured = new StringWriter();
-        Console.SetError(captured);
-        try { Assert.Equal(2, Program.Run(["apply", _root])); }
-        finally { Console.SetError(original); }
-        Assert.Contains("PkgE", captured.ToString());
-        Assert.Contains("Nope", captured.ToString());
+        var (code, _, err) = RunCli("apply", _root);
+        Assert.Equal(2, code);
+        Assert.Contains("PkgE", err);
+        Assert.Contains("Nope", err);
+    }
+
+    [Fact]
+    public void Cli_Apply_PrintsOneExactLinePerChangedPackage()
+    {
+        WritePair("P1", "#nullable enable\nA\nB\n", "#nullable enable\nC\nD\n*REMOVED*A\n");
+        WritePair("P2", "#nullable enable\nX\n", "#nullable enable\n");
+        WritePair("P3", "#nullable enable\n", "#nullable enable\nY\n");
+        var (code, output, err) = RunCli("apply", _root);
+        Assert.Equal(0, code);
+        Assert.Equal("P1: +2 -1\nP3: +1 -0\n", output.Replace("\r\n", "\n"));
+        Assert.Equal("", err);
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData("apply")]
+    [InlineData("frobnicate", "x")]
+    [InlineData("apply", "a", "b")]
+    public void Cli_UsageError_ExitsTwoWithUsageOnStderr(params string[] args)
+    {
+        var (code, output, err) = RunCli(args);
+        Assert.Equal(2, code);
+        Assert.Equal("", output);
+        Assert.Contains("usage:", err);
+    }
+
+    [Fact]
+    public void Cli_Apply_WriteFailure_ExitsTwoWithMessageOnStderr()
+    {
+        WritePair("PkgW", "#nullable enable\nA\n", "#nullable enable\nB\n");
+        string shipped = Path.Combine(_root, "src", "PkgW", "PublicAPI.Shipped.txt");
+        // A read-only file refuses the write on Windows and on Linux for any non-root user;
+        // root ignores the bit, so there the failure cannot be provoked and the test is a no-op.
+        if (string.Equals(Environment.UserName, "root", StringComparison.Ordinal)) return;
+        File.SetAttributes(shipped, FileAttributes.ReadOnly);
+        try
+        {
+            var (code, _, err) = RunCli("apply", _root);
+            Assert.Equal(2, code);
+            Assert.Contains("PublicAPI.Shipped.txt", err);
+        }
+        finally { File.SetAttributes(shipped, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public void Drain_DuplicateLineInShipped_Throws()
+    {
+        var ex = Assert.Throws<BaselineDrainException>(() =>
+            BaselineDrain.Drain("PkgD", "#nullable enable\nA.B\nA.B\n", "#nullable enable\n"));
+        Assert.Contains("PkgD", ex.Message);
+        Assert.Contains("A.B", ex.Message);
+    }
+
+    private static (int Code, string Out, string Err) RunCli(params string[] args)
+    {
+        var o = new StringWriter();
+        var e = new StringWriter();
+        int code = Program.Run(args, o, e);
+        return (code, o.ToString(), e.ToString());
     }
 
     [Fact]

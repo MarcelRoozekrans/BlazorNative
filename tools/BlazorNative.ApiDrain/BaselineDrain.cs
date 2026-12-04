@@ -22,7 +22,10 @@ public static class BaselineDrain
 
         var shipped = new HashSet<string>(StringComparer.Ordinal);
         foreach (string line in Lines(normShipped))
-            shipped.Add(line);
+        {
+            if (!shipped.Add(line))
+                throw new BaselineDrainException($"{package}: duplicate line in PublicAPI.Shipped.txt: {line}");
+        }
 
         var adds = new List<string>();
         var removes = new List<string>();
@@ -35,7 +38,7 @@ public static class BaselineDrain
         foreach (string removed in removes)
         {
             if (!shipped.Remove(removed))
-                throw new BaselineDrainException($"{package}: '{RemovedPrefix}{removed}' names no line in PublicAPI.Shipped.txt (the text must match exactly, including a leading '~'): {removed}");
+                throw new BaselineDrainException($"{package}: '{RemovedPrefix}{removed}' names no line in PublicAPI.Shipped.txt (the text must match exactly, including a leading '~')");
         }
 
         foreach (string add in adds)
@@ -70,7 +73,7 @@ public static class BaselineDrain
     }
 
     private static string Normalize(string text) =>
-        text.TrimStart('﻿').Replace("\r\n", "\n");
+        text.TrimStart('\uFEFF').Replace("\r\n", "\n");
 
     private static IEnumerable<string> Lines(string normalized)
     {

@@ -7,11 +7,13 @@ public static class Program
     static int Main(string[] args) => Run(args);
 
     /// <summary>"apply &lt;repoRoot&gt;" writes the drained files; "check &lt;repoRoot&gt;" writes nothing and exits 1 if any pair would change. Exit 2 on a drain error.</summary>
-    public static int Run(string[] args)
+    public static int Run(string[] args) => Run(args, Console.Out, Console.Error);
+
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
         if (args.Length != 2 || (args[0] != "apply" && args[0] != "check"))
         {
-            Console.Error.WriteLine("usage: BlazorNative.ApiDrain apply|check <repoRoot>");
+            stderr.WriteLine("usage: BlazorNative.ApiDrain apply|check <repoRoot>");
             return 2;
         }
 
@@ -27,14 +29,14 @@ public static class Program
                 if (!result.Changed) continue;
                 File.WriteAllText(pair.ShippedPath, result.ShippedText, utf8);
                 File.WriteAllText(pair.UnshippedPath, result.UnshippedText, utf8);
-                Console.WriteLine($"{result.Package}: +{result.Added} -{result.Removed}");
+                stdout.WriteLine($"{result.Package}: +{result.Added} -{result.Removed}");
             }
 
             return 0;
         }
-        catch (BaselineDrainException ex)
+        catch (Exception ex) when (ex is BaselineDrainException or IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine(ex.Message);
+            stderr.WriteLine(ex.Message);
             return 2;
         }
     }
