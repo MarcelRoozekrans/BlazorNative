@@ -33,6 +33,7 @@ BlazorNative.Runtime.BlazorNativeFrame.Patches -> nint
 BlazorNative.Runtime.BlazorNativeFrame.TimestampMs -> long
 BlazorNative.Runtime.BlazorNativeInitOptions
 BlazorNative.Runtime.BlazorNativeInitOptions.BlazorNativeInitOptions() -> void
+BlazorNative.Runtime.BlazorNativeInitOptions.LogLevel -> int
 BlazorNative.Runtime.BlazorNativeInitOptions.PlatformInfoApiLevel -> int
 BlazorNative.Runtime.BlazorNativeInitOptions.PlatformInfoKind -> int
 BlazorNative.Runtime.BlazorNativeInitOptions.PlatformInfoNote -> nint
@@ -79,6 +80,7 @@ BlazorNative.Runtime.BlazorNativePatchKind.CreateNode = 1 -> BlazorNative.Runtim
 BlazorNative.Runtime.BlazorNativePatchKind.DetachEvent = 8 -> BlazorNative.Runtime.BlazorNativePatchKind
 BlazorNative.Runtime.BlazorNativePatchKind.RemoveNode = 3 -> BlazorNative.Runtime.BlazorNativePatchKind
 BlazorNative.Runtime.BlazorNativePatchKind.ReplaceText = 5 -> BlazorNative.Runtime.BlazorNativePatchKind
+BlazorNative.Runtime.BlazorNativePatchKind.ScrollTo = 10 -> BlazorNative.Runtime.BlazorNativePatchKind
 BlazorNative.Runtime.BlazorNativePatchKind.SetStyle = 6 -> BlazorNative.Runtime.BlazorNativePatchKind
 BlazorNative.Runtime.BlazorNativePatchKind.UpdateProp = 4 -> BlazorNative.Runtime.BlazorNativePatchKind
 BlazorNative.Runtime.Exports
