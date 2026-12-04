@@ -529,13 +529,15 @@ version, the tag and the changelog, and the merge does the rest:**
    props did not) **has not run either.** The click starts them; they then red a
    bad release PR *before* you can merge it.
    **The same click starts the checks on the drain commit.** On every run that leaves a
-   release PR open, the `api-drain` job in `release-please.yml` adds a
+   release PR open, the `api-drain` job in `release-please.yml` checks whether the branch is
+   already drained, and only if it is not, adds a
    `chore(api): drain public API baselines` commit to it. It moves each
    `src/*/PublicAPI.Unshipped.txt` into its `PublicAPI.Shipped.txt`; the body is one
    `<Package>: +A -R` line per changed package, and as a `chore` it is not in the changelog.
-   It is pushed with `GITHUB_TOKEN`, so its runs arrive approval-required too. **The PR head
-   you merge must be the drain commit, with its checks green.** If the head is release-please's
-   own commit, the branch is undrained and `build-test` reds by design (the step "API baselines:
+   It is pushed with `GITHUB_TOKEN`, so its runs arrive approval-required too. **When there is anything to
+   drain, the PR head you merge must be the drain commit, with its checks green.** When there
+   is nothing to drain, there is no drain commit and release-please's own head is the one to
+   merge. If the head is release-please's own commit and there is something to drain, the branch is undrained and `build-test` reds by design (the step "API baselines:
    Shipped is release-only, the release PR is drained"). release-please rebuilds the branch on
    every push to `main` and drops the drain commit; the job re-adds it, so wait for the new
    head before approving.
