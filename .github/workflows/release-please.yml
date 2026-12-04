@@ -92,20 +92,24 @@
 #   PR. It skips the run that cut a release: that run merged the PR it would
 #   drain.
 #
-#   ORDER: apply, build the seven libraries (the drained baselines must still
-#   satisfy the PublicAPI analyzers), run release-please's own parser over the
+#   ORDER: apply, build every library whose src/ directory holds a
+#   PublicAPI.Shipped.txt (the drained baselines must still satisfy the
+#   PublicAPI analyzers; the list is read from the tree, so a new package needs
+#   no edit here, and an empty list fails the job), run release-please's own parser over the
 #   drain commit message (the squash-merge carries it into main's history), and
 #   only then push, without force. A rejected push means the branch moved under
 #   the job; the next run drains the new head.
 #
 #   CONCURRENCY IS ON THE JOB, NOT THE WORKFLOW. Two drains must not race on
-#   one branch, so `api-drain` has its own group per ref and never cancels in
-#   progress: a drain cancelled between its commit and its push is worse than
-#   one that waits. GitHub keeps only the newest PENDING member of a group and
-#   cancels the rest. At workflow level that could cancel a pending
-#   release-merge run, whose validate, sbom and push jobs publish, in favour of
-#   a later push. On the job, only a pending drain is replaced, which is safe:
-#   every drain drains whatever the branch holds when it starts.
+#   the release branch, so `api-drain` has one constant group,
+#   `release-please-api-drain`, and never cancels in progress: every drain
+#   pushes to the same branch whichever ref started the run, and a drain
+#   cancelled between its commit and its push is worse than one that waits.
+#   GitHub keeps only the newest PENDING member of a group and cancels the
+#   rest. At workflow level that could cancel a pending release-merge run,
+#   whose validate, sbom and push jobs publish, in favour of a later push. On
+#   the job, only a pending drain is replaced, which is safe: every drain
+#   drains whatever the branch holds when it starts.
 #
 #   PROVEN LIVE before it was built: release-please v5 rebuilds its branch over a
 #   GITHUB_TOKEN drain commit and keeps one PR, does not treat the branch as
@@ -326,7 +330,7 @@ jobs:
     needs: release-please
     # Per job, not per workflow: THE DRAIN's CONCURRENCY paragraph says why.
     concurrency:
-      group: release-please-api-drain-${{ github.ref }}
+      group: release-please-api-drain
       cancel-in-progress: false
     if: ${{ needs.release-please.outputs.release_created != 'true' }}
     runs-on: ubuntu-latest
@@ -405,12 +409,22 @@ jobs:
           if grep -v -E '^[A-Za-z0-9._-]+: \+[0-9]+ -[0-9]+$' "$body"; then echo "::error::ApiDrain apply printed a line that is not '<Package>: +A -R' (above)."; exit 1; fi
           cat "$body"
 
-      # The drained baselines must still satisfy the PublicAPI analyzers.
-      - name: Build the seven libraries against the drained baselines
+      # The drained baselines must still satisfy the PublicAPI analyzers. The
+      # list is every src/*/ directory holding a PublicAPI.Shipped.txt, built
+      # through that directory's own csproj, so a new package is covered without
+      # an edit here. No baseline at all means the tree is not what the drain
+      # expects, so the job fails rather than build nothing and push.
+      - name: Build every library with a Shipped baseline against the drained baselines
         if: steps.check.outputs.drain == 'true'
         run: |
-          for p in Components Core Device Http Renderer Runtime Testing; do
-            dotnet build "src/BlazorNative.$p/BlazorNative.$p.csproj" -c Release
+          shopt -s nullglob
+          baselines=(src/*/PublicAPI.Shipped.txt)
+          if [ "${#baselines[@]}" -eq 0 ]; then echo "::error::No src/*/PublicAPI.Shipped.txt found; nothing proves the drained baselines."; exit 1; fi
+          for shipped in "${baselines[@]}"; do
+            dir="${shipped%/PublicAPI.Shipped.txt}"
+            csproj="$dir/$(basename "$dir").csproj"
+            if [ ! -f "$csproj" ]; then echo "::error::$dir holds a PublicAPI.Shipped.txt but no $csproj."; exit 1; fi
+            dotnet build "$csproj" -c Release
           done
 
       # The release PR is squash-merged and the squash body carries this commit's

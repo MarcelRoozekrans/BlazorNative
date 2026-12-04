@@ -27,9 +27,10 @@ public sealed class ApiDrainWorkflowPinTests
     private const string JobKey = "api-drain";
     private const string ReleaseBranch = "release-please--branches--main";
 
-    /// <summary>The drain job has its own concurrency group per ref that never
-    /// cancels in progress: a drain cancelled between its commit and its push is
-    /// worse than one that waits its turn. The group is on the JOB, and there is no
+    /// <summary>The drain job has one constant concurrency group that never
+    /// cancels in progress: every drain targets the one release branch, whatever
+    /// ref started the run, and a drain cancelled between its commit and its push
+    /// is worse than one that waits its turn. The group is on the JOB, and there is no
     /// workflow-level group: GitHub replaces a pending group member, and a
     /// workflow-level group could replace a pending release-merge run, the one run
     /// that publishes.</summary>
@@ -49,9 +50,10 @@ public sealed class ApiDrainWorkflowPinTests
         while (end < lines.Length && lines[end].StartsWith("      ", StringComparison.Ordinal)) end++;
         string block = string.Join("\n", lines[(at + 1)..end]);
 
-        Assert.True(block.Contains("      group: release-please-api-drain-${{ github.ref }}", StringComparison.Ordinal),
-            $"the `{JobKey}` job's concurrency block does not set `group: release-please-api-drain-${{{{ github.ref }}}}`. "
-            + "Without one group per ref, two pushes to main run two drains against one release branch.\n"
+        Assert.True(Regex.IsMatch(block, @"^      group: release-please-api-drain\s*$", RegexOptions.Multiline),
+            $"the `{JobKey}` job's concurrency block does not set exactly `group: release-please-api-drain`. "
+            + "Every drain pushes to the one release branch, so a group keyed on the ref (or anything else) "
+            + "lets two runs started from different refs drain it at once.\n"
             + $"  block:\n{block}");
         Assert.Matches(new Regex(@"^      cancel-in-progress:\s*false\s*$", RegexOptions.Multiline), block);
         Assert.DoesNotMatch(new Regex(@"cancel-in-progress:\s*true"), source);
@@ -117,8 +119,9 @@ public sealed class ApiDrainWorkflowPinTests
             + "The drain must not need a PAT, an App key or any stored secret.");
     }
 
-    /// <summary>In order, over command lines only: apply, then build the seven
-    /// libraries, then the release-notes parse check, then push, without force.
+    /// <summary>In order, over command lines only: apply, then collect every
+    /// src/*/PublicAPI.Shipped.txt and fail on none, then build each one's
+    /// library, then the release-notes parse check, then push, without force.
     /// Each needle must START a command line, so a step name, an echo string or a
     /// comment that mentions it cannot stand in for it.</summary>
     [Fact]
@@ -134,18 +137,66 @@ public sealed class ApiDrainWorkflowPinTests
         }
 
         int apply = First("dotnet run --no-build --project tools/BlazorNative.ApiDrain -c Release -- apply .");
-        int build = First("dotnet build \"src/BlazorNative.$p/BlazorNative.$p.csproj\" -c Release");
+        int glob = First("baselines=(src/*/PublicAPI.Shipped.txt)");
+        int none = First("if [ \"${#baselines[@]}\" -eq 0 ]; then");
+        int build = First("dotnet build \"$csproj\" -c Release");
         int parse = First("node scripts/commit-parse-check/check.js --title");
         int push = First("git push");
 
-        Assert.True(apply < build && build < parse && parse < push,
-            $"the `{JobKey}` job's steps are out of order: apply command {apply + 1}, dotnet build command {build + 1}, "
+        Assert.True(lines[none].EndsWith("exit 1; fi", StringComparison.Ordinal),
+            $"the `{JobKey}` job's empty-list check `{lines[none]}` does not end with `exit 1; fi`; "
+            + "a drain that finds no baseline must fail, not build nothing and push.");
+        Assert.True(apply < glob && glob < none && none < build && build < parse && parse < push,
+            $"the `{JobKey}` job's steps are out of order: apply command {apply + 1}, baseline list command {glob + 1}, "
+            + $"empty-list check command {none + 1}, dotnet build command {build + 1}, "
             + $"commit-parse-check command {parse + 1}, git push command {push + 1} (counted over the job's command lines). "
             + "The push must come after the drained baselines build and the commit message survives release-please's parser.");
 
         Assert.True(lines[push] == $"git push origin HEAD:{ReleaseBranch}",
             $"the `{JobKey}` job's push is `{lines[push]}`; it must be exactly `git push origin HEAD:{ReleaseBranch}`, "
             + "with no force: a forced push could overwrite a release-please rebuild that landed under the job.");
+    }
+
+    /// <summary>The working tree is filtered before the commit: anything but a
+    /// modified src/*/PublicAPI baseline fails the job instead of riding along
+    /// into a bot commit on the release PR.</summary>
+    [Fact]
+    public void TheApiDrainJob_FiltersTheWorkingTreeBeforeCommitting()
+    {
+        string[] lines = CommandLines();
+        int filter = Array.FindIndex(lines, l => l.StartsWith(
+            "unexpected=$(git status --porcelain --untracked-files=all | grep -v -E '^ M src/[^/]+/PublicAPI\\.(Shipped|Unshipped)\\.txt$'",
+            StringComparison.Ordinal));
+        int stop = Array.FindIndex(lines, l => l.StartsWith("if [ -n \"$unexpected\" ]; then", StringComparison.Ordinal) && l.EndsWith("exit 1; fi", StringComparison.Ordinal));
+        int commit = Array.FindIndex(lines, l => l.StartsWith("git commit", StringComparison.Ordinal));
+        Assert.True(filter >= 0 && stop >= 0 && commit >= 0 && filter < stop && stop < commit,
+            $"the `{JobKey}` job must run the `git status --porcelain` baseline filter, then stop on anything it "
+            + $"leaves, before `git commit`: filter command {filter + 1}, stop command {stop + 1}, commit command {commit + 1} "
+            + "(0 means not found).");
+    }
+
+    /// <summary>No step and not the job may continue on error: a failed build or
+    /// parse check would otherwise fall through to the push.</summary>
+    [Fact]
+    public void TheApiDrainJob_HasNoContinueOnError()
+    {
+        string[] hits = [.. CommandLines().Where(l => l.Contains("continue-on-error", StringComparison.Ordinal))];
+        Assert.True(hits.Length == 0,
+            $"the `{JobKey}` job sets `continue-on-error`: {string.Join(" | ", hits)}. A failed step would then let the push run.");
+    }
+
+    /// <summary>Every `if:` of the job runs only on success. always(), failure()
+    /// or cancelled() would run a step, the push among them, after an earlier
+    /// one failed. The count of `if:` keys proves the scan saw them.</summary>
+    [Fact]
+    public void TheApiDrainJob_NoIfRunsAfterAFailure()
+    {
+        string[] ifs = [.. CommandLines().Where(l => Regex.IsMatch(l, @"^(- )?if:"))];
+        Assert.True(ifs.Length >= 8,
+            $"found {ifs.Length} `if:` keys in the `{JobKey}` job; the job and its gated steps have at least 8. The scan went blind.");
+        string[] bad = [.. ifs.Where(l => Regex.IsMatch(l, @"\b(always|failure|cancelled)\s*\("))];
+        Assert.True(bad.Length == 0,
+            $"the `{JobKey}` job has an `if:` that runs after a failure: {string.Join(" | ", bad)}.");
     }
 
     /// <summary>The job's lines with comments removed: whole-line comments are
