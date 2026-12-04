@@ -39,7 +39,7 @@ public sealed class DroppedBatchDisposedViewsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void AFailedMount_WhoseReRenderIsDropped_LeavesNoViewOnTheHost(bool strict)
+    public Task AFailedMount_WhoseReRenderIsDropped_LeavesNoViewOnTheHost(bool strict) => OffPool.Run(() =>
     {
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
@@ -67,10 +67,10 @@ public sealed class DroppedBatchDisposedViewsTests
             FaultNoticeTests.TearDown(pending, previous);
             HostSession.ReplaceRegistryEntryForTests(MountProbeName, original);
         }
-    }
+    });
 
     [Fact]
-    public void ADroppedBatch_TheNextFrameRemovesOnlyTheViewsOfWhatItDisposed_BeforeItsDiffs()
+    public Task ADroppedBatch_TheNextFrameRemovesOnlyTheViewsOfWhatItDisposed_BeforeItsDiffs() => OffPool.Run(() =>
     {
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
@@ -121,7 +121,7 @@ public sealed class DroppedBatchDisposedViewsTests
                 + "the frame in order inserts against sibling slots that still hold the disposed child's view.");
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     // ── The host model ──────────────────────────────────────────────────────
 

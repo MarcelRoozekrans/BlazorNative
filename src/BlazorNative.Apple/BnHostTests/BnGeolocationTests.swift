@@ -254,6 +254,90 @@ final class BnGeolocationTests: BnHostTestCase {
         XCTAssertEqual(captured[0].id, 60)
     }
 
+    // ── #765: begin's main hop must not answer a request a callback already answered ──
+    //
+    // .NET calls hostCallBegin on its dispatch lane, so `begin` records the request there
+    // and hops to main to read the status. testLocateDeniedIsDataWithinABoundedAwaitNoHang
+    // polls for the record, which is set before the hop runs, then fires the denial on
+    // main. When the poll returned between the record and the hop, the denial answered
+    // the request first; the hop then read the status the denial had set, .denied, and
+    // answered the same id again. .NET answered that second call rc 1, which reddened the
+    // test's rc 0 assertion. These pins call begin off main while main waits, so the hop
+    // is queued and cannot run until the test drains the main queue.
+
+    func testABeginHopQueuedBehindAnAnsweringCallbackDoesNotAnswerAgain() {
+        installCapture()
+        let bridge = AppleShellBridge()
+        BnGeolocation.authorizationStatusOverrideForTest = { .notDetermined }
+        BnGeolocation.suppressSystemLocationCallsForTest = true
+
+        beginOffMain(bridge, 70)
+        XCTAssertTrue(bridge.geolocation.hasInFlightRequestForTest(), "begin did not record request 70")
+        // Only the hop creates the manager before the fire below, so no manager means the
+        // hop is still queued: the order this pin needs.
+        XCTAssertFalse(bridge.geolocation.managerDelegateIsRetainedForTest(),
+                       "begin's hop already ran, so this pin does not hold it behind the callback and proves nothing")
+        bridge.geolocation.fireAuthorizationChangeForTest(.denied) // answers 70; the status now reads .denied
+        XCTAssertEqual(captured.map({ $0.id }), [70], "the denial callback did not answer request 70")
+
+        // The held hop runs now, and reads .denied. The hop holds the handler weakly, so the
+        // bridge must outlive the drain whatever the optimiser does with its lifetime.
+        withExtendedLifetime(bridge) { drainMainQueue() }
+        XCTAssertEqual(captured.count, 1,
+                       "#765: begin's main hop answered request 70 again after the denial callback had "
+                        + "answered it, so .NET gets the id twice and answers the second rc 1. Captured \(captured)")
+    }
+
+    /// Control: the fix must not stop the hop answering a request nothing else answered.
+    func testABeginHopStillAnswersItsOwnRequest() {
+        installCapture()
+        let bridge = AppleShellBridge()
+        BnGeolocation.authorizationStatusOverrideForTest = { .denied }
+        BnGeolocation.suppressSystemLocationCallsForTest = true
+
+        beginOffMain(bridge, 71)
+        XCTAssertTrue(captured.isEmpty, "the hop ran before the drain, so this control does not test the queued hop")
+        withExtendedLifetime(bridge) { drainMainQueue() }
+        XCTAssertEqual(captured.map({ $0.id }), [71], "#765 control: begin's hop no longer answers its own request")
+        XCTAssertEqual(captured.map({ $0.status }), [BnHostCallStatus.deniedPermanently])
+    }
+
+    /// Control: a second request overwrites the in-flight slot, and the first request's
+    /// hop must still answer the first id. A fix that compared with the slot would drop it.
+    func testAnOverwrittenRequestsHopStillAnswersIt() {
+        installCapture()
+        let bridge = AppleShellBridge()
+        BnGeolocation.authorizationStatusOverrideForTest = { .denied }
+        BnGeolocation.suppressSystemLocationCallsForTest = true
+
+        beginOffMain(bridge, 72)
+        beginOffMain(bridge, 73) // overwrites the slot before 72's hop runs
+        XCTAssertTrue(captured.isEmpty, "a hop ran before the drain, so this control does not test queued hops")
+        withExtendedLifetime(bridge) { drainMainQueue() }
+        XCTAssertEqual(captured.map({ $0.id }), [72, 73],
+                       "#765 control: each queued hop must answer its own request once")
+    }
+
+    /// Calls begin on a background queue, as .NET's dispatch lane does, and returns once
+    /// begin has returned. Main waits on the semaphore meanwhile, so begin's hop to main
+    /// is queued and does not run until the test spins the run loop.
+    private func beginOffMain(_ bridge: AppleShellBridge, _ requestId: Int64) {
+        let returned = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            _ = bridge.hostCallBegin(requestId, BnHostCallOp.geolocation, Self.requestArgs)
+            returned.signal()
+        }
+        returned.wait()
+    }
+
+    /// Runs every block queued on main before this call. The main queue is FIFO, so the
+    /// marker enqueued here runs after them.
+    private func drainMainQueue() {
+        var drained = false
+        DispatchQueue.main.async { drained = true }
+        XCTAssertTrue(pollUntil(deadline: 5) { drained }, "the main queue never ran the marker block")
+    }
+
     // ── BOOT: the round trip through the REAL blazornative_host_call_complete ─────
 
     func testLocateWithGrantRoundTripsAFixThroughTheRealHostCallComplete() throws {

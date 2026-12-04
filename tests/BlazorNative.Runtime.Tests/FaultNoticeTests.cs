@@ -115,46 +115,74 @@ public sealed class FaultNoticeTests
     /// test process exits. Something still running can
     /// deliver a late notice into the next fact. Thrown from a finally, that exception replaces
     /// the fact's own; DispatchProbe and DispatchTwo, which tear down from a catch, throw both
-    /// in an <see cref="AggregateException"/>.</para></summary>
+    /// in an <see cref="AggregateException"/>.</para>
+    ///
+    /// <para>Any other exception, such as the #711 guard's InvalidOperationException when this
+    /// runs on a pool thread, does not skip the cleanup either: the observer is restored and the
+    /// session and the bridge are reset in finally blocks, and then the exception surfaces.
+    /// FaultNoticePoolGuardTests pins that the observer is restored.</para></summary>
     internal static void TearDown(List<Task> pending, Action<ulong, string, Task>? previousObserver,
         Action? release = null)
     {
         var stillRunning = new List<string>();
         bool dispatchOverran = false;
-        release?.Invoke();
-        if (s_overrunDispatch is { } overrun)
+        // The restores and resets below run in finally blocks, whatever a step above them
+        // throws, so an unexpected exception, such as the #711 guard's, still leaves the next
+        // fact a clean observer, session and bridge, and then surfaces.
+        try
         {
-            s_overrunDispatch = null;
-            // Once it has returned, the dispatch has handed its notice send to the tap.
-            if (!overrun.Join(Budget))
+            release?.Invoke();
+            if (s_overrunDispatch is { } overrun)
             {
-                dispatchOverran = true;
-                stillRunning.Add("the dispatch that overran its budget has not returned");
+                s_overrunDispatch = null;
+                // Once it has returned, the dispatch has handed its notice send to the tap.
+                if (!overrun.Join(Budget))
+                {
+                    dispatchOverran = true;
+                    stillRunning.Add("the dispatch that overran its budget has not returned");
+                }
+            }
+            FakeShellHost.AutoCompleteHostCall = true;
+            // Complete every call still open, as the shell would once the user answers. A call
+            // that already completed answers rc 1, which is benign here.
+            foreach (var call in FakeShellHost.HostCalls())
+                NativeShellBridge.CompleteHostCall(call.RequestId, 0, null);
+            Task[] snapshot;
+            lock (pending) snapshot = pending.ToArray();
+            if (WaitBounded(snapshot, "pending dispatch Task(s)") is { } running)
+                stillRunning.Add(running);
+            // After the pending Tasks: one that faulted only once its call was answered above
+            // sends its notice now, and the send must land in this fact.
+            try { WaitForNoticeSends(); }
+            catch (TimeoutException ex) { stillRunning.Add(ex.Message); }
+        }
+        finally
+        {
+            try
+            {
+                // Then answer what those sends began.
+                foreach (var call in FakeShellHost.HostCalls())
+                    NativeShellBridge.CompleteHostCall(call.RequestId, 0, null);
+            }
+            finally
+            {
+                Exports.PendingDispatchObserver = previousObserver;
+                try
+                {
+                    // A dispatch still running holds the render thread, and a dispose would wait
+                    // on it with no bound. Abandon the session instead, as the BackHoldProbe fact
+                    // does.
+                    if (dispatchOverran)
+                        HostSession.AbandonForTests();
+                    else
+                        HostSession.ResetForTests();
+                }
+                finally
+                {
+                    NativeShellBridge.ResetForTests();
+                }
             }
         }
-        FakeShellHost.AutoCompleteHostCall = true;
-        // Complete every call still open, as the shell would once the user answers. A call
-        // that already completed answers rc 1, which is benign here.
-        foreach (var call in FakeShellHost.HostCalls())
-            NativeShellBridge.CompleteHostCall(call.RequestId, 0, null);
-        Task[] snapshot;
-        lock (pending) snapshot = pending.ToArray();
-        if (WaitBounded(snapshot, "pending dispatch Task(s)") is { } running)
-            stillRunning.Add(running);
-        // After the pending Tasks: one that faulted only once its call was answered above sends
-        // its notice now, and the send must land in this fact. Then answer what it began.
-        try { WaitForNoticeSends(); }
-        catch (TimeoutException ex) { stillRunning.Add(ex.Message); }
-        foreach (var call in FakeShellHost.HostCalls())
-            NativeShellBridge.CompleteHostCall(call.RequestId, 0, null);
-        Exports.PendingDispatchObserver = previousObserver;
-        // A dispatch still running holds the render thread, and a dispose would wait on it with
-        // no bound. Abandon the session instead, as the BackHoldProbe fact does.
-        if (dispatchOverran)
-            HostSession.AbandonForTests();
-        else
-            HostSession.ResetForTests();
-        NativeShellBridge.ResetForTests();
         if (stillRunning.Count > 0)
             throw new TimeoutException($"each of TearDown's waits was bounded by {Budget.TotalSeconds:0} s, and these were still running: "
                 + string.Join("; ", stillRunning) + ". One can still send a late FaultNotice into the next fact (#564).");
@@ -184,13 +212,35 @@ public sealed class FaultNoticeTests
     /// has handed on and <see cref="WaitForNoticeSends"/> has not yet seen complete.</summary>
     private static readonly List<Task> s_noticeSends = [];
 
+    /// <summary>Refuses a thread-pool thread (#711): a notice wait blocks the calling thread,
+    /// <see cref="WaitForNoticeSends"/> in Task.Wait and <see cref="WaitUntil"/> in a sleep-poll,
+    /// for a send whose path crosses the pool, so on a pool thread it would hold a thread its own
+    /// notice needs.
+    ///
+    /// <para>Every fact in this project that blocks on <see cref="WaitUntil"/>,
+    /// <see cref="WaitForNoticeSends"/> or <see cref="TearDown"/>, directly or through a local
+    /// helper, synchronous facts included, runs its body through OffPool.Run, so the wait runs
+    /// on a dedicated thread. The guard catches any caller that reaches a wait on a pool thread,
+    /// such as an async fact resumed after an await or a body under Task.Run.</para>
+    ///
+    /// <para>Its gap: a NEW synchronous fact added without the wrap is not caught. xUnit 2 runs
+    /// synchronous facts on its own threads, not on pool threads, so the guard never trips for
+    /// one, and nothing pins that every blocking fact is wrapped.</para></summary>
+    internal static void ThrowIfOnPool(string helper)
+    {
+        if (Thread.CurrentThread.IsThreadPoolThread)
+            throw new InvalidOperationException(
+                $"{helper} must not run on a thread-pool thread: it blocks on a FaultNotice whose send needs the pool. Run the fact through OffPool.Run (#711).");
+    }
+
     /// <summary>Waits, bounded by <see cref="Budget"/> and without a pool thread, until every
     /// recorded FaultNotice send has completed, so its notice is in the fake's log. A send whose
     /// task is complete has begun its host call, because SendNotice begins it synchronously.
     /// Throws a <see cref="TimeoutException"/> naming the sends still running when the budget
     /// runs out (18.9, #564).</summary>
-    private static void WaitForNoticeSends()
+    internal static void WaitForNoticeSends()
     {
+        ThrowIfOnPool(nameof(WaitForNoticeSends));
         Task[] sends;
         lock (s_noticeSends) sends = s_noticeSends.Where(t => !t.IsCompleted).ToArray();
         s_waitingForNoticeSends?.Invoke(sends.Length);
@@ -201,8 +251,9 @@ public sealed class FaultNoticeTests
                 + $"{Budget.TotalSeconds:0} s, so a notice can still land in the next fact (#564)");
     }
 
-    private static bool WaitUntil(Func<bool> condition, TimeSpan budget)
+    internal static bool WaitUntil(Func<bool> condition, TimeSpan budget)
     {
+        ThrowIfOnPool(nameof(WaitUntil));
         var sw = Stopwatch.StartNew();
         while (sw.Elapsed < budget)
         {
@@ -380,7 +431,7 @@ public sealed class FaultNoticeTests
     });
 
     [Fact]
-    public void ASynchronousFault_IsRc2_AndSendsNoFaultNotice()
+    public Task ASynchronousFault_IsRc2_AndSendsNoFaultNotice() => OffPool.Run(() =>
     {
         // The other branch. A synchronous fault before the handler began a host call or a
         // fetch is the export's own rc 2, and a notice as well would report one fault twice.
@@ -404,14 +455,14 @@ public sealed class FaultNoticeTests
             HostSession.ResetForTests();
             NativeShellBridge.ResetForTests();
         }
-    }
+    });
 
     // ── The reserved host events, back and navigate ─────────────────────────
 
     [Theory]
     [InlineData("back")]
     [InlineData("navigate")]
-    public void ALateFaultInAReservedHostEvent_SendsAFaultNotice_WithHandlerIdZero(string name)
+    public Task ALateFaultInAReservedHostEvent_SendsAFaultNotice_WithHandlerIdZero(string name) => OffPool.Run(() =>
     {
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Exports.HostBackWorkForTests = async () => { await held.Task; throw new InvalidOperationException("late-" + name); };
@@ -443,7 +494,7 @@ public sealed class FaultNoticeTests
             HostSession.ResetForTests();
             NativeShellBridge.ResetForTests();
         }
-    }
+    });
 
     // ── Ruling 4: fire-and-forget from .NET's side ──────────────────────────
 
@@ -456,7 +507,7 @@ public sealed class FaultNoticeTests
     });
 
     [Fact]
-    public void AFaultNoticeTheShellNeverAnswers_IsDroppedAfterItsTimeout()
+    public Task AFaultNoticeTheShellNeverAnswers_IsDroppedAfterItsTimeout() => OffPool.Run(() =>
     {
         TimeSpan previous = NativeShellBridge.FaultNoticeTimeout;
         NativeShellBridge.FaultNoticeTimeout = TimeSpan.FromMilliseconds(300);
@@ -488,7 +539,7 @@ public sealed class FaultNoticeTests
             NativeShellBridge.FaultNoticeTimeout = previous;
             TearDown(pending, previousObserver);
         }
-    }
+    });
 
     [Fact]
     public void SendFaultNotice_NeverThrows_WithNoBridgeRegistered()
@@ -499,7 +550,7 @@ public sealed class FaultNoticeTests
     }
 
     [Fact]
-    public void SendFaultNotice_NeverThrows_WhenTheShellRefusesTheBegin()
+    public Task SendFaultNotice_NeverThrows_WhenTheShellRefusesTheBegin() => OffPool.Run(() =>
     {
         FakeShellHost.Reset();
         NativeShellBridge.Register(FakeShellHost.BuildCallbacks());
@@ -516,7 +567,7 @@ public sealed class FaultNoticeTests
         {
             NativeShellBridge.ResetForTests();
         }
-    }
+    });
 
     // ── 16.7 (#455): a fault after the handler began a shell call ──
     //
@@ -553,7 +604,7 @@ public sealed class FaultNoticeTests
     // the order: a fault captured before that call stays rc 2.
 
     [Fact]
-    public void AFaultAfterAnInlineAnsweredHostCall_IsAFaultNotice_AndRc0()
+    public Task AFaultAfterAnInlineAnsweredHostCall_IsAFaultNotice_AndRc0() => OffPool.Run(() =>
     {
         var (rc, frames, pending, previous) = DispatchProbe("host-throw");
         try
@@ -582,10 +633,10 @@ public sealed class FaultNoticeTests
                 "the dispatch after a reclassified fault returned, but its frame never arrived: the session did not survive.");
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AFaultNoticeAfterABegunCall_IsNotBegunOnTheDispatchingThread()
+    public Task AFaultNoticeAfterABegunCall_IsNotBegunOnTheDispatchingThread() => OffPool.Run(() =>
     {
         // Exports sends the FaultedAfterShellCall notice from the pool, so the shell is never
         // re-entered from its own dispatch lane: a shell that serialises hostCallBegin behind
@@ -612,10 +663,10 @@ public sealed class FaultNoticeTests
                 + "it was sent synchronously from the classification instead of from the pool.");
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AFaultAfterAnInlineAnsweredFetch_IsAFaultNotice_AndRc0()
+    public Task AFaultAfterAnInlineAnsweredFetch_IsAFaultNotice_AndRc0() => OffPool.Run(() =>
     {
         var (rc, _, pending, previous) = DispatchProbe("fetch-throw", autoCompleteFetch: true);
         try
@@ -633,7 +684,7 @@ public sealed class FaultNoticeTests
             Assert.False(string.IsNullOrEmpty(args["handlerId"]), "the notice carries no handler id");
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     // ── 16.7 regression guards: the mount and the back probe's hold ──
     //
@@ -691,7 +742,7 @@ public sealed class FaultNoticeTests
     }
 
     [Fact]
-    public void TheBackHoldProbe_HoldsTheRenderThread_AndTheShellsAnswerReleasesIt()
+    public Task TheBackHoldProbe_HoldsTheRenderThread_AndTheShellsAnswerReleasesIt() => OffPool.Run(() =>
     {
         // Guards that BackHoldProbe holds the render thread on an asynchronously answered camera
         // call and releases when the shell answers. The probe starts the capture on the pool, so
@@ -781,7 +832,7 @@ public sealed class FaultNoticeTests
                 HostSession.AbandonForTests();
             NativeShellBridge.ResetForTests();
         }
-    }
+    });
 
     private sealed class InitAwaitMountProbe : ComponentBase
     {
@@ -803,7 +854,7 @@ public sealed class FaultNoticeTests
     }
 
     [Fact]
-    public void AHostCallTheShellRefusesToBegin_FaultsTheHandlerWithRc2_AndSendsNoNotice()
+    public Task AHostCallTheShellRefusesToBegin_FaultsTheHandlerWithRc2_AndSendsNoNotice() => OffPool.Run(() =>
     {
         var (rc, _, pending, previous) = DispatchProbe("refused-begin", hostCallBeginReturnCode: -1);
         try
@@ -817,10 +868,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AFetchTheShellRefusesToBegin_FaultsTheHandlerWithRc2_AndSendsNoNotice()
+    public Task AFetchTheShellRefusesToBegin_FaultsTheHandlerWithRc2_AndSendsNoNotice() => OffPool.Run(() =>
     {
         var (rc, _, pending, previous) = DispatchProbe("refused-fetch", fetchBeginReturnCode: -1);
         try
@@ -836,10 +887,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AFaultAfterBeginningAHostCall_WithoutAwaitingIt_IsAFaultNotice_AndRc0()
+    public Task AFaultAfterBeginningAHostCall_WithoutAwaitingIt_IsAFaultNotice_AndRc0() => OffPool.Run(() =>
     {
         var (rc, _, pending, previous) = DispatchProbe("begin-then-throw");
         try
@@ -850,10 +901,10 @@ public sealed class FaultNoticeTests
             Assert.Equal("after-begin", NativeShellBridge.ParseFlatJsonObject(Assert.Single(Notices()).Args)["message"]);
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void ACancellationAfterABegunHostCall_IsRc0_AndSendsNothing()
+    public Task ACancellationAfterABegunHostCall_IsRc0_AndSendsNothing() => OffPool.Run(() =>
     {
         var (rc, _, pending, previous) = DispatchProbe("begin-then-cancel");
         try
@@ -872,10 +923,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void ACancellationWithNoShellCallBegun_IsAlsoRc0_AndSendsNothing()
+    public Task ACancellationWithNoShellCallBegun_IsAlsoRc0_AndSendsNothing() => OffPool.Run(() =>
     {
         var (rc, _, pending, previous) = DispatchProbe("cancel-only");
         try
@@ -887,10 +938,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AFaultWithNoShellCallBegun_IsStillRc2_Control()
+    public Task AFaultWithNoShellCallBegun_IsStillRc2_Control() => OffPool.Run(() =>
     {
         var (rc, _, pending, previous) = DispatchProbe("completed-throw");
         try
@@ -904,10 +955,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AFaultBeforeASiblingBeginsAShellCall_IsStillRc2_AndSendsNoNotice()
+    public Task AFaultBeforeASiblingBeginsAShellCall_IsStillRc2_AndSendsNoNotice() => OffPool.Run(() =>
     {
         // The classification is ordered, not window-wide: a fault captured BEFORE any shell
         // call was begun stays rc 2, even when a later part of the same synchronous part
@@ -932,10 +983,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AChildsBegunCall_DuringTheReRender_MarksTheDispatch_SoALaterRenderFaultIsRc0()
+    public Task AChildsBegunCall_DuringTheReRender_MarksTheDispatch_SoALaterRenderFaultIsRc0() => OffPool.Run(() =>
     {
         // 17.1, from #494: the re-render is part of the handler's synchronous part and flows its
         // scope, so a call a CHILD begins there marks the dispatch, and a render fault after it
@@ -956,10 +1007,10 @@ public sealed class FaultNoticeTests
             Assert.Equal("child-after-begin", NativeShellBridge.ParseFlatJsonObject(Assert.Single(Notices()).Args)["message"]);
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void ANoticeDotNetSends_DoesNotMarkTheDispatch_SoAFaultAfterItIsRc2()
+    public Task ANoticeDotNetSends_DoesNotMarkTheDispatch_SoAFaultAfterItIsRc2() => OffPool.Run(() =>
     {
         var (rc, _, pending, previous) = DispatchProbe("notice-then-throw");
         try
@@ -981,12 +1032,12 @@ public sealed class FaultNoticeTests
                 Notices().Select(n => NativeShellBridge.ParseFlatJsonObject(n.Args)["message"]));
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Theory]
     [InlineData("back-state-then-throw")]
     [InlineData("back-unhandled-then-throw")]
-    public void ABackNoticeDotNetSends_DoesNotMarkTheDispatch_SoAFaultAfterItIsRc2(string label)
+    public Task ABackNoticeDotNetSends_DoesNotMarkTheDispatch_SoAFaultAfterItIsRc2(string label) => OffPool.Run(() =>
     {
         // The other two notices .NET sends itself. Each reaches InvokeHostCallAsync through
         // SendNotice, which passes markDispatch false. Before that parameter the exclusion was
@@ -1007,10 +1058,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AShellCallBegunOnAnotherThread_DoesNotMarkTheDispatch_SoAFaultAfterItIsRc2()
+    public Task AShellCallBegunOnAnotherThread_DoesNotMarkTheDispatch_SoAFaultAfterItIsRc2() => OffPool.Run(() =>
     {
         // The mark is thread-bound to the synchronous part, never the flowing AsyncLocal scope.
         // A call begun on another thread carries the flowing scope but runs off the dispatch's
@@ -1044,10 +1095,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void DispatchUiEventAsync_FaultsWithAFaultAfterABegunHostCall()
+    public Task DispatchUiEventAsync_FaultsWithAFaultAfterABegunHostCall() => OffPool.Run(() =>
     {
         // DispatchUiEventAsync is the direct caller's path, BnTestHost's and the Renderer
         // tests'. It has no FaultNotice, so the classification must not swallow the fault:
@@ -1073,7 +1124,7 @@ public sealed class FaultNoticeTests
             Assert.Equal("after-begin", fault.Message);
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     // ── 17.1 (#464): a fault belongs to the dispatch whose own code raised it ──
     //
@@ -1097,7 +1148,7 @@ public sealed class FaultNoticeTests
     // A fault in either is A's now. The 18.2 section below pins both and states its own limits.
 
     [Fact]
-    public void AnInlineContinuationsFault_IsItsOwnDispatchs_NotTheWindows()
+    public Task AnInlineContinuationsFault_IsItsOwnDispatchs_NotTheWindows() => OffPool.Run(() =>
     {
         var run = DispatchTwo("a-await-then-throw", "b-complete");
         try
@@ -1114,10 +1165,10 @@ public sealed class FaultNoticeTests
             Assert.Equal("a-late", args["message"]);
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void AnInlineContinuationsFault_LeavesTheWindowsOwnFault_Rc2()
+    public Task AnInlineContinuationsFault_LeavesTheWindowsOwnFault_Rc2() => OffPool.Run(() =>
     {
         var run = DispatchTwo("a-await-then-throw", "b-complete-then-throw");
         try
@@ -1126,17 +1177,22 @@ public sealed class FaultNoticeTests
             Assert.True(run.RcB == 2, $"rc was {run.RcB}: B faulted in its own synchronous part after completing the gate, "
                 + "and that fault must be its rc 2, not lost behind A's.");
             Assert.True(WaitUntil(() => Notices().Count > 0, Budget), "no FaultNotice for A's fault.");
+            WaitForNoticeSends();
             var notices = Notices().Select(n => NativeShellBridge.ParseFlatJsonObject(n.Args)).ToList();
-            var single = Assert.Single(notices);
+            // 19.6 (#562): this count carries "B's own fault is not sent as a notice". A separate
+            // check for b-own among the notices could only fail after this count had already failed.
+            Assert.True(notices.Count == 1, $"{notices.Count} FaultNotices were sent, not one, with messages "
+                + $"[{string.Join(", ", notices.Select(n => n["message"]))}]: only A's fault is late, and B's own "
+                + "fault is its rc 2, not a notice.");
+            var single = notices[0];
             Assert.Equal(run.HandlerA.ToString(CultureInfo.InvariantCulture), single["handlerId"]);
             Assert.Equal("a-late", single["message"]);
-            Assert.DoesNotContain(notices, n => n["message"] == "b-own");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void ACallBegunByAnInlineContinuation_DoesNotMarkTheWindow()
+    public Task ACallBegunByAnInlineContinuation_DoesNotMarkTheWindow() => OffPool.Run(() =>
     {
         var run = DispatchTwo("a-await-then-begin-and-throw", "b-complete-then-throw");
         try
@@ -1151,10 +1207,10 @@ public sealed class FaultNoticeTests
             Assert.Equal(run.HandlerA.ToString(CultureInfo.InvariantCulture), args["handlerId"]);
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void AFaultWithNoDispatchFlow_InsideAWindow_IsTheWindows()
+    public Task AFaultWithNoDispatchFlow_InsideAWindow_IsTheWindows() => OffPool.Run(() =>
     {
         var run = DispatchTwo("a-register-no-flow", "b-complete");
         try
@@ -1168,10 +1224,10 @@ public sealed class FaultNoticeTests
             Assert.Empty(Notices());
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void AFinishedDispatchsFault_InsideAWindow_IsNotTheWindows()
+    public Task AFinishedDispatchsFault_InsideAWindow_IsNotTheWindows() => OffPool.Run(() =>
     {
         var log = new List<string>();
         Action<BnLogLevel, string, string>? sink = BnLog.Sink;
@@ -1198,10 +1254,10 @@ public sealed class FaultNoticeTests
             finally { TearDown(run.Pending, run.Previous); }
         }
         finally { BnLog.Sink = sink; }
-    }
+    });
 
     [Fact]
-    public void AFinishedDispatchsFault_InsideAWindow_IsLoggedInStrictModeToo()
+    public Task AFinishedDispatchsFault_InsideAWindow_IsLoggedInStrictModeToo() => OffPool.Run(() =>
     {
         // From the 17.1 final review: in strict mode the no-window path rethrows, and inside B's
         // window that throw lands in a Task nobody observes, so the fault vanished with no log.
@@ -1223,7 +1279,7 @@ public sealed class FaultNoticeTests
             finally { TearDown(run.Pending, run.Previous); }
         }
         finally { BnLog.Sink = sink; }
-    }
+    });
 
     // ── 18.2 (#500): charge a fault in queued work to the dispatch that queued it ──
     //
@@ -1295,7 +1351,7 @@ public sealed class FaultNoticeTests
     //     process has no test here.
 
     [Fact]
-    public void HasPendingQueuedRender_ReadsBlazorsFlag()
+    public Task HasPendingQueuedRender_ReadsBlazorsFlag() => OffPool.Run(() =>
     {
         var frames = new List<RenderFrame>();
         // TearDown requires both arguments; this fact dispatches nothing, so they stay empty.
@@ -1320,10 +1376,10 @@ public sealed class FaultNoticeTests
             Assert.False(after, "the flag stayed set after the render");
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void BlazorsRenderingComponentEvent_ReachesTheRenderer()
+    public Task BlazorsRenderingComponentEvent_ReachesTheRenderer() => OffPool.Run(() =>
     {
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
@@ -1343,10 +1399,10 @@ public sealed class FaultNoticeTests
                 "Blazor's Debug RenderingComponent log call never reached the renderer: 18.2's re-render attribution has no signal, so #500 is back. Check Renderer.Log on this Blazor version.");
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void ForcingTheRenderLog_WritesNothingNewThroughBnLog()
+    public Task ForcingTheRenderLog_WritesNothingNewThroughBnLog() => OffPool.Run(() =>
     {
         var log = new List<string>();
         Action<BnLogLevel, string, string>? sink = BnLog.Sink;
@@ -1379,7 +1435,7 @@ public sealed class FaultNoticeTests
             BnLog.Level = level;
             TearDown(pending, previous);
         }
-    }
+    });
 
     [Fact]
     public void PendingQueuedRenderFieldProblem_NamesTheFieldWhenItIsMissingOrNotBool()
@@ -1395,7 +1451,7 @@ public sealed class FaultNoticeTests
     }
 
     [Fact]
-    public void AnActionQueuedByAnInlineContinuation_IsItsOwnDispatchs_NotTheWindows()
+    public Task AnActionQueuedByAnInlineContinuation_IsItsOwnDispatchs_NotTheWindows() => OffPool.Run(() =>
     {
         // A's continuation runs inline inside B's window and queues an action through
         // RunAfterDispatch. The action runs when B's window closes, after A's handler Task has
@@ -1419,15 +1475,15 @@ public sealed class FaultNoticeTests
                 $"the FaultNotice carried '{notices[0]["message"]}', not a-queued: A's notice does not carry the queued action's fault.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void ATaggedReRender_IsItsOwnDispatchs_NotTheWindows()
-        => ATaggedReRenderIsItsOwnDispatchs(strict: false);
+    public Task ATaggedReRender_IsItsOwnDispatchs_NotTheWindows()
+        => OffPool.Run(() => ATaggedReRenderIsItsOwnDispatchs(strict: false));
 
     [Fact]
-    public void ATaggedReRender_IsItsOwnDispatchs_InStrictModeToo()
-        => ATaggedReRenderIsItsOwnDispatchs(strict: true);
+    public Task ATaggedReRender_IsItsOwnDispatchs_InStrictModeToo()
+        => OffPool.Run(() => ATaggedReRenderIsItsOwnDispatchs(strict: true));
 
     /// <summary>A's continuation runs inline inside B's window and pokes a child, whose render
     /// throws. B's batch renders it, under B's flow, but the render is A's: A gets a late
@@ -1455,7 +1511,7 @@ public sealed class FaultNoticeTests
     }
 
     [Fact]
-    public void TheReRenderAfterAnInlineHandlerCompletes_IsItsOwnDispatchs()
+    public Task TheReRenderAfterAnInlineHandlerCompletes_IsItsOwnDispatchs() => OffPool.Run(() =>
     {
         // A's handler completes inside B's window, and ComponentBase queues its after-handler
         // re-render there. B's batch renders it after A's handler Task has completed, so A's
@@ -1503,10 +1559,10 @@ public sealed class FaultNoticeTests
                 $"the FaultNotice carried '{notices[0]["message"]}', not a-after-render: A's notice does not carry the fault in Blazor's re-render after A's handler.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void ATaggedReRendersFault_LeavesTheWindowsOwnFault_Rc2()
+    public Task ATaggedReRendersFault_LeavesTheWindowsOwnFault_Rc2() => OffPool.Run(() =>
     {
         var run = DispatchTwo("a-await-then-poke-throwing", "b-complete-then-throw");
         try
@@ -1524,7 +1580,7 @@ public sealed class FaultNoticeTests
                 $"the FaultNotice carried '{notices[0]["message"]}', not a-render: B's fault and A's were swapped.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     // ── 18.2 (#500): the edges of the re-render tag ──
     //
@@ -1533,7 +1589,7 @@ public sealed class FaultNoticeTests
     // stays the window's. Each fact anchors the render ordering it builds.
 
     [Fact]
-    public void ARenderBQueuesItself_IsStillTheWindows()
+    public Task ARenderBQueuesItself_IsStillTheWindows() => OffPool.Run(() =>
     {
         // B pokes the target in its own synchronous part, then hops its flow away and back.
         // Nothing but B runs, so the target's render fault is B's rc 2 whatever segment rule is
@@ -1550,10 +1606,10 @@ public sealed class FaultNoticeTests
             Assert.True(Notices().Count == 0, "a FaultNotice was sent for a render B queued itself: the tag rule charged B's own render to a dispatch.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void ARenderBQueuedBeforeASegment_IsStillTheWindows()
+    public Task ARenderBQueuedBeforeASegment_IsStillTheWindows() => OffPool.Run(() =>
     {
         // B pokes the target, armed to throw, and then completes the gate. A's continuation runs
         // inline in B's window, and its segment's snapshot already holds the target's flag, so A
@@ -1572,10 +1628,10 @@ public sealed class FaultNoticeTests
             Assert.True(Notices().Count == 0, "a FaultNotice was sent for a render B queued before A's segment opened.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void TheSecondRenderOfATaggedComponent_IsTheWindows()
+    public Task TheSecondRenderOfATaggedComponent_IsTheWindows() => OffPool.Run(() =>
     {
         // A pokes the target inline inside B's window. B's batch renders it, A's render, then
         // re-renders the probe after B's handler, and the probe's new Generation re-renders the
@@ -1594,10 +1650,10 @@ public sealed class FaultNoticeTests
             Assert.True(!Notices().Any(), "a FaultNotice was sent for B's second render of the target: A's used-up tag still charged it to A.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void AFinishedDispatchsTaggedReRender_IsLoggedNotTheWindows()
+    public Task AFinishedDispatchsTaggedReRender_IsLoggedNotTheWindows() => OffPool.Run(() =>
     {
         var log = new List<string>();
         Action<BnLogLevel, string, string>? sink = BnLog.Sink;
@@ -1625,10 +1681,10 @@ public sealed class FaultNoticeTests
             finally { TearDown(run.Pending, run.Previous); }
         }
         finally { BnLog.Sink = sink; }
-    }
+    });
 
     [Fact]
-    public void ATaggedComponentDisposedBeforeItRenders_StillLetsAComplete()
+    public Task ATaggedComponentDisposedBeforeItRenders_StillLetsAComplete() => OffPool.Run(() =>
     {
         // B queues the probe's render first, then completes the gate, so A's poke queues the
         // target behind it. The probe's render removes the target before its queued render runs.
@@ -1655,10 +1711,10 @@ public sealed class FaultNoticeTests
                 "A's pending Task never completed: the window did not release a tag whose component was disposed before it rendered.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void ADisposalFaultCausedByATaggedRender_IsItsOwnDispatchs()
+    public Task ADisposalFaultCausedByATaggedRender_IsItsOwnDispatchs() => OffPool.Run(() =>
     {
         // A's tagged render of the target stops rendering the grandchild, whose Dispose throws.
         var run = DispatchTwo("a-await-then-hide-grandchild", "b-complete");
@@ -1679,10 +1735,10 @@ public sealed class FaultNoticeTests
                 $"the FaultNotice carried '{notices[0]["message"]}', not a-dispose: A's notice does not carry the Dispose fault A's tagged render caused.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void AHandlerFaultWhileAHoldIsOutstanding_IsStillItsOwnLateFault()
+    public Task AHandlerFaultWhileAHoldIsOutstanding_IsStillItsOwnLateFault() => OffPool.Run(() =>
     {
         // A's continuation pokes the target, so the window holds A, and then throws its own
         // fault. That fault is A's under 17.1, and A finishes once the window releases it.
@@ -1707,10 +1763,10 @@ public sealed class FaultNoticeTests
                 $"the FaultNotice carried '{notices[0]["message"]}', not a-own: A's notice does not carry A's own fault.");
         }
         finally { TearDown(run.Pending, run.Previous); }
-    }
+    });
 
     [Fact]
-    public void AnUntaggedRenderAfterTheLastTag_IsTheWindows()
+    public Task AnUntaggedRenderAfterTheLastTag_IsTheWindows() => OffPool.Run(() =>
     {
         // One batch: the target and the probe, both dirtied by A's continuation, use up A's tags
         // without a fault. Then LaterTarget, which only B poked, renders and throws. The logger
@@ -1743,10 +1799,10 @@ public sealed class FaultNoticeTests
             finally { TearDown(run.Pending, run.Previous); }
         }
         finally { BnLog.Level = level; }
-    }
+    });
 
     [Fact]
-    public void AComponentDisposedInABatchAFaultEnded_IsDroppedFromTheLiveSet()
+    public Task AComponentDisposedInABatchAFaultEnded_IsDroppedFromTheLiveSet() => OffPool.Run(() =>
     {
         // With no window open, a #164 parameter-binding fault aborts out of Blazor's render
         // queue, in strict mode too, so the batch never reaches UpdateDisplayAsync, where disposed
@@ -1793,10 +1849,10 @@ public sealed class FaultNoticeTests
                 "the bare IComponent child disposed in the faulted batch kept its tree bucket: the faulted path skipped its cleanup.");
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AComponentDisposedInTheBatchAFaultHit_StillHasItsViewRemoved()
+    public Task AComponentDisposedInTheBatchAFaultHit_StillHasItsViewRemoved() => OffPool.Run(() =>
     {
         // Not strict, no window: the thrower's render fault is only logged, and the batch that
         // removed the child still reaches UpdateDisplayAsync. The fault asks for a prune at its
@@ -1831,7 +1887,7 @@ public sealed class FaultNoticeTests
                 + "was still about to remove, and the view stays on the host.");
         }
         finally { TearDown(pending, previous); }
-    }
+    });
 
     private sealed class PruneHost : ComponentBase
     {
@@ -1999,7 +2055,7 @@ public sealed class FaultNoticeTests
     // record. The queue's drop counting is pinned in BnLogTests.
 
     [Fact]
-    public void AFaultLoggedWhileStderrIsBlocked_DoesNotHoldTheDispatchPastItsBudget()
+    public Task AFaultLoggedWhileStderrIsBlocked_DoesNotHoldTheDispatchPastItsBudget() => OffPool.Run(() =>
     {
         // The #564 dispatch: a child begins a host call, then its sibling faults in the same
         // synchronous part. NativeRenderer.HandleException logs that fault on the render thread
@@ -2037,10 +2093,10 @@ public sealed class FaultNoticeTests
             if (probe is { } p)
                 TearDown(p.Pending, p.Previous);
         }
-    }
+    });
 
     [Fact]
-    public void ADispatchPastItsBudget_LeavesTheNextFactOnlyItsOwnNotice_AndRestoresItsObserver()
+    public Task ADispatchPastItsBudget_LeavesTheNextFactOnlyItsOwnNotice_AndRestoresItsObserver() => OffPool.Run(() =>
     {
         // One dispatch is forced past ExportBudget: its handler begins a host call, then waits on
         // a gate in its synchronous part, then throws. That fault is a FaultNotice, sent from the
@@ -2094,10 +2150,10 @@ public sealed class FaultNoticeTests
             lateReader?.Join(Budget);
             Exports.PendingDispatchObserver = outer;
         }
-    }
+    });
 
     [Fact]
-    public void ADispatchPastItsBudget_WhoseNoticeIsSlowToBegin_StillLeavesTheNextFactOnlyItsOwnNotice()
+    public Task ADispatchPastItsBudget_WhoseNoticeIsSlowToBegin_StillLeavesTheNextFactOnlyItsOwnNotice() => OffPool.Run(() =>
     {
         // The leak's narrow half. The overrun dispatch's FaultNotice is sent from the pool once
         // the dispatch returns, and here the fake shell holds that notice's begin at a gate, as a
@@ -2141,7 +2197,7 @@ public sealed class FaultNoticeTests
             ShellCallProbe.Gate.Set();
             Exports.PendingDispatchObserver = outer;
         }
-    }
+    });
 
     private static string MessageOf(string? noticeArgs)
         => NativeShellBridge.ParseFlatJsonObject(noticeArgs).GetValueOrDefault("message", "");

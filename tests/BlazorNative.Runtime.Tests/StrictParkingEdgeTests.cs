@@ -44,7 +44,7 @@ public sealed class StrictParkingEdgeTests
     private const string MountProbeName = "HelloComponent";
 
     [Fact]
-    public void AParkedFault_ThenABindingAbort_SurfacesTheParkedOne()
+    public Task AParkedFault_ThenABindingAbort_SurfacesTheParkedOne() => OffPool.Run(() =>
     {
         // One batch: the thrower renders first and its fault parks, then the gate inserts a child
         // with a parameter it does not declare, which is a #164 binding abort. The abort must not
@@ -91,10 +91,10 @@ public sealed class StrictParkingEdgeTests
                 + "carried on and delivered a batch the binding fault should have dropped.");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AParkedFault_SurfacesThroughTheReplacedRootDrop()
+    public Task AParkedFault_SurfacesThroughTheReplacedRootDrop() => OffPool.Run(() =>
     {
         // A second TryMount over a live root replaces it, and UnmountReplacedRoot drops the
         // disposal batch's frame at DeliverBatch's 17.3 return. A child of the replaced page pokes
@@ -134,10 +134,10 @@ public sealed class StrictParkingEdgeTests
             FaultNoticeTests.TearDown(pending, previous);
             HostSession.ReplaceRegistryEntryForTests(MountProbeName, original);
         }
-    }
+    });
 
     [Fact]
-    public void AParkedFault_SurfacesWhenTheFrameBuildFails()
+    public Task AParkedFault_SurfacesWhenTheFrameBuildFails() => OffPool.Run(() =>
     {
         // One batch: the thrower's fault parks, then a sibling renders non-whitespace markup, which
         // the frame build reports as a strict contract violation inside UpdateDisplayAsync. The
@@ -173,10 +173,10 @@ public sealed class StrictParkingEdgeTests
                 $"the violation's one line is not the fault-behind-parked line: {violations[0]}");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AnOnAfterRenderFault_StillRethrowsAtOnce()
+    public Task AnOnAfterRenderFault_StillRethrowsAtOnce() => OffPool.Run(() =>
     {
         // OnAfterRender runs after UpdateDisplayAsync has closed the window, so its fault must not
         // park. Before it throws, the thrower queues a render of the label. Blazor would render that
@@ -235,10 +235,10 @@ public sealed class StrictParkingEdgeTests
                 "anchor: the unrelated refresh delivered no frame.");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void ADisposeFaultInABatch_Parks_AndTheBatchIsDelivered()
+    public Task ADisposeFaultInABatch_Parks_AndTheBatchIsDelivered() => OffPool.Run(() =>
     {
         // One refresh removes a child whose Dispose throws. Blazor reports the dispose fault from
         // inside the batch, so it parks: the frame carries the child's RemoveNode, and the fault
@@ -279,10 +279,10 @@ public sealed class StrictParkingEdgeTests
                 $"parking the dispose fault logged {log.Errors.Count} Error lines; parking logs nothing. Lines: {log.Dump()}");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void ADisposeFaultInAnUnmount_Parks_AndTheRemovesAreDelivered()
+    public Task ADisposeFaultInAnUnmount_Parks_AndTheRemovesAreDelivered() => OffPool.Run(() =>
     {
         // The window's open edge. RemoveRootComponent starts a batch that only disposes: Blazor
         // runs the disposals before any render, so no RenderingComponent event has opened the
@@ -315,10 +315,10 @@ public sealed class StrictParkingEdgeTests
                 $"parking the dispose fault logged {log.Errors.Count} Error lines; parking logs nothing. Lines: {log.Dump()}");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AChildSetParametersFault_Parks_AndTheBatchIsDelivered()
+    public Task AChildSetParametersFault_Parks_AndTheBatchIsDelivered() => OffPool.Run(() =>
     {
         // One refresh removes a child with a view, hands a child new parameters that its own
         // SetParametersAsync rejects by throwing, and changes a sibling's text. The child's fault
@@ -365,12 +365,12 @@ public sealed class StrictParkingEdgeTests
                 $"parking the SetParametersAsync fault logged {log.Errors.Count} Error lines; parking logs nothing. Lines: {log.Dump()}");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void AStrictFault_LogsAsBeforeParking(bool throughHostSession)
+    public Task AStrictFault_LogsAsBeforeParking(bool throughHostSession) => OffPool.Run(() =>
     {
         // Invariant 2: parking adds no log line. The fault that surfaces is logged where it was
         // before 19.5: once by HostSession's mount boundary, and not at all on a direct mount,
@@ -420,10 +420,10 @@ public sealed class StrictParkingEdgeTests
             FaultNoticeTests.TearDown(pending, previous);
             HostSession.ReplaceRegistryEntryForTests(MountProbeName, original);
         }
-    }
+    });
 
     [Fact]
-    public void ATwoFaultBatch_SurfacesTheFirst_AndLogsTheSecondOnce()
+    public Task ATwoFaultBatch_SurfacesTheFirst_AndLogsTheSecondOnce() => OffPool.Run(() =>
     {
         // Two components throw while rendering in one batch. The first fault parks and surfaces;
         // the second is logged once, under the fault-behind-parked label, and dropped.
@@ -464,10 +464,10 @@ public sealed class StrictParkingEdgeTests
                 "the two-fault batch was not delivered: the sibling's new text never reached the host.");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void AReleasedFault_SkipsOnAfterRenderForItsFrame()
+    public Task AReleasedFault_SkipsOnAfterRenderForItsFrame() => OffPool.Run(() =>
     {
         // The parked fault is thrown out of UpdateDisplayAsync, so it leaves Blazor's
         // ProcessRenderQueue before InvokeRenderCompletedCalls: a component the batch re-rendered
@@ -509,10 +509,10 @@ public sealed class StrictParkingEdgeTests
                 $"control: a clean refresh ran the probe's OnAfterRender {AfterProbe.AfterRenderCalls - mountedCalls} times, not once.");
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
-    public void ABlazorAbortWithNothingParked_SurfacesOnce_AndForgetsItsDisposedHandlers()
+    public Task ABlazorAbortWithNothingParked_SurfacesOnce_AndForgetsItsDisposedHandlers() => OffPool.Run(() =>
     {
         // Blazor throws AssertTreeIsValid itself when a component leaves an element open. The throw
         // leaves the render loop through ProcessRenderQueue's catch, which hands it to
@@ -570,7 +570,7 @@ public sealed class StrictParkingEdgeTests
             Assert.True(later is null, $"the abort surfaced a second time, at the next refresh: {later?.GetType().Name}: {later?.Message}");
         }
         finally { log.Dispose(); FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     // ── Helpers ─────────────────────────────────────────────────────────────
 

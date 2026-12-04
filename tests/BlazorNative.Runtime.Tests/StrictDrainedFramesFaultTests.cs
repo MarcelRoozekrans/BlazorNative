@@ -32,7 +32,7 @@ public sealed class StrictDrainedFramesFaultTests
     private const string RenderMessage = "drained-render-fault";
 
     [Fact]
-    public async Task ADrainedSubscriberFault_BehindAParkedFault_IsLoggedOnce()
+    public Task ADrainedSubscriberFault_BehindAParkedFault_IsLoggedOnce() => OffPool.Run(() =>
     {
         var frames = new List<RenderFrame>();
         var pending = new List<Task>();
@@ -69,7 +69,7 @@ public sealed class StrictDrainedFramesFaultTests
             renderer.Mount<DrainedHost>();
             release.SetResult();
             for (int i = 0; i < 200 && renderer.AsyncFramesFaultForTests is null; i++)
-                await Task.Delay(10);
+                Task.Delay(10).GetAwaiter().GetResult();
             Assert.True(renderer.AsyncFramesFaultForTests is not null,
                 "anchor: the async Frames subscriber fault was never captured.");
 
@@ -100,7 +100,7 @@ public sealed class StrictDrainedFramesFaultTests
             BnLog.Level = level;
             FaultNoticeTests.TearDown(pending, previous);
         }
-    }
+    });
 
     // ── Components ──────────────────────────────────────────────────────────
 

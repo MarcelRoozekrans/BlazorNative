@@ -67,7 +67,8 @@ class RecreationAndroidTest {
             // The old page's nodes are not this Activity's, so a late frame of the old page is
             // ignored patch by patch and never changes the screen. The mapper counts such patches:
             // that count, not the screen, is what shows whether a late frame arrived. Mutation L2,
-            // the .NET unmount removed, passed the screen check alone.
+            // the .NET unmount removed, passed a screen check alone, so 19.6 (#562) removed the
+            // screen check: this test reads the count, not the screen.
             val foreignBefore = AtomicReference(0)
             scenario.onActivity { foreignBefore.set(it.mapper.foreignPatchesForTest) }
             held.get()!!.cancel()
@@ -76,10 +77,6 @@ class RecreationAndroidTest {
                 "${AndroidShellBridge.lastHostCallCompleteRcForTest})",
                 pollTrue(10_000) { AndroidShellBridge.lastHostCallCompleteRcForTest == 0 })
             Thread.sleep(2_000) // a late frame, if any, lands well within this
-            val shown = AtomicReference<String?>(null)
-            scenario.onActivity { shown.set(echoText(it)?.text?.toString()) }
-            assertFalse("the recreated Activity shows '${shown.get()}': the OLD page's late continuation " +
-                "rendered into the new Activity. That is #425.", shown.get() == "status:Cancelled")
             val foreign = AtomicReference(0)
             scenario.onActivity { foreign.set(it.mapper.foreignPatchesForTest - foreignBefore.get()) }
             assertTrue("the recreated Activity received ${foreign.get()} patch(es) for the OLD page's nodes after " +

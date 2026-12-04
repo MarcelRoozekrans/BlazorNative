@@ -339,12 +339,9 @@ public sealed class LogPrivacyDriftTests
     public void SwiftBnLog_DefaultsToRedacted_AndItsPumpTakesTheDefault()
     {
         string log = Code(SwiftLog);
-        var defaults = Regex.Matches(log, @"privacy\s*:\s*BnLogPrivacy\s*=\s*\.(\w+)")
-            .Select(m => m.Groups[1].Value).ToList();
-        Assert.True(defaults.Count == SwiftPrivacyDefaults && defaults.All(d => d == "redacted"),
-            $"{SwiftLog} declares privacy defaults [{string.Join(", ", defaults)}]; its "
-            + $"{SwiftPrivacyDefaults} entry points each default to .redacted.");
-
+        // 19.6 (#562): write's and relay's own defaults are checked BEFORE the count. The count's
+        // pattern also matches both defaults, so with the count first, a change to either default
+        // reds the count, and these two checks could never fail first.
         Assert.Matches(
             @"static\s+func\s+write\s*\(\s*_\s+level\s*:\s*Int32\s*,[^{]*?_\s+privacy\s*:\s*BnLogPrivacy\s*=\s*\.redacted\s*\)\s*\{",
             log);
@@ -352,6 +349,12 @@ public sealed class LogPrivacyDriftTests
         Assert.Matches(
             @"static\s+func\s+relay\s*\(\s*_\s+level\s*:\s*Int32\s*,[^{]*?_\s+privacy\s*:\s*BnLogPrivacy\s*=\s*\.redacted\s*\)\s*\{",
             log);
+
+        var defaults = Regex.Matches(log, @"privacy\s*:\s*BnLogPrivacy\s*=\s*\.(\w+)")
+            .Select(m => m.Groups[1].Value).ToList();
+        Assert.True(defaults.Count == SwiftPrivacyDefaults && defaults.All(d => d == "redacted"),
+            $"{SwiftLog} declares privacy defaults [{string.Join(", ", defaults)}]; its "
+            + $"{SwiftPrivacyDefaults} entry points each default to .redacted.");
 
         // 18.7: the sink forwards through `forward`, which relays UNGATED and takes
         // the redacted default.

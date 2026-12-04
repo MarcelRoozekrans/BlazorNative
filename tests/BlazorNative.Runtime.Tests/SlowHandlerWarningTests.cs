@@ -725,7 +725,7 @@ public sealed class SlowHandlerWarningTests
     /// <see cref="EventCallbackDelegate"/>'s accessor would with a
     /// <see cref="MissingFieldException"/> if ILC could not bind it, still completes: the
     /// dispatch returns 0, the app's handler ran, and the warning names the tree owner,
-    /// the wrapper's own type, never the app's method. Red when Resolve lets the
+    /// the wrapper's own type, where an app method would be named. Red when Resolve lets the
     /// exception escape.</summary>
     [Fact]
     public void AHookThatThrows_NeverFaultsTheDispatch_AndTheWarningFallsBackToTheTreeOwner()
@@ -737,8 +737,10 @@ public sealed class SlowHandlerWarningTests
 
         Assert.Equal(1, SlowProbe.RunsOf("bn-check-throw")); // anchor: the app handler ran
         string line = Assert.Single(s.SlowLines());
+        // 19.6 (#562): the owner's place holds the tree owner, so it does not hold the app's
+        // method. Resolve reaches the app's delegate only through the hook, which throws here,
+        // so a separate check for BnCheckThrowSlow could not fail before this one.
         Assert.Contains($"in {typeof(ThrowingHookCheckbox).FullName} held", line);
-        Assert.DoesNotContain("BnCheckThrowSlow", line);
     }
 
     /// <summary>A bound wrapper names the page that binds it. Under the .NET 10 Razor

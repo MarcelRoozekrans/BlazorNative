@@ -36,7 +36,7 @@ namespace BlazorNative.Runtime.Tests;
 public sealed class DroppedBatchCallSiteTests
 {
     [Fact]
-    public async Task ABindingAbort_ForgetsTheHandlersItsBatchDisposed()
+    public Task ABindingAbort_ForgetsTheHandlersItsBatchDisposed() => OffPool.Run(() =>
     {
         // Production mode, no dispatch window: a #164 parameter-binding fault rethrows out of
         // Blazor's render queue and the batch is dropped. In that batch the churning button
@@ -58,7 +58,7 @@ public sealed class DroppedBatchCallSiteTests
             // own, and the delivered batch prunes the churning button's first id the normal way.
             int seen;
             lock (frames) seen = frames.Count;
-            await renderer.Dispatcher.InvokeAsync(() => ChurnHost.Instance!.Refresh());
+            renderer.Dispatcher.InvokeAsync(() => ChurnHost.Instance!.Refresh()).GetAwaiter().GetResult();
             int[] reattached = ClickHandlerIds(frames, from: seen);
             Assert.True(reattached.Length == 1,
                 $"anchor: the clean re-render attached {reattached.Length} click handlers, not one: the churning "
@@ -72,11 +72,11 @@ public sealed class DroppedBatchCallSiteTests
             Assert.True(renderer.HasHandlerCallSiteForTests(old),
                 "anchor: the churning button's current handler id has no call site, so nothing below can show it is forgotten.");
 
-            Exception? thrown = await Record.ExceptionAsync(() => renderer.Dispatcher.InvokeAsync(() =>
+            Exception? thrown = Record.Exception(() => renderer.Dispatcher.InvokeAsync(() =>
             {
                 ChurnHost.Bad = true;
                 ChurnHost.Instance!.Refresh();
-            }));
+            }).GetAwaiter().GetResult());
             Assert.True(thrown is not null && BlazorInterop.IsParameterBindingFault(thrown),
                 $"anchor: the batch was meant to end in the #164 binding abort, got {thrown?.GetType().Name ?? "no exception"}.");
 
@@ -87,7 +87,7 @@ public sealed class DroppedBatchCallSiteTests
                 + "the prune removes more than the batch's disposed ids.");
         }
         finally { FaultNoticeTests.TearDown(pending, previous); }
-    }
+    });
 
     [Fact]
     public void TheDroppedBatchProbe_EchoesThePrunesLine()

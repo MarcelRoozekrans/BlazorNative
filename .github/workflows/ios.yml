@@ -634,7 +634,7 @@ jobs:
             > ios-out/usernotifications.log 2>&1 || true
           echo "usernotifications.log: $(wc -l < ios-out/usernotifications.log) lines from ${start:-the last 30 min}"
 
-      - name: Assert XCTest baseline (315 passed / 0 failed)
+      - name: Assert XCTest baseline (318 passed / 0 failed)
         if: ${{ always() && matrix.runs_tests }}
         run: |
           log=ios-out/xcodebuild-test.log
@@ -1508,9 +1508,12 @@ jobs:
           # 312 -> 315 (19.2 Task 8 launch seam, +3, 2026-11-23): BnDeepLinkTests, the launch component
           # precedence: a deep link outranks BN_LAUNCH_COMPONENT, the env value outranks the notification
           # and BnDemo, and an empty or absent value falls through.
-          if [ "$failed" -ne 0 ] || [ "$passed" -ne 315 ]; then
+          # 315 -> 318 (19.6 #765, +3, 2026-12-03): BnGeolocationTests, begin's queued main hop does
+          # not answer a request a callback already answered, and two controls: the hop still answers
+          # its own request, and an overwritten request's hop still answers it.
+          if [ "$failed" -ne 0 ] || [ "$passed" -ne 318 ]; then
             grep -E "Test Case '.*' (passed|failed)" "$log" || true
-            echo "iOS XCTest baseline drift: expected 315 passed / 0 failed, got passed=$passed failed=$failed" >&2
+            echo "iOS XCTest baseline drift: expected 318 passed / 0 failed, got passed=$passed failed=$failed" >&2
             exit 1
           fi
 

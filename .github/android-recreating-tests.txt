@@ -1,0 +1,35 @@
+# Instrumented tests that recreate or relaunch MainActivity on purpose (#582).
+#
+# scripts/android-relaunch-check.sh fails the Android lane when a test runs on more than one
+# MainActivity instance and is not listed here: an unexplained relaunch means the activity was
+# killed or crashed mid-test. A listed test fails only above its max; each of these
+# shows 2 distinct instances on a green run (android-instrumented.yml run 47013412702).
+#
+# Format, one entry per line:
+#   Class.method <max-instances>  # reason
+# Class.method is the SIMPLE class name, then the method name, as the first field. The max is a
+# required whole number, the most distinct MainActivity instances the test may run on; the
+# check fails a listed test above it. The reason after # is optional for the parser, required
+# by this file's rule. A line with a missing or non-numeric max fails the check.
+# Blank lines and lines starting with # are ignored.
+#
+# Add a test only with a reason, recorded beside its line. A test that relaunches by accident
+# is a bug to fix, not a line to add.
+
+RecreationAndroidTest.a_recreated_activity_never_shows_the_old_pages_frame 2  # recreate() on purpose
+RecreationAndroidTest.a_recreated_activity_on_an_unrouted_page_keeps_that_page 2  # recreate() on purpose
+RecreationAndroidTest.a_recreated_activity_stays_on_its_page_and_back_goes_to_the_parent 2  # recreate() on purpose
+RecreationAndroidTest.a_recreated_deep_linked_activity_stays_on_the_page_it_navigated_to 2  # recreate() on purpose
+RecreationAndroidTest.a_rotation_retires_the_previous_activitys_runtime 2  # rotates on purpose
+BnGeolocationAndroidTest.pending_permission_request_survives_activity_recreation 2  # recreate() on purpose
+BnImageDemoAndroidTest.the_second_mount_with_a_WARM_cache_completes_inside_applyBatch 2  # mounts the demo twice, the second time through ActivityScenario.launch, to hit the warm cache
+BackAndroidTest.back_while_the_render_thread_is_held_returns_at_once_and_navigates_after_release 2  # launches a first activity and closes it, then launches a second on purpose with a component, BackHoldProbe
+BackAndroidTest.back_with_a_modal_open_dismisses_the_modal 2  # launches a first activity and closes it, then launches a second on purpose with a component, BnModalDemo
+PollAndroidTest.a_poll_on_a_recreated_activity_fails_naming_it 2  # 18.1 pin, recreates on purpose
+BnCameraAndroidTest.a_recreation_before_the_image_poll_fails_the_poll_naming_it 2  # 18.1 pin, recreates on purpose
+
+# Added since #582 was written.
+AndroidHostCallContractTest.a_prompt_on_an_activity_destroyed_by_a_configuration_change_is_denied_at_once 2  # builds a bridge on a real MainActivity, then calls scenario.recreate()
+RecreationDuringBootAndroidTest.a_recreation_while_the_first_boot_is_held_shows_the_new_activitys_page 2  # calls scenario.recreate() while the first boot is held
+RecreationDuringBootAndroidTest.a_relaunch_after_a_failed_first_boot_still_retires_it 2  # launches a second activity after a deliberately failed first boot
+SecureHoldAcrossRecreationAndroidTest.a_finish_after_a_rotation_denies_the_prompt_the_rotation_orphaned 2  # 19.5 #621 pin, calls scenario.recreate() mid-prompt

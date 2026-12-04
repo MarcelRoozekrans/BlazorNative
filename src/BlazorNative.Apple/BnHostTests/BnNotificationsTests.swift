@@ -188,8 +188,11 @@ final class BnNotificationsTests: BnHostTestCase {
             "{\"action\":\"schedule\",\"id\":\"7\",\"title\":\"Hello (soon)\",\"body\":\"A scheduled notification\","
                 + "\"when\":\"\(whenMs)\",\"route\":\"/notifications\"}")
 
-        XCTAssertTrue(pollUntil { self.capturedStatuses() == [BnNotificationStatus.granted] },
-                      "schedule never completed Granted")
+        // #765: the failure names what was captured and the add trace, so a recurrence
+        // tells a late center, a handler already gone and an unexpected status apart.
+        let completed = pollUntil { self.capturedStatuses() == [BnNotificationStatus.granted] }
+        let diagnosis = diagnose("unit schedule", observed: "captured statuses \(capturedStatuses())")
+        XCTAssertTrue(completed, "schedule never completed Granted. \(diagnosis)")
         let req = try XCTUnwrap(BnNotifications.lastAddedRequestForTest)
         XCTAssertEqual(req.identifier, "7")
         XCTAssertEqual(req.content.userInfo["route"] as? String, "/notifications")
@@ -557,10 +560,15 @@ final class BnNotificationsTests: BnHostTestCase {
     // Since 18.10 a show completes Granted once its request is handed to the center, so
     // nothing here waits on the center's add; the held-presentation pin
     // (testShowCompletesGrantedWhilePresentationIsHeld) is the proof. The add trace
-    // stays as history and as a diagnosis aid: it says whether the center ever called
-    // back, with what error, and whether the handler was alive to route it (true for schedule only; a show
-    // prints n/a). A passing
-    // show logs the same line, so the latency is on record.
+    // stays as history and as a diagnosis aid: it records, as of the moment it is
+    // printed, whether the center has called back, with what error, and whether the
+    // handler was alive to route it (true for schedule only; a show prints n/a). For a
+    // schedule that moment is after the poll for Granted ends, so a passing schedule,
+    // which completes Granted only once the add has completed, shows its completion and
+    // latency. A schedule that fails the poll prints at the same moment, with or without
+    // a completion. For a show the moment is after the poll for Granted ends, and a show
+    // does not wait for the add, so the callback may or may not have landed by then: the
+    // trace is a snapshot that may show either state, with or without a latency.
     //
     // What the add waits on, kept as history: lane run 40624968569 showed that the
     // center completes an IMMEDIATE request's add only after the app has answered
@@ -580,7 +588,9 @@ final class BnNotificationsTests: BnHostTestCase {
         return String(444_000 + notificationIdSeq)
     }
 
-    /// The add traces, as one line, also logged so a passing run's latency is on record.
+    /// The add traces, as one line, also logged. A show's trace is a snapshot taken
+    /// after the poll for Granted ends. The add's callback may or may not have landed by
+    /// then, so it may show either state.
     private func diagnose(_ what: String, observed: String) -> String {
         let traces = BnNotifications.addTracesForTest().map(\.summary)
         let line = "[#444] \(what): \(observed); adds [\(traces.joined(separator: "; "))]"

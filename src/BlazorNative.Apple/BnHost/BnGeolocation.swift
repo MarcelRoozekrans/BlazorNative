@@ -73,6 +73,19 @@ final class BnGeolocation: NSObject, CLLocationManagerDelegate {
     /// (one-shot), so a late/duplicate callback finds it cleared and no-ops.
     private var inFlightRequestId: Int64?
 
+    /// #765: every request-mode id `begin` recorded that no completion has answered yet.
+    /// `begin`'s main hop answers only an id still in here. .NET calls `begin` on its
+    /// dispatch lane, so the hop is queued on main behind whatever main runs first, and
+    /// a delegate callback there can answer the request before the hop reads the status.
+    /// The hop then read that callback's status and answered the same id a second time,
+    /// which .NET takes as an unknown id, rc 1. A set, not a comparison with
+    /// `inFlightRequestId`: a second request overwrites that slot, and the first one's hop
+    /// must still answer it. Pinned by
+    /// `BnGeolocationTests.testABeginHopQueuedBehindAnAnsweringCallbackDoesNotAnswerAgain`,
+    /// with `testABeginHopStillAnswersItsOwnRequest` and
+    /// `testAnOverwrittenRequestsHopStillAnswersIt` as its controls.
+    private var unansweredRequestIds = Set<Int64>()
+
     // ── Test seams (static, reset in teardown — the AndroidShellBridge companion twins) ──
 
     /// Overrides the read of the current CLAuthorizationStatus so a hosted test drives a
@@ -106,7 +119,7 @@ final class BnGeolocation: NSObject, CLLocationManagerDelegate {
         lastHostCallCompleteRcForTest = Int32.min
     }
 
-    func clearInFlightForTest() { lock.lock(); inFlightRequestId = nil; lock.unlock() }
+    func clearInFlightForTest() { lock.lock(); inFlightRequestId = nil; unansweredRequestIds.removeAll(); lock.unlock() }
     func hasInFlightRequestForTest() -> Bool { lock.lock(); defer { lock.unlock() }; return inFlightRequestId != nil }
     /// The live manager exists and this handler is its delegate — the retention pin as a
     /// PROPERTY (no observable can otherwise see that the delegate is held; the 6.2
@@ -125,18 +138,25 @@ final class BnGeolocation: NSObject, CLLocationManagerDelegate {
     func begin(requestId: Int64, argsJson: String) {
         let mode = BnFlatJson.parseObject(argsJson)?["mode"] ?? "request"
         if mode == "request" {
-            lock.lock(); inFlightRequestId = requestId; lock.unlock()
+            lock.lock(); inFlightRequestId = requestId; unansweredRequestIds.insert(requestId); lock.unlock()
         }
         // CLLocationManager creation + calls need a thread with a run loop → main. In a
         // hosted XCTest (main thread) this runs inline (deterministic); in production the
         // .NET dispatch lane is off-main, so it hops.
         onMain { [weak self] in
             guard let self = self else { return }
-            let status = self.currentAuthorizationStatus()
             if mode == "check" {
-                self.complete(requestId, self.checkStatus(status), nil)
+                self.complete(requestId, self.checkStatus(self.currentAuthorizationStatus()), nil)
                 return
             }
+            // #765: a callback that ran on main before this hop has already answered the
+            // request; answering again would hand .NET the same id twice. See
+            // `unansweredRequestIds`. That no callback runs between this check and the
+            // answer below rests on two things no repo test pins: Apple's contract that
+            // CLLocationManager calls its delegate on the thread that created it, and
+            // `ensureManager` being called only from main-queue work, so that thread is main.
+            guard self.isUnanswered(requestId) else { return }
+            let status = self.currentAuthorizationStatus()
             switch status {
             case .authorizedWhenInUse, .authorizedAlways:
                 self.beginFix(requestId)
@@ -280,13 +300,19 @@ final class BnGeolocation: NSObject, CLLocationManagerDelegate {
         lock.lock(); defer { lock.unlock() }; return inFlightRequestId
     }
 
+    private func isUnanswered(_ requestId: Int64) -> Bool {
+        lock.lock(); defer { lock.unlock() }; return unansweredRequestIds.contains(requestId)
+    }
+
     /// The single completion funnel. Consumes the in-flight slot iff it still matches
     /// (one-shot — a duplicate/late callback finds it cleared and its export call takes
-    /// the unknown-id path, rc 1), then delivers the tri-state to .NET. The fix crosses
-    /// as a NUL-terminated UTF-8 C string valid only during the call.
+    /// the unknown-id path, rc 1), marks the id answered for `begin`'s hop (#765), then
+    /// delivers the tri-state to .NET. The fix crosses as a NUL-terminated UTF-8 C string
+    /// valid only during the call.
     private func complete(_ requestId: Int64, _ status: Int32, _ payload: String?) {
         lock.lock()
         if inFlightRequestId == requestId { inFlightRequestId = nil }
+        unansweredRequestIds.remove(requestId)
         lock.unlock()
 
         let rc: Int32

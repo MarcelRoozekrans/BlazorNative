@@ -1207,6 +1207,21 @@ jobs:
             exit 1
           fi
 
+      # #582: a test that runs on more than one MainActivity instance was relaunched. Most of
+      # these are deliberate (recreate, rotate) and listed in .github/android-recreating-tests.txt;
+      # any other test with two instances means the activity died or restarted mid-test. Add a
+      # test to the allowlist only with a reason, recorded beside its line. The self-test runs
+      # first, so a broken checker cannot read as a clean lane.
+      - name: Self-test the relaunch check
+        if: always()
+        shell: bash
+        run: bash scripts/android-relaunch-check.sh --self-test
+
+      - name: Fail on an unexplained MainActivity relaunch
+        if: always()
+        shell: bash
+        run: bash scripts/android-relaunch-check.sh src/BlazorNative.Jni/build/outputs/androidTest-results/connected .github/android-recreating-tests.txt
+
       - name: Upload artifact — instrumented JUnit XML
         if: always()
         uses: actions/upload-artifact@v7
