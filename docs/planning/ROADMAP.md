@@ -4147,10 +4147,11 @@ the app's handler through a forwarding hook.
 **Surface:** Backend
 **HelpWanted:** no
 
-#### Phase 19.6: CI and pin hygiene (#711, #582, #716, #717, #562, #765) [status: active]
+#### Phase 19.6: CI and pin hygiene (#711, #582, #716, #717, #562, #765) [status: complete]
 **Goal:** Close #711, #582, #716, #562 and #765, and bring #717 down to an owner-accepted remainder of structural pins.
 **Design:** `docs/superpowers/specs/2026-12-03-phase-19.6-design.md`
 **Plan:** `docs/superpowers/plans/2026-12-03-phase-19.6-ci-and-pin-hygiene.md`
+**Completed:** 2026-12-04
 **Surface:** Infra
 **HelpWanted:** no
 
