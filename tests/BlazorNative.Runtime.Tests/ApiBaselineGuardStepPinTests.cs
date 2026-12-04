@@ -116,7 +116,7 @@ public sealed class ApiBaselineGuardStepPinTests
     [Fact]
     public void TheGuardStep_EveryDiffDisablesPathQuoting()
     {
-        string[] diffs = [.. RunCommands().Where(l => Regex.IsMatch(l, @"^(\$\w+\s*=\s*)?git\s.*\sdiff\s"))];
+        string[] diffs = [.. RunCommands().Where(l => Regex.IsMatch(l, @"^(\$\w+\s*=\s*)?git\b.*\bdiff\b"))];
         Assert.True(diffs.Length >= 2, $"found {diffs.Length} git diff commands in the guard step; expected the changed list and the added list.\n{RunBlock()}");
         foreach (string diff in diffs)
             Assert.True(diff.Contains("git -c core.quotePath=false diff --name-only --no-renames", StringComparison.Ordinal),
