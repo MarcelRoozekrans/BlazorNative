@@ -64,6 +64,59 @@
 #   push to main (which just opens/updates the PR). So an everyday merge computes
 #   a version and touches no key; only the release-PR merge publishes.
 #
+# ─── THE DRAIN (Phase 19.8) ─────────────────────────────────────────────────
+#
+#   The `api-drain` job moves every src/*/PublicAPI.Unshipped.txt into its
+#   PublicAPI.Shipped.txt AS A COMMIT ON THE OPEN RELEASE PR, so every release
+#   diff shows the API it ships, next to the version and the changelog.
+#
+#   WHY THE RELEASE PR AND NOWHERE ELSE. An entry is "shipped" only when a
+#   release ships it. Draining on a feature PR would mark unreleased API as
+#   shipped; draining after the release would ship a tag whose baselines still
+#   call its API unshipped. The release PR is the one diff that IS the release.
+#   ci.yml's guard enforces the other half: only this PR may touch Shipped, and
+#   only when it is fully drained. The one exception is a new package: an
+#   ordinary PR may add its PublicAPI.Shipped.txt holding only the header line.
+#
+#   WHY GITHUB_TOKEN. Same decision as the action step's token below: no PAT, no
+#   App, no stored secret. The cost is the same too: the drain commit's checks
+#   arrive approval-required, exactly like release-please's own commit, so the
+#   owner's one approval click starts the checks on the drained head.
+#
+#   WHY IT RE-APPLIES ON EVERY RUN. release-please rebuilds its branch from main
+#   whenever main moves, and the rebuild DROPS the foreign drain commit. So the
+#   job runs after release-please on every non-release run, asks the tool's
+#   `check` mode whether the branch is already drained, and if not drains it
+#   again. A run that left the branch alone finds it drained and only logs a
+#   notice. The PR is found by its head branch with `gh pr list`, never through
+#   the action's PR output, which is empty on every run that did not touch the
+#   PR. It skips the run that cut a release: that run merged the PR it would
+#   drain.
+#
+#   ORDER: apply, build every library whose src/ directory holds a
+#   PublicAPI.Shipped.txt (the drained baselines must still satisfy the
+#   PublicAPI analyzers; the list is read from the tree, so a new package needs
+#   no edit here, and an empty list fails the job), run release-please's own parser over the
+#   drain commit message (the squash-merge carries it into main's history), and
+#   only then push, without force. A rejected push means the branch moved under
+#   the job; the next run drains the new head.
+#
+#   CONCURRENCY IS ON THE JOB, NOT THE WORKFLOW. Two drains must not race on
+#   the release branch, so `api-drain` has one constant group,
+#   `release-please-api-drain`, and never cancels in progress: every drain
+#   pushes to the same branch whichever ref started the run, and a drain
+#   cancelled between its commit and its push is worse than one that waits.
+#   GitHub keeps only the newest PENDING member of a group and cancels the
+#   rest. At workflow level that could cancel a pending release-merge run,
+#   whose validate, sbom and push jobs publish, in favour of a later push. On
+#   the job, only a pending drain is replaced, which is safe: every drain
+#   drains whatever the branch holds when it starts.
+#
+#   PROVEN LIVE before it was built: release-please v5 rebuilds its branch over a
+#   GITHUB_TOKEN drain commit and keeps one PR, does not treat the branch as
+#   human-modified, and the bot commit gets its own approval-required CI runs.
+#   See docs/plans/2026-12-04-phase-19.8-record.md, section "Spike".
+#
 # ─── THE CONFIG, AND WHY EVERY VALUE IS WHAT IT IS ───────────────────────────
 #
 # release-please-config.json cannot explain itself: release-please reads it with
@@ -268,6 +321,151 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # api-drain — drains the PublicAPI baselines on the open release PR, on every
+  # run that did not cut a release. THE DRAIN in the header says why it lives
+  # here, why it uses GITHUB_TOKEN and why it re-applies each run.
+  # ───────────────────────────────────────────────────────────────────────────
+  api-drain:
+    needs: release-please
+    # Per job, not per workflow: THE DRAIN's CONCURRENCY paragraph says why.
+    concurrency:
+      group: release-please-api-drain
+      cancel-in-progress: false
+    if: ${{ needs.release-please.outputs.release_created != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # By head branch, never through the action's PR output: that output is
+      # empty on every run that left the PR alone. The jq filter keeps the rest
+      # of the release PR identity too: opened by github-actions, from this
+      # repository rather than a fork whose branch happens to share the name.
+      - name: Find the open release PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          count=$(gh pr list --head release-please--branches--main --state open --json number,author,isCrossRepository \
+            --jq '[.[] | select(.author.login == "app/github-actions" and .isCrossRepository == false)] | length')
+          case "$count" in
+            0) echo "::notice::No open release PR on release-please--branches--main; nothing to drain."
+               echo "open=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "open=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Expected at most one open release PR, found '$count'."; exit 1 ;;
+          esac
+
+      - name: Check out the release branch
+        if: steps.pr.outputs.open == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: release-please--branches--main
+          fetch-depth: 1
+
+      - name: Setup .NET SDK (global.json)
+        if: steps.pr.outputs.open == 'true'
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      # Its own step, so a tool build failure fails here and is never read as
+      # check's exit 1, "would change".
+      - name: Build the ApiDrain tool
+        if: steps.pr.outputs.open == 'true'
+        run: dotnet build tools/BlazorNative.ApiDrain -c Release
+
+      # check: exit 0 already drained, 1 would change, 2 a drain or IO error.
+      - name: Is the release branch already drained?
+        id: check
+        if: steps.pr.outputs.open == 'true'
+        run: |
+          set +e
+          dotnet run --no-build --project tools/BlazorNative.ApiDrain -c Release -- check .
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "::notice::The release PR's API baselines are already drained; nothing to commit."
+               echo "drain=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "drain=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::ApiDrain check failed (exit $code)."; exit "$code" ;;
+          esac
+
+      # stdout becomes the commit body, one `<Package>: +A -R` line per package.
+      # --no-build keeps build output off stdout, which lands in the commit.
+      # Every line is still validated before it is used.
+      - name: Drain Unshipped into Shipped
+        if: steps.check.outputs.drain == 'true'
+        run: |
+          body="$RUNNER_TEMP/drain-body.txt"
+          dotnet run --no-build --project tools/BlazorNative.ApiDrain -c Release -- apply . > "$body"
+          if [ ! -s "$body" ]; then echo "::error::ApiDrain apply changed nothing, but check said it would."; exit 1; fi
+          if grep -v -E '^[A-Za-z0-9._-]+: \+[0-9]+ -[0-9]+$' "$body"; then echo "::error::ApiDrain apply printed a line that is not '<Package>: +A -R' (above)."; exit 1; fi
+          cat "$body"
+
+      # The drained baselines must still satisfy the PublicAPI analyzers. The
+      # list is every src/*/ directory holding a PublicAPI.Shipped.txt, built
+      # through that directory's own csproj, so a new package is covered without
+      # an edit here. No baseline at all means the tree is not what the drain
+      # expects, so the job fails rather than build nothing and push.
+      - name: Build every library with a Shipped baseline against the drained baselines
+        if: steps.check.outputs.drain == 'true'
+        run: |
+          shopt -s nullglob
+          baselines=(src/*/PublicAPI.Shipped.txt)
+          if [ "${#baselines[@]}" -eq 0 ]; then echo "::error::No src/*/PublicAPI.Shipped.txt found; nothing proves the drained baselines."; exit 1; fi
+          for shipped in "${baselines[@]}"; do
+            dir="${shipped%/PublicAPI.Shipped.txt}"
+            csproj="$dir/$(basename "$dir").csproj"
+            if [ ! -f "$csproj" ]; then echo "::error::$dir holds a PublicAPI.Shipped.txt but no $csproj."; exit 1; fi
+            dotnet build "$csproj" -c Release
+          done
+
+      # The release PR is squash-merged and the squash body carries this commit's
+      # message into main, so it must survive release-please's own parser.
+      - uses: actions/setup-node@v7
+        if: steps.check.outputs.drain == 'true'
+        with:
+          node-version: 26
+
+      - name: Install the release-notes parser (locked)
+        if: steps.check.outputs.drain == 'true'
+        working-directory: scripts/commit-parse-check
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: The drain commit message must survive release-please's parser
+        if: steps.check.outputs.drain == 'true'
+        run: |
+          node scripts/commit-parse-check/check.js --self-test
+          subject="chore(api): drain public API baselines"
+          msg="$RUNNER_TEMP/drain-message.txt"
+          {
+            printf '%s\n\n' "$subject"
+            cat "$RUNNER_TEMP/drain-body.txt"
+          } > "$msg"
+          jq -n --rawfile m "$msg" '[$m | rtrimstr("\n")]' > "$RUNNER_TEMP/drain-messages.json"
+          node scripts/commit-parse-check/check.js --title "$subject" --messages "$RUNNER_TEMP/drain-messages.json"
+
+      # Only baseline files may be in the commit. The push is not forced: if the
+      # branch moved under this job it is rejected, and the next run drains the
+      # new head.
+      - name: Commit and push the drain to the release PR
+        if: steps.check.outputs.drain == 'true'
+        run: |
+          unexpected=$(git status --porcelain --untracked-files=all | grep -v -E '^ M src/[^/]+/PublicAPI\.(Shipped|Unshipped)\.txt$' || true)
+          if [ -n "$unexpected" ]; then echo "::error::The drain changed files other than PublicAPI baselines:"; echo "$unexpected"; exit 1; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- 'src/*/PublicAPI.Shipped.txt' 'src/*/PublicAPI.Unshipped.txt'
+          git commit -F "$RUNNER_TEMP/drain-message.txt"
+          git push origin HEAD:release-please--branches--main
 
   # ───────────────────────────────────────────────────────────────────────────
   # validate — no key, ever. If it is provable, it is proven here, BEFORE the

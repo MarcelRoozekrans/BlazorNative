@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3152 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3330 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -133,6 +133,73 @@ jobs:
         with:
           global-json-file: global.json
           dotnet-version: 10.0.x
+
+      # ── API baselines: Shipped is release-only (Phase 19.8) ────────────────
+      # Why: PublicAPI.Shipped.txt is the frozen record of what a release shipped.
+      # An ordinary PR that edits one rewrites history the analyzers then trust,
+      # so a removed or renamed public member stops reddening anywhere. Only the
+      # release-please PR may touch Shipped, and only when it drains Unshipped
+      # into it. One exception: an ordinary PR may ADD a PublicAPI.Shipped.txt
+      # that holds only the `#nullable enable` header line (a new package's
+      # empty record); the guard reads its content from the checkout. What reds
+      # it: any non-release PR whose diff names a PublicAPI.Shipped.txt other
+      # than such a header-only add (any other add, any modify, any delete), a
+      # release PR that is not drained (check mode would change a file), and a
+      # diff the step cannot compute (the guard fails closed, so a missing or
+      # quoted-path list reds rather than passes). Spec:
+      # docs/superpowers/specs/2026-12-04-phase-19.8-design.md
+      #
+      # The diff is THREE-dot (origin/<base>...HEAD), not two-dot: the checkout is
+      # the PR merge ref (refs/pull/N/merge) at depth 1, and two-dot would also
+      # list base-only commits whenever the base moved after GitHub built the
+      # merge ref. Three-dot needs a merge base, so the step fetches the base
+      # ref and deepens both histories until `git merge-base` finds one, and
+      # fails with an error annotation if it never does. core.quotePath=false
+      # keeps non-ASCII paths unquoted: the guard rejects quoted paths. Every
+      # ${{ }} value goes through env:, never into the script text.
+      - name: "API baselines: Shipped is release-only, the release PR is drained"
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          PR_REF: ${{ github.ref }}
+        run: |
+          $base = "origin/$env:BASE_REF"
+          git fetch --no-tags --depth=200 origin "+refs/heads/$($env:BASE_REF):refs/remotes/$base"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::git fetch of the base ref $env:BASE_REF failed (exit $LASTEXITCODE)"; exit 1 }
+          $mergeBase = $null
+          for ($i = 0; $i -lt 10 -and -not $mergeBase; $i++) {
+            $mergeBase = git merge-base $base HEAD 2>$null
+            if ($LASTEXITCODE -ne 0) { $mergeBase = $null }
+            if (-not $mergeBase) {
+              # Explicit refspecs: the base AND the merge ref we are on (HEAD), so
+              # both shallow boundaries deepen and no other branch is fetched.
+              git fetch --no-tags --deepen=200 origin "+refs/heads/$($env:BASE_REF):refs/remotes/$base" "+$($env:PR_REF):refs/remotes/origin/pr-merge"
+              if ($LASTEXITCODE -ne 0) { Write-Host "::error::git fetch --deepen failed (exit $LASTEXITCODE)"; exit 1 }
+            }
+          }
+          if (-not $mergeBase) { Write-Host "::error::No merge base between $base and HEAD after deepening; the API baseline guard cannot compute the PR diff."; exit 1 }
+          $changed = Join-Path $env:RUNNER_TEMP "changed.txt"
+          $added = Join-Path $env:RUNNER_TEMP "added.txt"
+          Remove-Item $changed, $added -ErrorAction SilentlyContinue
+          # git writes UTF-8 paths; without this pwsh decodes them with the Windows
+          # OEM codepage and a non-ASCII path reaches the guard mangled.
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $files = git -c core.quotePath=false diff --name-only --no-renames "$base...HEAD"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::git diff $base...HEAD failed (exit $LASTEXITCODE)"; exit 1 }
+          # The paths the PR adds: the only Shipped baselines an ordinary PR may
+          # touch, and only when the added file is the header line alone.
+          $addedFiles = git -c core.quotePath=false diff --name-only --no-renames --diff-filter=A "$base...HEAD"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::git diff --diff-filter=A $base...HEAD failed (exit $LASTEXITCODE)"; exit 1 }
+          # A diff with no files leaves an empty (but present) file: the guard
+          # reads present-and-empty as "nothing changed" and absent as "unknown".
+          Set-Content -Path $changed -Value $files -Encoding utf8NoBOM
+          Set-Content -Path $added -Value $addedFiles -Encoding utf8NoBOM
+          dotnet run --project tools/BlazorNative.ApiDrain -c Release -- guard . --changed-files $changed --added-files $added --head-ref $env:HEAD_REF --author $env:PR_AUTHOR --head-repo $env:HEAD_REPO --base-repo $env:BASE_REPO
+          exit $LASTEXITCODE
 
       - name: Setup JDK 25 (Temurin — Gradle daemon + sdkmanager)
         uses: actions/setup-java@v6
@@ -2427,7 +2494,12 @@ jobs:
       # 3136 -> 3148 (19.6 Tasks 1 and 3, +6 test cases on each of two target frameworks, 2026-12-03): Runtime 1384 -> 1390, measured with dotnet test of the solution on net10.0 and net11.0. FaultNoticePoolGuardTests +3 for #711: a notice wait on a pool thread fails naming #711, for WaitUntil and WaitForNoticeSends, and both run off the pool without throwing. AndroidRecreatingTestsDriftTests +3 for #582: every allowlisted relaunching test still exists, a planted renamed method and a moved class are reported, and the allowlist parser skips comments and blanks and reads the first field through tabs and CRLF.
       # 3148 -> 3150 (19.6 final fix wave, +1 fact on each of two target frameworks, 2026-12-03): Runtime 1390 -> 1391, measured with dotnet test of tests/BlazorNative.Runtime.Tests on net10.0 and net11.0. FaultNoticePoolGuardTests +1 for #711: TearDown called on a pool thread fails naming #711 and still restores the dispatch observer it was given.
       # 3150 -> 3152 (19.6 Task 14, +1 fact on each of two target frameworks, 2026-12-03): Runtime 1391 -> 1392, measured with dotnet test of tests/BlazorNative.Runtime.Tests on net10.0; the project targets net11.0 too and the fact is not TFM-conditional. SlowHandlerFrameworkKeyTests +1 for the 19.6 survivor E20: two instances of one bare wrapper share one framework key and warn once.
-      - name: .NET tests (assert 3152 passed / 0 skipped)
+      # 3152 -> 3258 (19.8 Tasks 2 and 3, +53 test cases on each of two target frameworks, 2026-12-04): the totals sum one summary line per project per target framework. +24 ApiDrainTests for the Unshipped-to-Shipped drain tool and +29 ApiDrainGuardTests for the Shipped-is-release-only guard, both in tests/BlazorNative.Runtime.Tests, which targets net10.0 and net11.0.
+      # 3258 -> 3268 (19.8 Task 5, +5 facts on each of two target frameworks, 2026-12-04): +5 ApiDrainWorkflowPinTests in tests/BlazorNative.Runtime.Tests, which targets net10.0 and net11.0, for the api-drain job in release-please.yml: a job-level concurrency group that never cancels in progress and no workflow-level one, the release_created skip, the release PR found by head branch, author and same repository, GITHUB_TOKEN as the only secret, and apply, build and parse check before the push.
+      # 3268 -> 3326 (19.8 final review fix wave, +29 test cases on each of two target frameworks, 2026-12-04): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to the 19.8 classes on net10.0 and net11.0, 61 -> 90 each. ApiDrainTests +2: discovery throws for a package directory with a lone Shipped or a lone Unshipped baseline. ApiDrainGuardTests +16: an ordinary PR may add a header-only Shipped baseline with LF, CRLF or a BOM (3), an added Shipped with an API line, without a trailing newline, empty or unreadable fails (4), a modify to header-only fails, only the header-only add is admitted beside a real edit, a missing added list and a quoted added path fail closed, and the CLI cases for a header-only add, an add with an API line, a modify, a delete and a missing added-files file (5). ApiBaselineGuardStepPinTests +8 for the guard step in this job: in build-test once, its if, its env sources, no expression in its script, no continue-on-error, exit $LASTEXITCODE after the guard, path quoting off on every diff, and the added paths passed to the guard. ApiDrainWorkflowPinTests +3: the git status filter stops the job before git commit, no continue-on-error, and no if that runs after a failure.
+      # 3326 -> 3328 (19.8 re-review fix, +1 test case on each of two target frameworks, 2026-12-04): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to ApiDrainGuardTests on net10.0 and net11.0, 45 -> 46 each. ApiDrainGuardTests: the header line without a trailing newline moved from the failing rows to the passing rows, and a header followed by a blank line was added as a failing row.
+      # 3328 -> 3330 (19.8 CodeRabbit fix, +1 test case on each of two target frameworks, 2026-12-04): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to ApiDrainTests on net10.0 and net11.0, 26 -> 27 each. ApiDrainTests: Cli_Apply_WriteFailure_LeavesPairIntactAndRetrySucceeds.
+      - name: .NET tests (assert 3330 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2445,8 +2517,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3152 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3152 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3330 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3330 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It

@@ -47,8 +47,19 @@ declared.
   **minor** version, and that minor may break the surface. The gate makes a break a
   **decision**, not an accident. It does not make it impossible.
 
-At **1.0** the files do not change — the *rule about who may edit them* does. See
-[Compatibility statement](#compatibility-statement).
+**Who writes `PublicAPI.Shipped.txt`.** Only the release. When there is anything to drain, the release PR carries a
+`chore(api): drain public API baselines` commit that moves each `PublicAPI.Unshipped.txt` into its
+`PublicAPI.Shipped.txt`, so the release's own diff lists what it ships. CI reds any other pull
+request that changes a `Shipped.txt`, and it reds a release PR that is not drained. The one
+exception is a new package: an ordinary pull request may add its `PublicAPI.Shipped.txt` when
+the file holds only the header line `#nullable enable`, and the package's API goes in its
+`PublicAPI.Unshipped.txt` until the next release drains it. A break stays
+visible in the pull request that makes it, as `*REMOVED*` lines in `Unshipped.txt`; it reaches
+`Shipped.txt` only when the release drains it.
+
+At **1.0** the files and the process that writes them do not change. What changes is what a
+break costs: a breaking change to a STABLE member then needs a **major** version, not a
+changelog line. See [Compatibility statement](#compatibility-statement).
 
 ---
 
