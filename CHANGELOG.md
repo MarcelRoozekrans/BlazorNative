@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.23.0](https://github.com/MarcelRoozekrans/BlazorNative/compare/v0.22.2...v0.23.0) (2026-12-04)
+
+
+### Features
+
+* **m19:** phase 19.2 measurement harness ([#740](https://github.com/MarcelRoozekrans/BlazorNative/issues/740)) ([7a7ff8a](https://github.com/MarcelRoozekrans/BlazorNative/commit/7a7ff8aa4a1b6b19e8f1545ef34c3fb85a3796ad))
+
+
+### Bug Fixes
+
+* **19.4:** remove the [#12](https://github.com/MarcelRoozekrans/BlazorNative/issues/12), [#13](https://github.com/MarcelRoozekrans/BlazorNative/issues/13) and [#575](https://github.com/MarcelRoozekrans/BlazorNative/issues/575) performance costs ([#756](https://github.com/MarcelRoozekrans/BlazorNative/issues/756)) ([8f63d75](https://github.com/MarcelRoozekrans/BlazorNative/commit/8f63d757e7cabb0b6d241c30febb0662c7c690cd))
+* **deps:** update dependency androidx.biometric:biometric to v1.4.0 ([#763](https://github.com/MarcelRoozekrans/BlazorNative/issues/763)) ([22e673d](https://github.com/MarcelRoozekrans/BlazorNative/commit/22e673d47912c494893b07a17c71edbe92f6b2ec))
+* **deps:** update dependency androidx.lifecycle:lifecycle-viewmodel to v2.11.1 ([#767](https://github.com/MarcelRoozekrans/BlazorNative/issues/767)) ([98e4a45](https://github.com/MarcelRoozekrans/BlazorNative/commit/98e4a4545d95ae871363ab60443d1e92d0641e76))
+* phase 19.5 Android and batch correctness ([fd71fd5](https://github.com/MarcelRoozekrans/BlazorNative/commit/fd71fd5f0ca7c54b638c1944158e1e5b2b423dc2))
+* phase 19.6 CI and pin hygiene ([#768](https://github.com/MarcelRoozekrans/BlazorNative/issues/768)) ([f2884d0](https://github.com/MarcelRoozekrans/BlazorNative/commit/f2884d0d914496dd74bef8c4e91586d4c05374da))
+* spike trigger for the 19.8 rebuild check ([ff36797](https://github.com/MarcelRoozekrans/BlazorNative/commit/ff36797601d51088b55d5fbfa22c7c59bddaf7a1))
+
 ## [0.22.2](https://github.com/MarcelRoozekrans/BlazorNative/compare/v0.22.1...v0.22.2) (2026-11-17)
 
 
