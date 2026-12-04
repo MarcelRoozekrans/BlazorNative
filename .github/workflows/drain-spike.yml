@@ -1,0 +1,46 @@
+# Throwaway: Phase 19.8 Task 1. Never merged. Deleted with its branch.
+name: drain-spike
+on:
+  push:
+    branches: [scratch/19.8-drain-spike]
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: drain-spike
+  cancel-in-progress: false
+jobs:
+  rp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          target-branch: scratch/19.8-drain-spike
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+  drain:
+    needs: rp
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RB: release-please--branches--scratch/19.8-drain-spike
+    steps:
+      - name: Find the release PR
+        id: pr
+        run: echo "n=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$RB" --state open --json number --jq length)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.pr.outputs.n != '0'
+        with:
+          ref: release-please--branches--scratch/19.8-drain-spike
+      - name: Push a drain-shaped commit
+        if: steps.pr.outputs.n != '0'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          echo "spike $(date -u +%FT%TZ)" >> spike.txt
+          git add spike.txt
+          git commit -m "chore(api): spike drain commit"
+          git push origin "HEAD:$RB"
+          git rev-parse HEAD
