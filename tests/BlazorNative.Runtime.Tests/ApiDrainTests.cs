@@ -57,7 +57,7 @@ public sealed class ApiDrainTests : IDisposable
         var ex = Assert.Throws<BaselineDrainException>(() =>
             BaselineDrain.Drain("PkgY", "#nullable enable\n", "#nullable enable\n*REMOVED*Gone.Thing -> int\n"));
         Assert.Contains("PkgY", ex.Message);
-        Assert.Contains("Gone.Thing -> int", ex.Message);
+        Assert.Equal(1, ex.Message.Split("Gone.Thing -> int").Length - 1);
     }
 
     [Fact]
@@ -194,17 +194,12 @@ public sealed class ApiDrainTests : IDisposable
     {
         WritePair("PkgW", "#nullable enable\nA\n", "#nullable enable\nB\n");
         string shipped = Path.Combine(_root, "src", "PkgW", "PublicAPI.Shipped.txt");
-        // A read-only file refuses the write on Windows and on Linux for any non-root user;
-        // root ignores the bit, so there the failure cannot be provoked and the test is a no-op.
-        if (string.Equals(Environment.UserName, "root", StringComparison.Ordinal)) return;
-        File.SetAttributes(shipped, FileAttributes.ReadOnly);
-        try
-        {
-            var (code, _, err) = RunCli("apply", _root);
-            Assert.Equal(2, code);
-            Assert.Contains("PublicAPI.Shipped.txt", err);
-        }
-        finally { File.SetAttributes(shipped, FileAttributes.Normal); }
+        // An exclusive hold makes the drain's access to the file fail with an IOException
+        // on every platform (Windows share modes; .NET emulates FileShare.None with flock on Unix).
+        using var hold = new FileStream(shipped, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var (code, _, err) = RunCli("apply", _root);
+        Assert.Equal(2, code);
+        Assert.Contains("PublicAPI.Shipped.txt", err);
     }
 
     [Fact]
