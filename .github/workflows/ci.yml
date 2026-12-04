@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3326 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3328 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2497,7 +2497,8 @@ jobs:
       # 3152 -> 3258 (19.8 Tasks 2 and 3, +53 test cases on each of two target frameworks, 2026-12-04): the totals sum one summary line per project per target framework. +24 ApiDrainTests for the Unshipped-to-Shipped drain tool and +29 ApiDrainGuardTests for the Shipped-is-release-only guard, both in tests/BlazorNative.Runtime.Tests, which targets net10.0 and net11.0.
       # 3258 -> 3268 (19.8 Task 5, +5 facts on each of two target frameworks, 2026-12-04): +5 ApiDrainWorkflowPinTests in tests/BlazorNative.Runtime.Tests, which targets net10.0 and net11.0, for the api-drain job in release-please.yml: a job-level concurrency group that never cancels in progress and no workflow-level one, the release_created skip, the release PR found by head branch, author and same repository, GITHUB_TOKEN as the only secret, and apply, build and parse check before the push.
       # 3268 -> 3326 (19.8 final review fix wave, +29 test cases on each of two target frameworks, 2026-12-04): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to the 19.8 classes on net10.0 and net11.0, 61 -> 90 each. ApiDrainTests +2: discovery throws for a package directory with a lone Shipped or a lone Unshipped baseline. ApiDrainGuardTests +16: an ordinary PR may add a header-only Shipped baseline with LF, CRLF or a BOM (3), an added Shipped with an API line, without a trailing newline, empty or unreadable fails (4), a modify to header-only fails, only the header-only add is admitted beside a real edit, a missing added list and a quoted added path fail closed, and the CLI cases for a header-only add, an add with an API line, a modify, a delete and a missing added-files file (5). ApiBaselineGuardStepPinTests +8 for the guard step in this job: in build-test once, its if, its env sources, no expression in its script, no continue-on-error, exit $LASTEXITCODE after the guard, path quoting off on every diff, and the added paths passed to the guard. ApiDrainWorkflowPinTests +3: the git status filter stops the job before git commit, no continue-on-error, and no if that runs after a failure.
-      - name: .NET tests (assert 3326 passed / 0 skipped)
+      # 3326 -> 3328 (19.8 re-review fix, +1 test case on each of two target frameworks, 2026-12-04): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to ApiDrainGuardTests on net10.0 and net11.0, 45 -> 46 each. ApiDrainGuardTests: the header line without a trailing newline moved from the failing rows to the passing rows, and a header followed by a blank line was added as a failing row.
+      - name: .NET tests (assert 3328 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2515,8 +2516,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3326 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3326 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3328 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3328 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It

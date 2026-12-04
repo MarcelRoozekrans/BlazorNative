@@ -34,6 +34,7 @@ public sealed class ApiDrainGuardTests : IDisposable
     [InlineData("#nullable enable\n")]
     [InlineData("#nullable enable\r\n")]
     [InlineData("\uFEFF#nullable enable\n")]
+    [InlineData("#nullable enable")]
     public void Guard_OrdinaryPr_AddedHeaderOnlyShipped_Passes(string content)
     {
         GuardResult r = ShippedGuard.Evaluate([NewShipped, "src/BlazorNative.New/PublicAPI.Unshipped.txt"], [NewShipped],
@@ -43,7 +44,7 @@ public sealed class ApiDrainGuardTests : IDisposable
 
     [Theory]
     [InlineData("#nullable enable\nA.B() -> void\n")]
-    [InlineData("#nullable enable")]
+    [InlineData("#nullable enable\n\n")]
     [InlineData("")]
     [InlineData(null)]
     public void Guard_OrdinaryPr_AddedShippedThatIsNotHeaderOnly_Fails(string? content)

@@ -67,10 +67,17 @@ public static class ShippedGuard
             : new GuardResult(true, "ordinary PR: only new header-only Shipped baselines added: " + string.Join(", ", admitted));
     }
 
-    /// <summary>Exactly the header line and one newline, after a BOM is dropped and CRLF becomes LF.</summary>
-    internal static bool IsHeaderOnly(string? content) =>
-        content is not null
-        && content.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal) == BaselineDrain.Header + "\n";
+    /// <summary>
+    /// Exactly the header line, with or without one trailing newline, after a BOM is dropped and
+    /// CRLF becomes LF. The analyzer reads both forms alike, and the first drain rewrites the file
+    /// to the canonical one.
+    /// </summary>
+    internal static bool IsHeaderOnly(string? content)
+    {
+        if (content is null) return false;
+        string n = content.TrimStart('\uFEFF').Replace("\r\n", "\n", StringComparison.Ordinal);
+        return n == BaselineDrain.Header || n == BaselineDrain.Header + "\n";
+    }
 
     internal static string Normalize(string path) => path.Trim().Replace('\\', '/');
 
