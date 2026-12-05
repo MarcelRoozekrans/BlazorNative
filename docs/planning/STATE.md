@@ -2,7 +2,7 @@
 
 **Last session:** 2026-12-05
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
-**Phase:** 19.7, real-iPhone session, `[status: pending]`. Its design is approved (2026-12-05); its plan is not written yet. 19.8 is complete (2026-12-04). 19.9, the 1.0 decision, is pending and waits on 19.7 and release *N+1*.
+**Phase:** 19.7, real-iPhone session, `[status: pending]`. Its design is approved (2026-12-05) and its plan is written (2026-12-05), not executed. 19.8 is complete (2026-12-04). 19.9, the 1.0 decision, is pending and waits on 19.7 and release *N+1*.
 
 ## Current Position
 
@@ -39,7 +39,7 @@
 
 ## Recommended Next Step
 
-1. **Next: write the 19.7 plan.** Run `start-next-phase`: 19.7 is pending with an approved design and no plan, so it routes to `superpowers:writing-plans` (Surface Infra, no pre-plan hook). Work on branch `docs/19.7-design`. The plan covers Part 1 (prep kit), a wait step for the sessions, and Part 3 (record, verdicts). Do NOT execute it. Then open a docs PR for the spec and plan if the owner wants one. Note: PR #783 (`docs/19.8-release-n`) also edits STATE.md; this branch's STATE.md was started from #783's copy, so whichever merges second resolves a trivial conflict.
+1. **Next: execute 19.7 Part 1.** Plan: `docs/superpowers/plans/2026-12-05-phase-19.7-real-iphone-session.md` (on `docs/19.7-design`). Tasks 1 to 9 build the prep kit on `feat/19.7-device-kit`, cut from `main` after the docs PR merges; Task 10 waits for the maintainer's sessions; Task 11 writes the record. Execution is subagent-driven. Note: PR #783 (`docs/19.8-release-n`) also edits STATE.md; whichever merges second resolves a trivial conflict.
 2. 19.9 follows once 19.7 is done and release *N+1* has shipped.
 3. **Standing rules:**
    - No Claude signature, `Co-Authored-By` trailer or session link.
