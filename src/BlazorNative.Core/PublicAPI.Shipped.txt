@@ -1,24 +1,4 @@
 #nullable enable
-~override BlazorNative.Core.BridgeHttpRequest.Equals(object obj) -> bool
-~override BlazorNative.Core.BridgeHttpRequest.ToString() -> string
-~override BlazorNative.Core.BridgeHttpResponse.Equals(object obj) -> bool
-~override BlazorNative.Core.BridgeHttpResponse.ToString() -> string
-~override BlazorNative.Core.CaptureOptions.Equals(object obj) -> bool
-~override BlazorNative.Core.CaptureOptions.ToString() -> string
-~override BlazorNative.Core.GeolocationPosition.Equals(object obj) -> bool
-~override BlazorNative.Core.GeolocationPosition.ToString() -> string
-~override BlazorNative.Core.GeolocationResult.Equals(object obj) -> bool
-~override BlazorNative.Core.GeolocationResult.ToString() -> string
-~override BlazorNative.Core.NativeEvent.Equals(object obj) -> bool
-~override BlazorNative.Core.NativeEvent.ToString() -> string
-~override BlazorNative.Core.NotificationSpec.Equals(object obj) -> bool
-~override BlazorNative.Core.NotificationSpec.ToString() -> string
-~override BlazorNative.Core.PhotoResult.Equals(object obj) -> bool
-~override BlazorNative.Core.PhotoResult.ToString() -> string
-~override BlazorNative.Core.PlatformInfo.Equals(object obj) -> bool
-~override BlazorNative.Core.PlatformInfo.ToString() -> string
-~override BlazorNative.Core.SecretResult.Equals(object obj) -> bool
-~override BlazorNative.Core.SecretResult.ToString() -> string
 BlazorNative.Core.BiometricStatus
 BlazorNative.Core.BiometricStatus.Authenticated = 0 -> BlazorNative.Core.BiometricStatus
 BlazorNative.Core.BiometricStatus.Cancelled = 2 -> BlazorNative.Core.BiometricStatus
@@ -26,10 +6,32 @@ BlazorNative.Core.BiometricStatus.Error = 5 -> BlazorNative.Core.BiometricStatus
 BlazorNative.Core.BiometricStatus.Failed = 1 -> BlazorNative.Core.BiometricStatus
 BlazorNative.Core.BiometricStatus.LockedOut = 4 -> BlazorNative.Core.BiometricStatus
 BlazorNative.Core.BiometricStatus.Unavailable = 3 -> BlazorNative.Core.BiometricStatus
+BlazorNative.Core.BnHostEvents
 BlazorNative.Core.BnImageErrorEventArgs
 BlazorNative.Core.BnImageErrorEventArgs.BnImageErrorEventArgs() -> void
 BlazorNative.Core.BnImageErrorEventArgs.Src.get -> string!
 BlazorNative.Core.BnImageErrorEventArgs.Src.init -> void
+BlazorNative.Core.BnLog
+BlazorNative.Core.BnLogLevel
+BlazorNative.Core.BnLogLevel.Debug = 4 -> BlazorNative.Core.BnLogLevel
+BlazorNative.Core.BnLogLevel.Error = 1 -> BlazorNative.Core.BnLogLevel
+BlazorNative.Core.BnLogLevel.Info = 3 -> BlazorNative.Core.BnLogLevel
+BlazorNative.Core.BnLogLevel.Unset = 0 -> BlazorNative.Core.BnLogLevel
+BlazorNative.Core.BnLogLevel.Verbose = 5 -> BlazorNative.Core.BnLogLevel
+BlazorNative.Core.BnLogLevel.Warn = 2 -> BlazorNative.Core.BnLogLevel
+BlazorNative.Core.BnSafeAreaInsets
+BlazorNative.Core.BnSafeAreaInsets.BnSafeAreaInsets() -> void
+BlazorNative.Core.BnSafeAreaInsets.BnSafeAreaInsets(double Top, double Right, double Bottom, double Left) -> void
+BlazorNative.Core.BnSafeAreaInsets.Bottom.get -> double
+BlazorNative.Core.BnSafeAreaInsets.Bottom.init -> void
+BlazorNative.Core.BnSafeAreaInsets.Deconstruct(out double Top, out double Right, out double Bottom, out double Left) -> void
+BlazorNative.Core.BnSafeAreaInsets.Equals(BlazorNative.Core.BnSafeAreaInsets other) -> bool
+BlazorNative.Core.BnSafeAreaInsets.Left.get -> double
+BlazorNative.Core.BnSafeAreaInsets.Left.init -> void
+BlazorNative.Core.BnSafeAreaInsets.Right.get -> double
+BlazorNative.Core.BnSafeAreaInsets.Right.init -> void
+BlazorNative.Core.BnSafeAreaInsets.Top.get -> double
+BlazorNative.Core.BnSafeAreaInsets.Top.init -> void
 BlazorNative.Core.BnScrollEventArgs
 BlazorNative.Core.BnScrollEventArgs.BnScrollEventArgs() -> void
 BlazorNative.Core.BnScrollEventArgs.OffsetY.get -> float
@@ -77,6 +79,8 @@ BlazorNative.Core.DevHostBridge
 BlazorNative.Core.DevHostBridge.AuthenticateAsync(string! reason, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<BlazorNative.Core.BiometricStatus>
 BlazorNative.Core.DevHostBridge.BiometricAuthResult.get -> BlazorNative.Core.BiometricStatus
 BlazorNative.Core.DevHostBridge.BiometricAuthResult.set -> void
+BlazorNative.Core.DevHostBridge.CameraCaptureResult.get -> BlazorNative.Core.CameraStatus
+BlazorNative.Core.DevHostBridge.CameraCaptureResult.set -> void
 BlazorNative.Core.DevHostBridge.CameraCapturedHeight.get -> int
 BlazorNative.Core.DevHostBridge.CameraCapturedHeight.set -> void
 BlazorNative.Core.DevHostBridge.CameraCapturedPath.get -> string?
@@ -85,8 +89,6 @@ BlazorNative.Core.DevHostBridge.CameraCapturedSizeBytes.get -> long
 BlazorNative.Core.DevHostBridge.CameraCapturedSizeBytes.set -> void
 BlazorNative.Core.DevHostBridge.CameraCapturedWidth.get -> int
 BlazorNative.Core.DevHostBridge.CameraCapturedWidth.set -> void
-BlazorNative.Core.DevHostBridge.CameraCaptureResult.get -> BlazorNative.Core.CameraStatus
-BlazorNative.Core.DevHostBridge.CameraCaptureResult.set -> void
 BlazorNative.Core.DevHostBridge.CancelNotificationAsync(int id, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<BlazorNative.Core.NotificationStatus>
 BlazorNative.Core.DevHostBridge.CapturePhotoAsync(BlazorNative.Core.CaptureOptions options, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<BlazorNative.Core.PhotoResult>
 BlazorNative.Core.DevHostBridge.CheckCameraAvailabilityAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<BlazorNative.Core.CameraStatus>
@@ -113,9 +115,9 @@ BlazorNative.Core.DevHostBridge.InjectEvent(string! name, string? payload = null
 BlazorNative.Core.DevHostBridge.IsBiometricAvailableAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<BlazorNative.Core.BiometricStatus>
 BlazorNative.Core.DevHostBridge.NativeEvents -> System.Action<BlazorNative.Core.NativeEvent>?
 BlazorNative.Core.DevHostBridge.NavigateAsync(string! route, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
-BlazorNative.Core.DevHostBridge.Notifications.get -> System.Collections.Generic.IReadOnlyList<BlazorNative.Core.NotificationSpec>!
 BlazorNative.Core.DevHostBridge.NotificationStatus.get -> BlazorNative.Core.NotificationStatus
 BlazorNative.Core.DevHostBridge.NotificationStatus.set -> void
+BlazorNative.Core.DevHostBridge.Notifications.get -> System.Collections.Generic.IReadOnlyList<BlazorNative.Core.NotificationSpec>!
 BlazorNative.Core.DevHostBridge.PlatformInfo.get -> string!
 BlazorNative.Core.DevHostBridge.ReadStorageAsync(string! key, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string?>
 BlazorNative.Core.DevHostBridge.RequestNotificationPermissionAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<BlazorNative.Core.NotificationStatus>
@@ -252,9 +254,9 @@ BlazorNative.Core.PlatformInfo.PlatformInfo(BlazorNative.Core.PlatformKind Platf
 BlazorNative.Core.PlatformKind
 BlazorNative.Core.PlatformKind.Android = 1 -> BlazorNative.Core.PlatformKind
 BlazorNative.Core.PlatformKind.DevHost = 0 -> BlazorNative.Core.PlatformKind
-BlazorNative.Core.PlatformKind.iOS = 2 -> BlazorNative.Core.PlatformKind
 BlazorNative.Core.PlatformKind.Mac = 4 -> BlazorNative.Core.PlatformKind
 BlazorNative.Core.PlatformKind.Windows = 3 -> BlazorNative.Core.PlatformKind
+BlazorNative.Core.PlatformKind.iOS = 2 -> BlazorNative.Core.PlatformKind
 BlazorNative.Core.SecretResult
 BlazorNative.Core.SecretResult.Deconstruct(out BlazorNative.Core.SecureStorageStatus Status, out string? Value) -> void
 BlazorNative.Core.SecretResult.Equals(BlazorNative.Core.SecretResult other) -> bool
@@ -270,7 +272,16 @@ BlazorNative.Core.SecureStorageStatus.Error = 4 -> BlazorNative.Core.SecureStora
 BlazorNative.Core.SecureStorageStatus.NotFound = 1 -> BlazorNative.Core.SecureStorageStatus
 BlazorNative.Core.SecureStorageStatus.Ok = 0 -> BlazorNative.Core.SecureStorageStatus
 BlazorNative.Core.SecureStorageStatus.Unavailable = 3 -> BlazorNative.Core.SecureStorageStatus
+const BlazorNative.Core.BnHostEvents.Back = "back" -> string!
+const BlazorNative.Core.BnHostEvents.Navigate = "navigate" -> string!
+const BlazorNative.Core.BnHostEvents.OnDestroy = "onDestroy" -> string!
+const BlazorNative.Core.BnHostEvents.OnPause = "onPause" -> string!
+const BlazorNative.Core.BnHostEvents.OnResume = "onResume" -> string!
+const BlazorNative.Core.BnHostEvents.SafeAreaChanged = "safeAreaChanged" -> string!
+const BlazorNative.Core.BnLog.DefaultLevel = BlazorNative.Core.BnLogLevel.Warn -> BlazorNative.Core.BnLogLevel
+const BlazorNative.Core.BnLog.LinePrefix = "[BN|" -> string!
 const BlazorNative.Core.SecretResult.MaxValueBytes = 8192 -> int
+override BlazorNative.Core.BnSafeAreaInsets.GetHashCode() -> int
 override BlazorNative.Core.BridgeHttpRequest.GetHashCode() -> int
 override BlazorNative.Core.BridgeHttpResponse.GetHashCode() -> int
 override BlazorNative.Core.CaptureOptions.GetHashCode() -> int
@@ -281,6 +292,30 @@ override BlazorNative.Core.NotificationSpec.GetHashCode() -> int
 override BlazorNative.Core.PhotoResult.GetHashCode() -> int
 override BlazorNative.Core.PlatformInfo.GetHashCode() -> int
 override BlazorNative.Core.SecretResult.GetHashCode() -> int
+static BlazorNative.Core.BnLog.Debug(string! category, string! message) -> void
+static BlazorNative.Core.BnLog.Error(string! category, string! message) -> void
+static BlazorNative.Core.BnLog.Error(string! category, string! message, System.Exception! exception) -> void
+static BlazorNative.Core.BnLog.FormatException(System.Exception! exception, BlazorNative.Core.BnLogLevel verbosity) -> string!
+static BlazorNative.Core.BnLog.FormatLine(BlazorNative.Core.BnLogLevel level, string! category, string! message) -> string!
+static BlazorNative.Core.BnLog.Info(string! category, string! message) -> void
+static BlazorNative.Core.BnLog.IsEnabled(BlazorNative.Core.BnLogLevel level) -> bool
+static BlazorNative.Core.BnLog.Level.get -> BlazorNative.Core.BnLogLevel
+static BlazorNative.Core.BnLog.Level.set -> void
+static BlazorNative.Core.BnLog.SetLevelFromOrdinal(int ordinal) -> void
+static BlazorNative.Core.BnLog.Sink.get -> System.Action<BlazorNative.Core.BnLogLevel, string!, string!>?
+static BlazorNative.Core.BnLog.Sink.set -> void
+static BlazorNative.Core.BnLog.Tag(BlazorNative.Core.BnLogLevel level) -> char
+static BlazorNative.Core.BnLog.Verbose(string! category, string! message) -> void
+static BlazorNative.Core.BnLog.Warn(string! category, string! message) -> void
+static BlazorNative.Core.BnLog.Warn(string! category, string! message, System.Exception! exception) -> void
+static BlazorNative.Core.BnLog.Write(BlazorNative.Core.BnLogLevel level, string! category, string! message) -> void
+static BlazorNative.Core.BnSafeAreaInsets.Changed -> System.Action<BlazorNative.Core.BnSafeAreaInsets>?
+static BlazorNative.Core.BnSafeAreaInsets.Current.get -> BlazorNative.Core.BnSafeAreaInsets
+static BlazorNative.Core.BnSafeAreaInsets.Report(BlazorNative.Core.BnSafeAreaInsets insets) -> void
+static BlazorNative.Core.BnSafeAreaInsets.ResetForTests() -> void
+static BlazorNative.Core.BnSafeAreaInsets.SetForTests(BlazorNative.Core.BnSafeAreaInsets insets) -> void
+static BlazorNative.Core.BnSafeAreaInsets.operator !=(BlazorNative.Core.BnSafeAreaInsets left, BlazorNative.Core.BnSafeAreaInsets right) -> bool
+static BlazorNative.Core.BnSafeAreaInsets.operator ==(BlazorNative.Core.BnSafeAreaInsets left, BlazorNative.Core.BnSafeAreaInsets right) -> bool
 static BlazorNative.Core.BridgeHttpRequest.operator !=(BlazorNative.Core.BridgeHttpRequest left, BlazorNative.Core.BridgeHttpRequest right) -> bool
 static BlazorNative.Core.BridgeHttpRequest.operator ==(BlazorNative.Core.BridgeHttpRequest left, BlazorNative.Core.BridgeHttpRequest right) -> bool
 static BlazorNative.Core.BridgeHttpResponse.operator !=(BlazorNative.Core.BridgeHttpResponse left, BlazorNative.Core.BridgeHttpResponse right) -> bool
@@ -301,3 +336,26 @@ static BlazorNative.Core.PlatformInfo.operator !=(BlazorNative.Core.PlatformInfo
 static BlazorNative.Core.PlatformInfo.operator ==(BlazorNative.Core.PlatformInfo left, BlazorNative.Core.PlatformInfo right) -> bool
 static BlazorNative.Core.SecretResult.operator !=(BlazorNative.Core.SecretResult left, BlazorNative.Core.SecretResult right) -> bool
 static BlazorNative.Core.SecretResult.operator ==(BlazorNative.Core.SecretResult left, BlazorNative.Core.SecretResult right) -> bool
+static readonly BlazorNative.Core.BnSafeAreaInsets.Zero -> BlazorNative.Core.BnSafeAreaInsets
+~override BlazorNative.Core.BnSafeAreaInsets.Equals(object obj) -> bool
+~override BlazorNative.Core.BnSafeAreaInsets.ToString() -> string
+~override BlazorNative.Core.BridgeHttpRequest.Equals(object obj) -> bool
+~override BlazorNative.Core.BridgeHttpRequest.ToString() -> string
+~override BlazorNative.Core.BridgeHttpResponse.Equals(object obj) -> bool
+~override BlazorNative.Core.BridgeHttpResponse.ToString() -> string
+~override BlazorNative.Core.CaptureOptions.Equals(object obj) -> bool
+~override BlazorNative.Core.CaptureOptions.ToString() -> string
+~override BlazorNative.Core.GeolocationPosition.Equals(object obj) -> bool
+~override BlazorNative.Core.GeolocationPosition.ToString() -> string
+~override BlazorNative.Core.GeolocationResult.Equals(object obj) -> bool
+~override BlazorNative.Core.GeolocationResult.ToString() -> string
+~override BlazorNative.Core.NativeEvent.Equals(object obj) -> bool
+~override BlazorNative.Core.NativeEvent.ToString() -> string
+~override BlazorNative.Core.NotificationSpec.Equals(object obj) -> bool
+~override BlazorNative.Core.NotificationSpec.ToString() -> string
+~override BlazorNative.Core.PhotoResult.Equals(object obj) -> bool
+~override BlazorNative.Core.PhotoResult.ToString() -> string
+~override BlazorNative.Core.PlatformInfo.Equals(object obj) -> bool
+~override BlazorNative.Core.PlatformInfo.ToString() -> string
+~override BlazorNative.Core.SecretResult.Equals(object obj) -> bool
+~override BlazorNative.Core.SecretResult.ToString() -> string
