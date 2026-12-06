@@ -236,10 +236,10 @@ final class BnScrollCommandTests: BnHostTestCase {
     // cost more than the assertion is worth for a guard whose failure mode is
     // visible in one second of manual scrolling.
     //
-    // It is on the device-verification checklist instead
-    // (docs/ios-device-verification-handover.md): scroll a BnScroll with
-    // AutoScrollToEnd on, hold the drag while new content arrives, and confirm the
-    // content does not jump under your finger.
+    // It is not on the 19.7 real-iPhone kit (docs/ios-device-verification-handover.md)
+    // either: the sample's BnScrollDemo has no AutoScrollToEnd, so a drag held while
+    // new content arrives cannot be tried on a device without a page built for it.
+    // The guard stays unpinned until such a page exists.
 
     // ── 4. A command on a node that is not a scroll view ─────────────────────
 

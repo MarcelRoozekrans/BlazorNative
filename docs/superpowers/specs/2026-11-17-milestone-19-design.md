@@ -59,12 +59,12 @@ thread, fault classification, thread hops), which is where latency would move if
    report must say so and not attribute a runtime-caused delta to framework code.
 4. **All nine carried-over issues are in scope**: #575, #621, #600, #593, #711, #582, #716, #717,
    #562.
-5. **P3 is worked inside M19**: a phase where the owner runs *(Corrected 2026-12-05 (19.7 design), see the note under 6)* P3's five acceptance items on a real
-   iPhone. The iOS real-device perf numbers come from that same session.
+5. **P3 is worked inside M19**: a phase where the owner runs P3's five acceptance items on a real iPhone. *Corrected 2026-12-05, 19.7 design: see the note under 6.*
+   The iOS real-device perf numbers come from that same session.
    *(Seven items when this design was approved. The owner dropped APNs and universal links on
    2026-11-22, because neither feature is built; see the 1.0 criteria file, §6.)*
-6. **The owner runs *(Corrected 2026-12-05 (19.7 design), see the note below)* the iPhone session and has the Apple Developer account ready.** 19.7 delivers a
-   signing and staging script plus a step-by-step session checklist. The session is scheduled as
+6. **The owner runs the iPhone session and has the Apple Developer account ready.** *Corrected 2026-12-05, 19.7 design: see the note below.*
+   19.7 delivers a signing and staging script plus a step-by-step session checklist. The session is scheduled as
    soon as 19.2's timing marks land. The plan targets "1.0.0 published" as the expected outcome.
    *Corrected 2026-12-05 (19.7 design):* The owner has no Mac and no paid Apple Developer membership. The external maintainer who ran the September 2026 device test runs 19.7 on their own Mac and iPhone. P3 is MET from that run when all five items have evidence on the named HEAD and the owner signs off the record; the September run alone does not count. There are two sessions of 90 minutes.
 
