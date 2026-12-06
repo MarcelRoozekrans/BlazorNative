@@ -4,6 +4,9 @@
   and interleave.ps1 from their own directory. No device and no simulator. The side effects are the file
   system calls Get-RunLogPath, Get-SideWriteError, Remove-KindLogs and Initialize-SideDir make, the process
   Invoke-BoundedProcess starts for the collectors' tool calls, and the reads Wait-ForLines is handed.
+  Phase 19.7 adds the pure helpers of the iPhone console collector: Get-ConsoleLines, Test-BootConsoleComplete,
+  Test-Q1DefaultConsole, Get-DeviceFactsError, Format-DeviceFacts, Remove-DeviceIdentity and
+  Test-DeviceIdentityFree. They read only their input.
 
 .DESCRIPTION
   One copy, so the two collectors cannot drift. tests/BlazorNative.Runtime.Tests/PerfCollectorTests.cs feeds
@@ -310,4 +313,98 @@ function Get-LoadSample {
         return Format-UnavailableReason "sysctl exit $LASTEXITCODE"
     }
     catch { return Format-UnavailableReason $_.Exception.Message }
+}
+
+# ── Phase 19.7: the iPhone console collector's pure helpers ─────────────────────────────────────────
+
+# A console capture as lines: CR removed, split on LF, empty lines dropped. A capture killed mid-line leaves
+# a final fragment with no terminating newline, which may be half a BNPERF mark, and PerfReport fails a whole
+# run on a malformed mark, so that fragment is dropped, not kept.
+function Get-ConsoleLines {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return , @() }
+    $t = $Text.Replace("`r", '')
+    $parts = @($t.Split("`n"))
+    # Split leaves the text after the last LF as the final element: empty when the text was terminated.
+    $complete = @($parts[0..($parts.Count - 2)] | Where-Object { $_.Length -gt 0 })
+    if ($parts.Count -le 1) { return , @() }
+    return , [string[]]$complete
+}
+
+# The boot console is complete with exactly one boot.start and exactly one boot.content, the start first.
+function Test-BootConsoleComplete {
+    param([string[]]$Lines)
+    $start = -1; $content = -1; $starts = 0; $contents = 0
+    for ($i = 0; $i -lt @($Lines).Count; $i++) {
+        if ($Lines[$i] -match 'BNPERF boot\.start\b') { $starts++; if ($start -lt 0) { $start = $i } }
+        if ($Lines[$i] -match 'BNPERF boot\.content\b') { $contents++; if ($content -lt 0) { $content = $i } }
+    }
+    return ($starts -eq 1 -and $contents -eq 1 -and $start -lt $content)
+}
+
+# Q1 at the default level: no BNPERF mark and no I, D or V .NET line may reach the console.
+function Test-Q1DefaultConsole {
+    param([string[]]$Lines)
+    $failures = New-Object System.Collections.Generic.List[string]
+    foreach ($l in @($Lines)) {
+        if ($l.Contains('BNPERF ')) { $failures.Add("BNPERF line at the default level: $l") }
+        foreach ($level in 'I', 'D', 'V') {
+            if ($l.Contains("[BN|$level|")) { $failures.Add("$level .NET line at the default level: $l") }
+        }
+    }
+    return , $failures
+}
+
+# The device facts the operator types in, validated as one form. $null means valid, else the first problem.
+function Get-DeviceFactsError {
+    param([string]$Model, [string]$IosVersion, [string]$Signing, [string]$Charging)
+    $fields = [ordered]@{ model = $Model; ios = $IosVersion; signing = $Signing; charging = $Charging }
+    foreach ($k in $fields.Keys) {
+        $v = [string]$fields[$k]
+        if ([string]::IsNullOrWhiteSpace($v)) { return "device fact '$k' is empty" }
+        if ($v -match '[,|"\r\n]') { return "device fact '$k' holds a comma, pipe, double quote or newline" }
+    }
+    if ($IosVersion -notmatch '^\d+(\.\d+){0,2}$') { return "device fact 'ios' is not a version like 17.2: $IosVersion" }
+    if ([int](($IosVersion -split '\.')[0]) -lt 17) { return "device fact 'ios' is below 17: $IosVersion" }
+    if ($Signing -notin 'free', 'paid') { return "device fact 'signing' is not free or paid: $Signing" }
+    if ($Charging -notin 'charging', 'battery') { return "device fact 'charging' is not charging or battery: $Charging" }
+    return $null
+}
+
+function Format-DeviceFacts {
+    param([string]$Model, [string]$IosVersion, [string]$Signing, [string]$Charging)
+    return @("model: $Model", "ios: $IosVersion", "signing: $Signing", "charging: $Charging")
+}
+
+# An identity shorter than 2 characters would erase or flag nearly every line, so it is refused.
+function Assert-DeviceIdentity {
+    param([string]$DeviceName, [string]$Udid)
+    if ($null -eq $DeviceName -or $DeviceName.Length -lt 2) { throw 'the device name is empty or shorter than 2 characters' }
+    if ($null -eq $Udid -or $Udid.Length -lt 2) { throw 'the UDID is empty or shorter than 2 characters' }
+}
+
+# Literal redaction: the name as typed (ordinal), the UDID in any case. Regex characters in the name are data.
+function Remove-DeviceIdentity {
+    param([string[]]$Lines, [string]$DeviceName, [string]$Udid)
+    Assert-DeviceIdentity $DeviceName $Udid
+    $name = [regex]::Escape($DeviceName)
+    $id = [regex]::Escape($Udid)
+    $out = foreach ($l in @($Lines)) {
+        $x = [regex]::Replace($l, $name, '<device-name>', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+        [regex]::Replace($x, $id, '<udid>', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+    }
+    return , [string[]]@($out)
+}
+
+# True when no line holds the name or the UDID once the redaction placeholders are removed, so a device
+# named like a placeholder word passes after it is redacted.
+function Test-DeviceIdentityFree {
+    param([string[]]$Lines, [string]$DeviceName, [string]$Udid)
+    Assert-DeviceIdentity $DeviceName $Udid
+    foreach ($l in @($Lines)) {
+        $x = $l.Replace('<device-name>', '').Replace('<udid>', '')
+        if ($x.Contains($DeviceName)) { return $false }
+        if ($x.IndexOf($Udid, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $false }
+    }
+    return $true
 }

@@ -903,4 +903,130 @@ public sealed class PerfCollectorTests
         Assert.Equal("unavailable: unknown", r[2].GetString());
         Assert.Equal("unavailable: unknown", r[3].GetString());
     }
+
+    // ── 19.7: the pure helpers of the iPhone console collector ───────────────────────────────────────
+    /// <summary>One string[] argument, whatever its length: a bare array would spread into params object[].</summary>
+    private static object Arr(params string[] lines) => lines;
+    private static object Arr(string[] head, string tail) => (string[])[.. head, tail];
+
+    // A devicectl --console mirror line, and a raw stderr line, as the collector will see them.
+    private const string MirrorStart = "BnHost[412:9a3] [io.blazornative:perf] BNPERF boot.start seq=1 t=5";
+    private const string MirrorContent = "BnHost[412:9a3] [io.blazornative:perf] BNPERF boot.content seq=2 t=9";
+    private const string RawStderrMark = "[BN|V|perf] BNPERF dispatch.enter seq=2 t=9 id=3";
+
+    // A capture killed mid-line leaves a half-written BNPERF line at the end of the buffer, and PerfReport
+    // fails the whole run on a malformed mark, so the unterminated tail is dropped, not written.
+    [Fact]
+    public async Task ConsoleLines_DropsTheUnterminatedTail_AndNormalisesCrlf()
+    {
+        JsonElement[] r = await RunAsync("common",
+            new Call("Get-ConsoleLines", "a\r\nb\n\nBNPERF boot.st"),
+            new Call("Get-ConsoleLines", "a\n"),
+            new Call("Get-ConsoleLines", "BNPERF boot.st"));
+
+        Assert.Equal(["a", "b"], Strings(r[0]));
+        Assert.Equal(["a"], Strings(r[1]));
+        Assert.Empty(Strings(r[2]));
+    }
+
+    [Fact]
+    public async Task BootConsole_AcceptsStartThenContent_AndRedsMissingDuplicateOrReversed()
+    {
+        JsonElement[] r = await RunAsync("common",
+            new Call("Test-BootConsoleComplete", Arr("noise", MirrorStart, "more noise", MirrorContent)),
+            new Call("Test-BootConsoleComplete", Arr(MirrorStart)),
+            new Call("Test-BootConsoleComplete", Arr(MirrorContent)),
+            new Call("Test-BootConsoleComplete", Arr(MirrorStart, MirrorStart, MirrorContent)),
+            new Call("Test-BootConsoleComplete", Arr(MirrorStart, MirrorContent, MirrorContent)),
+            new Call("Test-BootConsoleComplete", Arr(MirrorContent, MirrorStart)));
+
+        Assert.True(r[0].GetBoolean());
+        Assert.False(r[1].GetBoolean());
+        Assert.False(r[2].GetBoolean());
+        Assert.False(r[3].GetBoolean());
+        Assert.False(r[4].GetBoolean());
+        Assert.False(r[5].GetBoolean());
+    }
+
+    [Fact]
+    public async Task Q1DefaultConsole_PassesAQuietLaunch_AndRedsAMarkOrAGatedLine()
+    {
+        string[] quiet = ["BnHost[412:9a3] launched", "[BN|W|boot] slow start", "[BN|E|boot] failed once"];
+        JsonElement[] r = await RunAsync("common",
+            new Call("Test-Q1DefaultConsole", (object)quiet),
+            new Call("Test-Q1DefaultConsole", Arr(quiet, MirrorStart)),
+            new Call("Test-Q1DefaultConsole", Arr(quiet, "[BN|I|BnRuntime] mounted")),
+            new Call("Test-Q1DefaultConsole", Arr(quiet, "[BN|V|runtime] patch applied")),
+            new Call("Test-Q1DefaultConsole", Arr(quiet, "[BN|D|runtime] detail")));
+
+        Assert.Empty(Strings(r[0]));
+        Assert.Contains("BNPERF line at the default level", Assert.Single(Strings(r[1])));
+        Assert.Contains("I .NET line at the default level", Assert.Single(Strings(r[2])));
+        Assert.Contains("V .NET line at the default level", Assert.Single(Strings(r[3])));
+        Assert.Contains("D .NET line at the default level", Assert.Single(Strings(r[4])));
+        // A raw stderr mark is both a mark and a V line, and each is its own failure.
+        JsonElement[] raw = await RunAsync("common", new Call("Test-Q1DefaultConsole", (object)new[] { RawStderrMark }));
+        Assert.Equal(2, Strings(raw[0]).Length);
+    }
+
+    [Fact]
+    public async Task DeviceFacts_AcceptsAValidForm_AndRedsEachBadField()
+    {
+        JsonElement[] r = await RunAsync("common",
+            new Call("Get-DeviceFactsError", "iPhone 13", "17.2", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone 15 Pro", "18", "paid", "charging"),
+            new Call("Get-DeviceFactsError", "iPhone 13", "16.7", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone 13", "17.2", "team", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone 13", "17.2", "free", ""),
+            new Call("Get-DeviceFactsError", "iPhone 13, 128 GB", "17.2", "free", "battery"),
+            new Call("Get-DeviceFactsError", "", "17.2", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone 13", "17.2.1.1", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone 13", "17.x", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone|13", "17.2", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone \"13\"", "17.2", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone\n13", "17.2", "free", "battery"),
+            new Call("Format-DeviceFacts", "iPhone 13", "17.2", "free", "battery"));
+
+        Assert.Equal(JsonValueKind.Null, r[0].ValueKind);
+        Assert.Equal(JsonValueKind.Null, r[1].ValueKind);
+        for (int i = 2; i <= 11; i++)
+            Assert.True(r[i].ValueKind == JsonValueKind.String && r[i].GetString()!.Length > 0, $"row {i} must return an error");
+        Assert.Equal(["model: iPhone 13", "ios: 17.2", "signing: free", "charging: battery"], Strings(r[12]));
+    }
+
+    [Fact]
+    public async Task DeviceIdentity_IsRedactedLiterally_AndAnEmptyIdentityThrows()
+    {
+        const string name = "Bob's iPhone (2)";
+        const string udid = "00008110-001A2B3C4D5E801E";
+        string line = "installed on Bob's iPhone (2) with 00008110-001a2b3c4d5e801e today";
+        string clean = "installed on <device-name> with <udid> today";
+
+        JsonElement[] r = await RunAsync("common",
+            new Call("Test-DeviceIdentityFree", new[] { line }, name, udid),
+            new Call("Remove-DeviceIdentity", new[] { line }, name, udid),
+            new Call("Test-DeviceIdentityFree", new[] { clean }, name, udid),
+            new Call("Remove-DeviceIdentity", new[] { "nothing here" }, name, udid),
+            new Call("Remove-DeviceIdentity", new[] { "a device is here, udid too" }, "device", udid),
+            new Call("Test-DeviceIdentityFree", new[] { "a <device-name> is here <udid>" }, "device", "udid"),
+            new Call("Test-DeviceIdentityFree", new[] { "a device is here" }, "device", udid));
+
+        Assert.False(r[0].GetBoolean());
+        Assert.Equal([clean], Strings(r[1]));
+        Assert.True(r[2].GetBoolean());
+        Assert.Equal(["nothing here"], Strings(r[3]));
+        // A device named "device" is redacted, and the redacted line is then free of it.
+        Assert.Equal(["a <device-name> is here, udid too"], Strings(r[4]));
+        Assert.True(r[5].GetBoolean());
+        Assert.False(r[6].GetBoolean());
+
+        (JsonElement Value, string? Error)[] thrown = await RunCatchingAsync("common",
+            new Call("Remove-DeviceIdentity", new[] { "x" }, "", udid),
+            new Call("Remove-DeviceIdentity", new[] { "x" }, "B", udid),
+            new Call("Remove-DeviceIdentity", new[] { "x" }, name, ""),
+            new Call("Remove-DeviceIdentity", new[] { "x" }, name, "0"),
+            new Call("Test-DeviceIdentityFree", new[] { "x" }, "", udid));
+        foreach ((JsonElement _, string? error) in thrown)
+            Assert.False(string.IsNullOrEmpty(error), "an empty or one-character identity must throw");
+    }
 }
