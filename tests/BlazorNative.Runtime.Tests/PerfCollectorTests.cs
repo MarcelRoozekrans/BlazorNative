@@ -754,9 +754,12 @@ public sealed class PerfCollectorTests
             """;
         JsonElement[] r = await RunAsync("interleave", new Call("Invoke-Command", Block(Body)));
         string[] got = Strings(r[0]);
+        // The failed device stop names the side, and the xcrun command it quotes has the -Device value
+        // redacted, since interleave prints the message as it is.
         string failed = got[^1];
-        // The failed device stop names the side.
         Assert.StartsWith("stopping the v015 side (io.blazornative.bnhost.v015) failed", failed);
+        Assert.Contains("--device <device>", failed);
+        Assert.DoesNotContain("UDID-1", failed);
         // The simulator stop terminates the named bundle, then confirms through the launchd job list.
         Assert.Equal(
             ["simctl terminate UDID-1 io.blazornative.bnhost.v015", "simctl spawn UDID-1 launchctl list",
@@ -1466,6 +1469,117 @@ public sealed class PerfCollectorTests
         }
     }
     // ── 19.7 final review: resume, retry in place, the wider identity, the stop's controls ─────────
+
+    // The interleaver's collector calls with the process stubbed: each call's arguments are recorded and the
+    // exit code is taken from $global:Codes, 0 once it runs out.
+    private const string InterleaveStub = """
+        $global:Ran = New-Object System.Collections.Generic.List[string]
+        $global:Stops = 0
+        $global:Codes = New-Object System.Collections.Generic.Queue[int]
+        function script:Invoke-CollectorProcess { param($Collector, $CollectorArgs) $global:Ran.Add(($CollectorArgs -join ' ')); $global:LASTEXITCODE = $(if ($global:Codes.Count -gt 0) { $global:Codes.Dequeue() } else { 0 }) }
+        function script:Stop-Side { $global:Stops++ }
+        function script:Write-LoadSample { }
+        $script:Platform = 'ios-device'; $script:Device = 'DEV'; $script:Transport = 'device'; $script:Clicks = 10; $script:Q1Clicks = 3; $script:FactsFile = ''
+        $script:Meta = [pscustomobject]@{ sdk = '11.0.100'; commit = 'abc123' }
+        $script:Head = [pscustomobject]@{ Name = 'head'; Id = 'io.blazornative.bnhost'; Meta = $script:Meta }
+        $script:Base = [pscustomobject]@{ Name = 'v015'; Id = 'io.blazornative.bnhost.v015'; Meta = $script:Meta }
+        'stubbed'
+        """;
+
+    // Finding 1a: a session-2 abort is resumable. -Resume skips every boot or click run whose log is already
+    // in the side directory and keeps the alternation; q1 writes no run log, so it runs again.
+    [Fact]
+    public async Task InterleaveResume_SkipsRunsAlreadyCollected_AndPrintsTheResumeCommand()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bn-interleave-resume-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "head"));
+        Directory.CreateDirectory(Path.Combine(root, "v015"));
+        File.WriteAllText(Path.Combine(root, "head", "boot-0.log"), "x\n");
+        File.WriteAllText(Path.Combine(root, "v015", "click-1.log"), "x\n");
+        string Reset(bool resume) => $"$script:Out = '{root}'; $script:Resume = ${resume.ToString().ToLowerInvariant()}; $global:Ran.Clear()";
+        try
+        {
+            JsonElement[] r = await RunAsync("interleave",
+                new Call("Invoke-Command", Block(InterleaveStub)),
+                new Call("Invoke-Command", Block(Reset(resume: true))),
+                new Call("Invoke-Command", Block(string.Join("; ",
+                    "Invoke-Collector $script:Head $script:Base 'boot' 0",
+                    "Invoke-Collector $script:Base $script:Head 'boot' 0",
+                    "Invoke-Collector $script:Head $script:Base 'boot' 1",
+                    "Invoke-Collector $script:Base $script:Head 'click' 1",
+                    "Invoke-Collector $script:Head $script:Base 'click' 1",
+                    "Invoke-Collector $script:Head $script:Base 'q1'",
+                    ",$global:Ran.ToArray()"))),
+                new Call("Invoke-Command", Block(Reset(resume: false))),
+                new Call("Invoke-Command", Block("Invoke-Collector $script:Head $script:Base 'boot' 0; ,$global:Ran.ToArray()")),
+                new Call("Invoke-Command", Block(
+                    "Get-ResumeCommand 'scripts/perf/interleave.ps1' ([ordered]@{ Platform = 'ios-device'; Phases = 'q1,boot,click'; Runs = 20; Clicks = 10; "
+                    + "Device = '0A0A0A0A-1111-4111-8111-111111111111'; Out = 'perf ios-device'; HeadMeta = \"it's/head-meta.json\"; Resume = [switch]$true })")));
+
+            string[] resumed = Strings(r[2]);
+            Assert.Equal(4, resumed.Length);
+            Assert.StartsWith("-Side v015 -Kind boot ", resumed[0]);
+            Assert.EndsWith("-Run 0", resumed[0]);
+            Assert.StartsWith("-Side head -Kind boot ", resumed[1]);
+            Assert.EndsWith("-Run 1", resumed[1]);
+            Assert.StartsWith("-Side head -Kind click ", resumed[2]);
+            Assert.StartsWith("-Side head -Kind q1 ", resumed[3]);
+            // Without -Resume nothing is skipped: the collector's own refusal to overwrite decides.
+            Assert.Single(Strings(r[4]));
+            Assert.Equal(
+                "pwsh -NoProfile -File scripts/perf/interleave.ps1 -Platform ios-device -Phases q1,boot,click -Runs 20 -Clicks 10 "
+                + "-Device 0A0A0A0A-1111-4111-8111-111111111111 -Out 'perf ios-device' -HeadMeta 'it'\\''s/head-meta.json' -Resume",
+                r[5].GetString());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Finding 1b: a refused iPhone click block is asked for again in place, with -Force, up to two times; then
+    // the interleaver stops and says how to resume. Boot runs and the other platforms are not retried.
+    [Fact]
+    public async Task InterleaveIphoneClick_RetriesARefusedBlockInPlace_ThenStopsWithTheResumeHint()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bn-interleave-retry-" + Guid.NewGuid().ToString("N"));
+        static string Run(string platform, string kind, string codes) => string.Join("; ",
+            $"$script:Platform = '{platform}'; $global:Ran.Clear(); $global:Stops = 0; $global:Codes.Clear()",
+            $"foreach ($c in @({codes})) {{ $global:Codes.Enqueue($c) }}",
+            $"$err = $null; try {{ Invoke-Collector $script:Head $script:Base '{kind}' 2 }} catch {{ $err = $_.Exception.Message }}",
+            "[pscustomobject]@{ Ran = $global:Ran.ToArray(); Stops = $global:Stops; Error = $err }");
+        try
+        {
+            JsonElement[] r = await RunAsync("interleave",
+                new Call("Invoke-Command", Block(InterleaveStub)),
+                new Call("Invoke-Command", Block($"$script:Out = '{root}'; $script:Resume = $false")),
+                new Call("Invoke-Command", Block(Run("ios-device", "click", "1, 0"))),
+                new Call("Invoke-Command", Block(Run("ios-device", "click", "1, 1, 1"))),
+                new Call("Invoke-Command", Block(Run("ios-device", "boot", "1"))),
+                new Call("Invoke-Command", Block(Run("android", "click", "1"))));
+
+            string[] once = Strings(r[2].GetProperty("Ran"));
+            Assert.Equal(2, once.Length);
+            Assert.DoesNotContain("-Force", once[0]);
+            Assert.EndsWith("-Run 2 -Clicks 10 -Force", once[1]);
+            Assert.Equal(2, r[2].GetProperty("Stops").GetInt32());
+            Assert.Equal(JsonValueKind.Null, r[2].GetProperty("Error").ValueKind);
+
+            string[] thrice = Strings(r[3].GetProperty("Ran"));
+            Assert.Equal(3, thrice.Length);
+            Assert.EndsWith("-Force", thrice[2]);
+            Assert.Equal("head click run 2 failed with exit 1 after 2 retries in place; to continue, run the same interleave.ps1 command again with -Resume added", r[3].GetProperty("Error").GetString());
+
+            Assert.Single(Strings(r[4].GetProperty("Ran")));
+            Assert.Equal("head boot run 2 failed with exit 1", r[4].GetProperty("Error").GetString());
+            Assert.Single(Strings(r[5].GetProperty("Ran")));
+            Assert.Equal("head click run 2 failed with exit 1", r[5].GetProperty("Error").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 
     private const string FakeName = "Test Phone (2)";
     private const string FakeUdid = "00008110-000000000000001E";
