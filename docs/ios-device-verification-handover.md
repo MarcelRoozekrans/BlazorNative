@@ -8,14 +8,13 @@ and the owner forwards this document to them.
 Read [`website/docs/shells/ios.md`](../website/docs/shells/ios.md) for the shell itself. Everything
 a device build needs is scripted, so this kit does not repeat the build steps.
 
-:::caution The first device run of these scripts is session 1
-CI builds the iOS shell for the device unsigned and runs the collector against a simulator. It has
-never signed an app, installed one with `devicectl`, or captured a console from a phone. So the
-`devicectl` JSON shapes, the launch flag format, the console mirror line format and signing are
-unproven until session 1 runs them. If a script fails on the phone, that is a finding: write down
-the message and send it with the bundle. The scripts print what to do about the failures they
-expect.
-:::
+> **Caution: the first device run of these scripts is session 1.**
+> CI builds the iOS shell for the device unsigned and runs the collector against a simulator. It has
+> never signed an app, installed one with `devicectl`, or captured a console from a phone. So the
+> `devicectl` JSON shapes, the launch flag format, the console mirror line format and signing are
+> unproven until session 1 runs them. If a script fails on the phone, that is a finding: write down
+> the message and send it with the bundle. The scripts print what to do about the failures they
+> expect.
 
 ## Who runs it and why
 
@@ -30,20 +29,23 @@ hardware. The perf pass answers whether the iOS regressions measured in CI also 
 
 | Item | Requirement | Why |
 |---|---|---|
-| Mac | macOS with a current Xcode that supports the iPhone's iOS version; XcodeGen; pwsh 7; the .NET 11 SDK from `global.json` at HEAD and the .NET 10 SDK `10.0.401` for the v0.15.0 side | builds, signing, `devicectl`, the collector |
+| Mac | macOS with a current Xcode that supports the iPhone's iOS version; XcodeGen; pwsh 7; the .NET 11 SDK from `global.json` at HEAD and the .NET 10 SDK `10.0.401` or a later `10.0.4xx` patch for the v0.15.0 side | builds, signing, `devicectl`, the collector |
 | Apple team | any Apple ID with a team in Xcode. A free personal team is enough: two apps, and a 7-day profile, so build within 7 days of each session | signing |
 | iPhone | iOS 17 or later (`devicectl` needs CoreDevice); Developer Mode on; Face ID or Touch ID enrolled; a working camera; Location Services on; charged, or on a charger for session 2 | the five items; perf |
 | Device facts | model, iOS version, signing type (free or paid team), charging state, recorded in the session form, never the UDID or the device name | grading; the perf report |
+| Device name | a name for the sessions that is not part of the model, such as `BnTest`, set under Settings > General > About > Name. The default name `iPhone` is the start of every model, and the collector refuses a model its redaction would change | redaction |
 | Time | two sessions of 90 minutes, not necessarily the same day, each within the build's 7-day validity | time box |
 | A cable | USB, or a paired network connection that `devicectl` reaches | `--console` |
 
 ## Before session 1: build both sides within 7 days
 
-Clone the repository and run these from its root. `ABCDE12345` stands for your team id: it lives
-in your shell and nowhere else. Never commit it, and never paste it into an issue.
+Clone the repository and check out the commit the owner names: P3 is graded on that commit, so
+build and run both sessions from it, not from a later `main`. Run these from the repository root.
+`ABCDE12345` stands for your team id: it lives in your shell and nowhere else. Never commit it, and
+never paste it into an issue.
 
 ```sh
-xcrun devicectl list devices            # note the id of your iPhone
+xcrun devicectl list devices            # note the Identifier of your iPhone: <id> below
 scripts/ios-device/build.sh build --side head --team ABCDE12345 --device <id> --out artifacts/ios-device
 scripts/ios-device/build.sh build --side v015 --team ABCDE12345 --device <id> --out artifacts/ios-device
 ```
@@ -64,7 +66,10 @@ for every flag.
   variable.
 - On a free team the profile lasts 7 days. If a session starts later than that, rebuild first.
 - The build log names your signing identity. Do not send it. The files to keep are
-  `entitlements-head.txt`, `head-meta.json` and `v015-meta.json` in the `--out` folder.
+  `entitlements-head.txt`, `entitlements-v015.txt`, `head-meta.json` and `v015-meta.json` in the
+  `--out` folder. The two entitlements printouts hold your team id, in `application-identifier`,
+  `com.apple.developer.team-identifier` and the keychain group's prefix: send them privately, never
+  publicly. The owner's record redacts the team id.
 
 Both sides use 19.3's configuration: Debug shell, Release NativeAOT runtime. The first time the app
 runs, trust the developer certificate on the phone (Settings, General, VPN and Device Management).
@@ -103,24 +108,30 @@ Budget 30 minutes for the build if you have not done it yet. Turn screen recordi
 the evidence each item names. Anything not reached in 90 minutes is recorded as not done, not
 squeezed in. For each item write PASS, FAIL or caveat, with the evidence slot filled.
 
-Start with the session form: write the device facts into a file as `key: value` lines, with
-`signing` being `free` or `paid` and `charging` being what the phone is doing.
+Start with the session form. Write the device facts into `facts.txt` at the repository root, as
+`key: value` lines: `model` as in Settings > General > About, `ios` a version such as 17.5,
+`signing` either `free` or `paid`, and `charging` either `charging` or `battery`. Session 2 reads the
+same file; its phone is on a charger, so set `charging: charging` before session 2.
 
 ```
 model: iPhone 15
 ios: 17.5
 signing: free
-charging: no
+charging: battery
 ```
+
+Rename the phone for the sessions before you start, under Settings > General > About > Name, for
+example to `BnTest`, unless its name is already not part of the model. The collector refuses to
+record a model that contains the device name.
 
 1. **Camera.** Open the Camera page. Tap "Take Photo" and capture a photo from the real sensor. Check
    that the system permission prompt appears, that the captured image comes back into the app as a
    `BnImage`, and that a denial and a cancel each return a status and never hang or crash. "Check"
-   reports the current permission state.
-   iOS asks for permission only once. Do the denial first: deny the prompt on the first "Take Photo",
-   then to get the prompt back, delete the app and reinstall it with `build.sh`, or reset it under
-   Settings, the app. A reinstall counts against the 7-day profile on a free team, so rebuild only
-   if you must, and do the denial before the successful capture.
+   reports whether a camera is available, not the permission state.
+   iOS shows the permission prompt only once, and changing the permission in Settings does not bring
+   it back. So deny on the first "Take Photo" and record the denial, then allow the camera under
+   Settings > BnHost > Camera and take the successful photo. Both sides are named BnHost, so if two
+   BnHost entries show in Settings, allow it on both.
    *Evidence: a recording of the capture, the denial and the cancel.*
 2. **Face ID or Touch ID, and the secure-storage read side.** Open the Secure storage page. "Set" always
    stores an auth-bound secret. Check that:
@@ -140,8 +151,9 @@ charging: no
    with any secret value blurred.*
 3. **GPS.** Open the Geolocation page. Tap "Locate". Check that the location permission dialog appears,
    that a real fix comes back with plausible accuracy, and that a denial returns a status and no
-   exception. "Check" reports the permission state. Location permission is also asked once: deny first,
-   then reset as in item 1 (Settings, the app, Location) before the successful fix.
+   exception. "Check" reports the permission state without prompting. Location permission is also
+   asked once: deny on the first prompt and record it, then allow location under
+   Settings > BnHost > Location before the successful fix.
    *Evidence: the dialog, the status, the accuracy figure. Blur or crop the coordinates.*
 4. **Signing and provisioning.** Evidence is the build script's printout: the signed app's
    entitlements (`entitlements-head.txt`, which names the keychain group with its real prefix) and
@@ -176,8 +188,10 @@ look yourself, see section 8 of `website/docs/shells/ios.md` for how to see `Deb
 
 ## Session 2 (90 minutes): the perf pass
 
-Needs both sides installed (see above) and the phone on a charger, unlocked, and left alone. The
-collector prompts for the device facts once if you do not pass a facts file.
+Needs both sides installed (see above), `facts.txt` with `charging: charging`, and the phone on a
+charger and unlocked. Set Auto-Lock to Never for the session (Settings > Display & Brightness >
+Auto-Lock), since a locked phone ends a capture, and set it back afterwards. Do not use the phone
+between prompts. The collector prompts for the device facts once if you do not pass a facts file.
 
 ```sh
 pwsh scripts/perf/interleave.ps1 -Platform ios-device -Phases q1,boot,click -Runs 20 -Clicks 10 \
@@ -191,10 +205,21 @@ If you used `--bundle-id` for either side in the build, pass the same value as `
 
 `-FactsFile` is the form from session 1. The command alternates the two sides one run at a time:
 `q1` per side, 21 boots per side with run 0 as warm-up, and click blocks 0 to 3 of 10 taps each,
-block 0 being the warm-up. During a `click` block the script asks you to tap `Click` ten times, one
-tap at a time, slowly enough that `Count: n` updates before the next tap. A stray or missed tap
-refuses the block with the exact rerun command, for example `... rerun this block with -Run <n> -Force`.
-Run that and carry on.
+block 0 being the warm-up. Each side's `q1` asks you to tap `Click` three times and press Enter.
+During a `click` block the script asks you to tap `Click` ten times, one tap at a time, slowly
+enough that `Count: n` updates before the next tap.
+
+A stray or missed tap refuses the block, and the script asks for the same block again at once: tap
+it again when asked. After two refused retries of one block it stops. Whenever it stops, fix the
+cause, then run the same command again with `-Resume` added at the end:
+
+```sh
+pwsh scripts/perf/interleave.ps1 ... same arguments as above ... -Resume
+```
+
+The script prints that command in full as its last line. `-Resume` keeps every boot and click run
+already collected and carries on with the rest; `q1` runs again. That last line repeats your
+`-Device` value, so leave it out of the failure message you send.
 
 When it finishes, from the repository root:
 
@@ -210,8 +235,9 @@ they are. The full collector contract is in `scripts/perf/README.md`, under "iPh
 Nothing private from your phone goes into a public place: no GPS coordinates, faces, fingerprints,
 secret values, device name or UDID, and no team id, profile, certificate or Apple ID.
 
-- The collector redacts the device name and UDID in everything it writes in `perf-ios-device/`
-  and refuses to write a file that still holds either. That folder is safe to send as it is.
+- The collector redacts the device name, the UDID, the `<id>` you pass as `-Device` and the phone's
+  `coredevice.local` hostnames in everything it writes in `perf-ios-device/`, and refuses to write a
+  file that still holds one. That folder is safe to send as it is.
   Do not put a device name, UDID or team id in `-FactsFile`, `-Sdk` or `-Commit`.
 - Recordings and screenshots are never committed. The owner's record carries redacted stills and log
   extracts only. Blur coordinates, secret values and anything that shows your home, your face or
@@ -225,7 +251,7 @@ Send it privately to the owner. Never attach it to a public issue or pull reques
 - the session form: device facts and a PASS, FAIL or caveat for each of the five items, with its
   evidence;
 - the recordings and screenshots, unedited except for the blurring above;
-- `entitlements-head.txt`, `head-meta.json` and `v015-meta.json`;
+- `entitlements-head.txt`, `entitlements-v015.txt`, `head-meta.json` and `v015-meta.json`;
 - the `perf-ios-device/` folder and the PerfReport output;
 - the message of every script failure you hit, as printed.
 

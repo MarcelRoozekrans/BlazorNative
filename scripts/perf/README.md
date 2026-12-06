@@ -244,10 +244,15 @@ root of `<Out>`, which the parser ignores: `q1-<side>-default.txt` and `q1-<side
 `device.txt` records the model, iOS version, signing and charging state, typed in once at the first call or read
 from `-FactsFile`.
 
-Redaction: the collector reads the device's name and UDID before it writes anything, and every file it
-writes has both replaced by placeholders. A file that still holds either is refused, not written, and error
-messages are redacted too. The match is literal and the UDID is case-insensitive; an empty or one-character
-identity throws. Do not put a device name, UDID or team id in `-Sdk`, `-Commit` or `-FactsFile`.
+Redaction: the collector reads the device's name and UDID before it writes anything, and on a device also
+the CoreDevice identifier and the `coredevice.local` hostnames from `devicectl device info details`; the
+`-Device` value counts too. Every file it writes has all of them replaced by placeholders, `<device-name>`,
+`<udid>` and `<device>`. A file that still holds one is refused, not written, and the collector's error
+messages are redacted too, as is a failed stop that `interleave.ps1` reports. The match is literal; the
+name is case-sensitive and the rest are not. An empty or one-character name or UDID throws, and an alias
+that short is ignored. A device fact that redaction would change, such as `model: iPhone 15` on a phone
+named `iPhone`, is refused, naming the rename under Settings > General > About > Name. Do not put a device
+name, UDID or team id in `-Sdk`, `-Commit` or `-FactsFile`.
 
 Failures name what to do:
 
@@ -255,7 +260,13 @@ Failures name what to do:
   a tap was missed or doubled, or the last frame did not arrive. Run that block again with the command shown.
 - `the console capture ended with exit <code> before <what>`: the app or the capture died, and the last
   console lines follow. Check the device is unlocked and connected, then rerun.
-- `<bundle> still running after terminate`: the app would not stop. Close it on the phone and rerun.
+- `<bundle> still running after terminate`: the app would not stop. Close it on the phone and rerun. On a
+  simulator a `simctl terminate` that times out does not fail the stop by itself; the launchd job list
+  afterwards decides, and the message quotes what terminate said.
+- `pid matcher found no process for a running app`: a boot's marks arrived, but no process from
+  `devicectl device info processes` lies under the app's install URL, so a stop could not be confirmed.
+  Report it with the message; the matcher compares paths with `file://`, `/private` and percent-encoding
+  removed.
 - `refusing to write <path>: it still holds the device name or UDID after redaction`: nothing was written
   for that file; report it as a bug.
 
@@ -272,7 +283,16 @@ interleave.ps1 -Platform ios-device -Phases q1,boot,click -Runs 20 -Clicks 10
 applied), `-Q1Clicks` and `-FactsFile`, and forwards them. That gives 21 boots per side, run 0 the warm-up,
 and click blocks 0 to 3 of 10 taps each, so `PerfReport` gets 30 click samples per side against
 `--min-runs 20`. Before every collector call it stops the other side's app with the collector's own
-`Stop-App`, which confirms the app is gone or throws, and a failed stop ends the run naming the side.
+`Stop-App`, which reads the running pids again after terminating and throws while the app is still
+listed, and a failed stop ends the run naming the side. On a device that check is only as good as the pid
+matcher, so every boot run first requires the matcher to find the app it just launched.
+
+A refused `click` block on `ios-device`, a stray or missed tap, is asked for again in place: the same block
+with `-Force`, up to two more times. Any other failure, or a third refusal, stops the script, which prints
+the command that continues: the same command with `-Resume` added. `-Resume` skips each boot or click run
+whose `<kind>-<n>.log` is already in `<Out>/<side>` and keeps the alternation for the rest; a failed run
+wrote no log, so it is collected again, and `q1` runs again. The printed command repeats the `-Device`
+value as typed.
 
 ## Phone run
 
