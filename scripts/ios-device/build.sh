@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Phase 19.7: builds BnHost for a real iPhone, signed or unsigned, for either perf side.
 #
-# This script automates steps A1 to A4 of docs/ios-device-verification-handover.md. It runs on a
+# This script is the build step of the session kit, docs/ios-device-verification-handover.md. It runs on a
 # Mac with Xcode, XcodeGen and the .NET SDK each side's global.json pins. CI runs it with
 # --unsigned on macos-latest. It is written for the bash 3.2 that macOS ships.
 #

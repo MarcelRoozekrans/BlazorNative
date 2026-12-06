@@ -69,6 +69,34 @@ for every flag.
 Both sides use 19.3's configuration: Debug shell, Release NativeAOT runtime. The first time the app
 runs, trust the developer certificate on the phone (Settings, General, VPN and Device Management).
 
+## Reaching a page
+
+The app opens on the sample's home page, which lists the pages as buttons: Layout, Scroll, Image,
+Image polish, List, Form controls, Modal, Geolocation, Notifications, Secure storage, Safe area and
+Camera. Each page has a "← Back" button. The perf page, `PerfProbe`, is not in the menu.
+
+Any page can also be launched directly by its name, which skips the menu. This is the same command the
+collector uses. Put your head bundle id in place of `<head-bundle>` (default `io.blazornative.bnhost`):
+
+```sh
+xcrun devicectl device process launch --device <id> --terminate-existing \
+  --environment-variables '{"BN_LAUNCH_COMPONENT":"BnCameraDemo"}' <head-bundle>
+```
+
+| Page | Menu button | Launch name |
+|---|---|---|
+| Camera | Camera | `BnCameraDemo` |
+| Geolocation | Geolocation | `BnGeolocationDemo` |
+| Secure storage | Secure storage | `BnSecureDemo` |
+| Layout | Layout | `BnLayoutDemo` |
+| Scroll | Scroll | `BnScrollDemo` |
+| Image | Image | `BnImageDemo` |
+| Perf probe | none | `PerfProbe` |
+
+Without `--console` the command returns once the app has launched, and the app keeps running on the phone.
+With `--console` it stays attached and prints the app's console until you stop it, which is only needed to
+read logs. The collector attaches the console itself.
+
 ## Session 1 (90 minutes): P3 on HEAD
 
 Budget 30 minutes for the build if you have not done it yet. Turn screen recording on, and capture
@@ -85,46 +113,56 @@ signing: free
 charging: no
 ```
 
-1. **Camera.** Open the camera page and capture a photo from the real sensor. Check that the system
-   permission prompt appears, that the captured image comes back into the app as a `BnImage`, and
-   that a denial and a cancel each return a status and never hang or crash.
+1. **Camera.** Open the Camera page. Tap "Take Photo" and capture a photo from the real sensor. Check
+   that the system permission prompt appears, that the captured image comes back into the app as a
+   `BnImage`, and that a denial and a cancel each return a status and never hang or crash. "Check"
+   reports the current permission state.
+   iOS asks for permission only once. Do the denial first: deny the prompt on the first "Take Photo",
+   then to get the prompt back, delete the app and reinstall it with `build.sh`, or reset it under
+   Settings, the app. A reinstall counts against the 7-day profile on a free team, so rebuild only
+   if you must, and do the denial before the successful capture.
    *Evidence: a recording of the capture, the denial and the cancel.*
-2. **Face ID or Touch ID, and the secure-storage read side.** On the `/secure` page, set an
-   auth-bound secret. Check that:
-   - a get with the real Face ID or Touch ID prompt succeeds and returns the value;
-   - a cancel and a failed match each return `AuthFailed`, with no hang;
-   - a plain get of an auth-bound item, without the prompt, is refused as `AuthFailed` and no value
-     leaks.
+2. **Face ID or Touch ID, and the secure-storage read side.** Open the Secure storage page. "Set" always
+   stores an auth-bound secret. Check that:
+   - "Authenticate" shows the real Face ID or Touch ID prompt, and success returns a status;
+   - "Unlock" with the prompt succeeds and returns the value;
+   - a cancel, and a failed match (fail the prompt on purpose), each return `AuthFailed` with no hang,
+     on "Authenticate" and on "Unlock";
+   - "Get (plain)", a get without the prompt, is refused as `AuthFailed` and no value leaks;
+   - "Delete" removes the secret; record what "Unlock" reports afterwards.
 
-   If you can remove your enrolled biometrics, also do a `Set` with `requireAuth: true` with none
+   If you can remove your enrolled biometrics, also tap "Set" with none
    enrolled: the status must be `Unavailable` and nothing is stored (issue #396). If it returns `Ok`
    instead, record exactly what you see. Do not do this if it means losing a biometric you need.
    Background: `requireAuth: true` means biometry on both shells, with no passcode fallback at the
    prompt; see `website/docs/migrating/auth-biometry.md`.
    *Evidence: a recording of each prompt outcome, and the status text the page shows for each,
    with any secret value blurred.*
-3. **GPS.** Open the geolocation page. Check that the location permission dialog appears, that a
-   real fix comes back with plausible accuracy, and that a denial returns a status and no exception.
+3. **GPS.** Open the Geolocation page. Tap "Locate". Check that the location permission dialog appears,
+   that a real fix comes back with plausible accuracy, and that a denial returns a status and no
+   exception. "Check" reports the permission state. Location permission is also asked once: deny first,
+   then reset as in item 1 (Settings, the app, Location) before the successful fix.
    *Evidence: the dialog, the status, the accuracy figure. Blur or crop the coordinates.*
 4. **Signing and provisioning.** Evidence is the build script's printout: the signed app's
    entitlements (`entitlements-head.txt`, which names the keychain group with its real prefix) and
    the signing type, free or paid. Note any capability that needed a specific entitlement.
-5. **Thermal and background.** Background the app and return several times. Then open PerfProbe
-   (launch the app with `BN_LAUNCH_COMPONENT=PerfProbe` as below, or navigate to it) and leave it
-   clicking for five minutes. Check there is no crash, that it resumes cleanly each time, and that
+5. **Thermal and background.** Background the app and return several times. Then launch `PerfProbe`
+   by name, as below, and tap its "Click" button about once a second for five minutes; "Count: n"
+   must keep up. Check there is no crash, that it resumes cleanly each time, and that
    CPU does not run away.
    *Evidence: Xcode's debug gauges or the Battery settings screen, plus a note of the phone's
    temperature state if it throttled.*
 
    ```sh
-   xcrun devicectl device process launch --device <id> --console \
-     --environment-variables '{"BN_LAUNCH_COMPONENT":"PerfProbe"}' io.blazornative.bnhost
+   xcrun devicectl device process launch --device <id> --terminate-existing \
+     --environment-variables '{"BN_LAUNCH_COMPONENT":"PerfProbe"}' <head-bundle>
    ```
 
 ### Frame parity, if time remains
 
-The layout pages must place things identically to the simulator. Open `/layout`, `/scroll` and
-`/image` on the phone and compare each to its reference in
+The layout pages must place things identically to the simulator. Open the Layout, Scroll and
+Image pages on the phone (menu buttons, or launch names `BnLayoutDemo`, `BnScrollDemo` and
+`BnImageDemo`) and compare each to its reference in
 [`docs/assets/ios-device-kit/`](assets/ios-device-kit/): `layout.png`, `scroll.png`, `image.png`.
 A visible difference is a real bug (a device-SDK Yoga build difference, a measurement path, or a
 point-versus-pixel error).
@@ -147,6 +185,9 @@ pwsh scripts/perf/interleave.ps1 -Platform ios-device -Phases q1,boot,click -Run
   -HeadMeta artifacts/ios-device/head-meta.json -BaseMeta artifacts/ios-device/v015-meta.json \
   -FactsFile facts.txt
 ```
+
+If you used `--bundle-id` for either side in the build, pass the same value as `-HeadBundle` or
+`-BaseBundle`. The baseline id must end in `.v015`. Without them the collector uses the two default ids.
 
 `-FactsFile` is the form from session 1. The command alternates the two sides one run at a time:
 `q1` per side, 21 boots per side with run 0 as warm-up, and click blocks 0 to 3 of 10 taps each,
