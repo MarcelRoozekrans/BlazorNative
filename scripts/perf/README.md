@@ -219,10 +219,13 @@ line of at most 200 characters, so every entry stays one line. The parser ignore
 `<bundle>: <pid>`, and tails the two files. No simctl client stays attached: in the CI dry run every
 simctl call hung after a capture through `simctl launch --console-pty`. With nothing attached, the app's
 end is its pid leaving the launchd job list, once that pid has been seen there; a crash then fails the run as
-`the app, pid <n>, exited before ...`, exit 1, and is not retried as a refused block. A `simctl` or
+`the app, pid <n>, exited before ...`, exit 1, and is not retried as a refused block. Each launchd poll is
+bounded by what is left of the wait, and a poll that fails or times out is treated as unknown: the wait goes
+on to its own deadline. A `simctl` or
 `devicectl` call that times out appends the matching `ps` lines, for simctl, devicectl, the app and
-CoreSimulator, to its error, each cut to pid, ppid, state, elapsed time and the executable's base name, so no
-path or argument, such as a home directory or another simulator's UDID, is printed. It needs pwsh 7, a Mac with Xcode 15 or later, and for the device transport an
+CoreSimulator, to its error, each cut to pid, ppid, state, elapsed time and a name from a fixed list (xcrun,
+simctl, devicectl, BnHost, launchd_sim, CoreSimulatorService) or `<other>`, so no text of the command, such as
+a home directory with or without spaces or another simulator's UDID, is printed. It needs pwsh 7, a Mac with Xcode 15 or later, and for the device transport an
 iPhone paired with the Mac that has the side's app installed under its own bundle id (see Side and app
 id). Its `-Sdk`, `-Commit`, run numbering and `-Force` rules are the other collectors', and `-Side v015`
 needs a bundle id ending in `.v015`. Every `xcrun` call has a deadline.

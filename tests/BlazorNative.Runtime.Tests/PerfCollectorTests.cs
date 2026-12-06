@@ -1907,15 +1907,18 @@ public sealed class PerfCollectorTests
 
     // Finding 19: a tool call that times out says which simctl, devicectl, app and CoreSimulator processes
     // were alive, bounded, so the next hang on CI explains itself. Other failures are left as they are. Each
-    // kept line is cut to pid, ppid, stat, elapsed time and the executable's base name: a command's path and
-    // arguments can name the host account's home and another simulator's UDID, which redaction does not know.
+    // kept line is cut to pid, ppid, stat, elapsed time and a name from a fixed list, or <other>: a command's
+    // path and arguments can name the host account's home, spaces and all, and another simulator's UDID, which
+    // redaction does not know. Round 4: a home with a space once printed its first word.
     [Fact]
     public async Task XcrunTimeout_AppendsAFilteredProcessSnapshot()
     {
         string[] ps = ["  PID  PPID STAT ELAPSED COMMAND", "    1     0 Ss   01:00 /sbin/launchd",
             "   42     1 S    00:10 xcrun simctl spawn S1 launchctl list",
             "   43     1 S    00:10 /Users/alice/Library/Developer/CoreSimulator/Devices/9F1E2D3C-4B5A-4C6D-8E7F-0A1B2C3D4E5F/data/Containers/Bundle/Application/7A7A/BnHost.app/BnHost -NSDocumentRevisionsDebugMode YES",
-            "   44     1 Ss   01:02:03 /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator.CoreSimulatorService"];
+            "   44     1 Ss   01:02:03 /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator.CoreSimulatorService",
+            "   45     1 S    00:09 /Users/alice smith/Library/Developer/CoreSimulator/Devices/9F1E2D3C-4B5A-4C6D-8E7F-0A1B2C3D4E5F/data/Containers/Bundle/Application/7A7A/BnHost.app/BnHost",
+            "   46     1 S    00:08 /Users/alice smith/bin/watcher simctl"];
         string stub = string.Join("\n",
             "function script:Invoke-BoundedProcess {",
             "  param([string]$File, [string[]]$ArgumentList, [int]$TimeoutSeconds = 30, [hashtable]$EnvVars = @{})",
@@ -1936,9 +1939,12 @@ public sealed class PerfCollectorTests
             new Call("Invoke-Command", Block(Case("cannot start xcrun", psFails: false))));
 
         string[] picked = Strings(r[0]);
-        Assert.Equal(["42 1 S 00:10 xcrun", "43 1 S 00:10 BnHost", "44 1 Ss 01:02:03 com.apple.CoreSimulator.CoreSimulatorService"], picked);
+        Assert.Equal(["42 1 S 00:10 xcrun", "43 1 S 00:10 BnHost", "44 1 Ss 01:02:03 com.apple.CoreSimulator.CoreSimulatorService",
+            "45 1 S 00:09 BnHost", "46 1 S 00:08 <other>"], picked);
         string all = string.Join("\n", picked);
         Assert.DoesNotContain("alice", all);
+        Assert.DoesNotContain("smith", all);
+        Assert.DoesNotContain("watcher", all);
         Assert.DoesNotContain("9F1E2D3C", all);
         Assert.Equal(40, r[1].GetInt32());
         Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s\nprocesses at the timeout:\n" + all, r[4].GetString());
@@ -2012,5 +2018,67 @@ public sealed class PerfCollectorTests
         Assert.Equal("running", r[1].GetString());
         Assert.Equal("ended", r[2].GetString());
         Assert.Equal("starting", r[3].GetString());
+    }
+
+    // Round 4: the simulator wait's end-of-app wiring. A pid seen running and then gone stops the tails and
+    // throws "the app, pid N, exited"; before the pid is first seen an empty job list does not end the wait;
+    // a launchctl poll that fails is unknown, so it neither fails the wait nor ends it; and each poll is
+    // bounded by what is left of the wait rather than a fixed 30 s.
+    [Fact]
+    public async Task SimulatorWait_EndsOnASeenPidLeaving_AndReadsAFailedPollAsUnknown()
+    {
+        const string Stubs = """
+            function script:Get-RunningAppPids {
+                param([string]$Transport, [string]$Device, [string]$Bundle, [int]$TimeoutSeconds = 30)
+                $global:PollTimeouts.Add($TimeoutSeconds)
+                $global:Polls++
+                $step = $(if ($global:Polls -le $global:Steps.Count) { $global:Steps[$global:Polls - 1] } else { $global:Steps[-1] })
+                if ($step -eq 'fail') { throw 'xcrun simctl spawn S1 launchctl list timed out after 1s' }
+                if ($step -eq 'run') { 7 }
+            }
+            'stubbed'
+            """;
+        static string WaitCase(string steps, int seconds) => string.Join("\n",
+            "$global:Steps = @(" + steps + "); $global:Polls = 0; $global:Stops = 0",
+            "$global:PollTimeouts = New-Object System.Collections.Generic.List[int]",
+            "$buf = [pscustomobject]@{ }",
+            "$buf | Add-Member -MemberType ScriptMethod -Name Stop -Value { $global:Stops++ }",
+            "$buf | Add-Member -MemberType ScriptMethod -Name WaitPumps -Value { param($ms) $true }",
+            "$buf | Add-Member -MemberType ScriptMethod -Name Snapshot -Value { \"app said hi`n\" }",
+            "$cap = [pscustomobject]@{ Process = $null; Buffer = $buf; Transport = 'simulator'; Device = 'S1'; Bundle = 'io.blazornative.bnhost'; AppPid = 7; AppSeen = $false }",
+            $"$err = $null; try {{ Wait-ConsoleCapture $cap {{ param($l) $false }} 'the marks' {seconds} | Out-Null }} catch {{ $err = $_.Exception.Message }}",
+            "[pscustomobject]@{ Error = $err; Stops = $global:Stops; Polls = $global:Polls; Seen = $cap.AppSeen; Timeouts = $global:PollTimeouts.ToArray() }");
+
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(Stubs)),
+            new Call("Invoke-Command", Block(WaitCase("'run', 'gone'", 20))),
+            new Call("Invoke-Command", Block(WaitCase("'gone'", 2))),
+            new Call("Invoke-Command", Block(WaitCase("'run', 'fail', 'fail', 'gone'", 20))),
+            new Call("Invoke-Command", Block(WaitCase("'run', 'fail'", 2))),
+            new Call("Invoke-Command", Block("Get-SimulatorAppState 7 @(7) $false $true")),
+            new Call("Invoke-Command", Block("Get-SimulatorAppState 7 @() $true $true")));
+
+        // Seen running, then gone: the tails are stopped and the wait fails as an exit, with the console's lines.
+        Assert.Equal("the app, pid 7, exited before the marks\napp said hi", r[1].GetProperty("Error").GetString());
+        Assert.Equal(1, r[1].GetProperty("Stops").GetInt32());
+        Assert.Equal(2, r[1].GetProperty("Polls").GetInt32());
+        // Never seen: an empty job list is "starting", so the wait runs to its own timeout.
+        Assert.Equal("timed out after 2s waiting for the marks", r[2].GetProperty("Error").GetString());
+        Assert.Equal(0, r[2].GetProperty("Stops").GetInt32());
+        Assert.False(r[2].GetProperty("Seen").GetBoolean());
+        Assert.True(r[2].GetProperty("Polls").GetInt32() >= 2, "the wait must keep polling while the app is starting");
+        // Failed polls in between change nothing: the app was seen, and its later absence still ends the wait.
+        Assert.Equal("the app, pid 7, exited before the marks\napp said hi", r[3].GetProperty("Error").GetString());
+        Assert.Equal(4, r[3].GetProperty("Polls").GetInt32());
+        // Only failed polls after the app was seen: no poll error escapes and the app is not called ended.
+        Assert.Equal("timed out after 2s waiting for the marks", r[4].GetProperty("Error").GetString());
+        Assert.Equal(0, r[4].GetProperty("Stops").GetInt32());
+        Assert.True(r[4].GetProperty("Seen").GetBoolean());
+        // Each poll's bound is the wait's remaining seconds, not 30.
+        Assert.Equal(2, r[2].GetProperty("Timeouts").EnumerateArray().Max(t => t.GetInt32()));
+        Assert.Equal(20, r[1].GetProperty("Timeouts").EnumerateArray().Max(t => t.GetInt32()));
+        // The pure decision: a failed poll is unknown whatever the pids and the seen flag say.
+        Assert.Equal("unknown", r[5].GetString());
+        Assert.Equal("unknown", r[6].GetString());
     }
 }

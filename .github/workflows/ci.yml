@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3380 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3382 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2508,7 +2508,8 @@ jobs:
       # 3372 -> 3374 (19.7 final re-review fix, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 53 -> 54 each. PerfCollectorTests +1: the iPhone collector exits 3 only for a refused or timed-out click block, the one failure interleave.ps1 retries in place.
       # 3374 -> 3378 (19.7 dry-run fix, +2 facts on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 54 -> 56 each. PerfCollectorTests +2: the simulator capture parses the pid simctl launch prints and tails the two files it writes as whole lines, and a timed-out xcrun call appends a filtered, bounded process snapshot.
       # 3378 -> 3380 (19.7 round-3 review fix, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 56 -> 57 each. PerfCollectorTests +1: the simulator capture through a fake xcrun passes the SIMCTL_CHILD_ environment, keeps the pid, reads its output file, stops its tails and removes its temp folder, refuses a launch with no pid, and reads the app's end from the launchd pids.
-      - name: .NET tests (assert 3380 passed / 0 skipped)
+      # 3380 -> 3382 (19.7 round-4 review fix, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 57 -> 58 each. PerfCollectorTests +1: the simulator wait ends on a seen app pid leaving the launchd jobs, not on an empty list before the pid is seen, reads a failed launchctl poll as unknown, and bounds each poll by the wait's remaining time.
+      - name: .NET tests (assert 3382 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2526,8 +2527,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3380 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3380 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3382 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3382 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It

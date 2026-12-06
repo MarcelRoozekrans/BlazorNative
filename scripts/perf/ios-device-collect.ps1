@@ -314,18 +314,21 @@ function Get-SimctlLaunchPid {
 }
 
 # The lines of a `ps -axo pid,ppid,stat,etime,command` listing that concern the capture: simctl, devicectl,
-# the app and CoreSimulator, at most $Max of them. Each is cut down to pid, ppid, stat, elapsed time and the
-# executable's base name: a command's path and arguments can hold the host account's home directory and
-# other simulators' UDIDs, which Format-Redacted does not know. A path with a space keeps its first word.
+# the app and CoreSimulator, at most $Max of them. Each is cut down to pid, ppid, stat, elapsed time and a
+# name from a fixed list: the leftmost of xcrun, simctl, devicectl, BnHost, launchd_sim or CoreSimulatorService,
+# also as com.apple.CoreSimulator.CoreSimulatorService, that stands in the command as a whole path component,
+# at its start or after a slash and followed by a space or the end; any other command reads `<other>`. No
+# text of the command itself is printed: its path and arguments can hold the host account's home directory,
+# which may contain spaces, and other simulators' UDIDs, none of which Format-Redacted knows.
 function Select-ToolProcessLines {
     param([string[]]$Lines, [int]$Max = 40)
     $picked = @(@($Lines) | Where-Object { $_ -match 'simctl|devicectl|BnHost|CoreSimulator' } | Select-Object -First $Max)
     $out = foreach ($l in $picked) {
-        $m = [regex]::Match($l, '^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)')
+        $m = [regex]::Match($l, '^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$')
         if (-not $m.Success) { continue }
-        $exe = $m.Groups[5].Value
-        $base = $exe.Substring($exe.LastIndexOf('/') + 1)
-        '{0} {1} {2} {3} {4}' -f $m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value, $base
+        $name = [regex]::Match($m.Groups[5].Value, '(?:^|/)(xcrun|simctl|devicectl|BnHost|launchd_sim|CoreSimulatorService|com\.apple\.CoreSimulator\.CoreSimulatorService)(?=\s|$)')
+        $label = $(if ($name.Success) { $name.Groups[1].Value } else { '<other>' })
+        '{0} {1} {2} {3} {4}' -f $m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value, $label
     }
     return , [string[]]@($out)
 }
@@ -333,8 +336,11 @@ function Select-ToolProcessLines {
 # Whether a simulator app the capture launched has ended, from the pids its launchd jobs hold now: running
 # while its pid is listed, ended once a pid seen running is gone, and starting before it was first seen. A
 # pid never seen is never called ended, so a job list the matcher cannot read leaves the wait to its timeout.
+# A poll that failed, such as a launchctl list that timed out, is unknown: it says nothing about the app, so
+# the caller keeps the state it had and keeps waiting under its own deadline.
 function Get-SimulatorAppState {
-    param([int]$AppPid, [int[]]$RunningPids, [bool]$SeenBefore)
+    param([int]$AppPid, [int[]]$RunningPids, [bool]$SeenBefore, [bool]$PollFailed = $false)
+    if ($PollFailed) { return 'unknown' }
     if (@($RunningPids) -contains $AppPid) { return 'running' }
     if ($SeenBefore) { return 'ended' }
     return 'starting'
@@ -566,11 +572,11 @@ function Get-TargetIdentity {
 
 # The pids of the bundle's running processes. Device: by install URL, see Get-AppPids. Simulator: the
 # app's launchd jobs with a pid, through perf-common.ps1's Select-RunningAppJobs. Plain pipeline output,
-# like Get-AppPids, so a caller wraps it as @(...).
+# like Get-AppPids, so a caller wraps it as @(...). $TimeoutSeconds bounds the simulator's launchctl call.
 function Get-RunningAppPids {
-    param([string]$Transport, [string]$Device, [string]$Bundle)
+    param([string]$Transport, [string]$Device, [string]$Bundle, [int]$TimeoutSeconds = 30)
     if ($Transport -eq 'simulator') {
-        $jobs = Select-RunningAppJobs (Invoke-Xcrun @('simctl', 'spawn', $Device, 'launchctl', 'list') 30) $Bundle
+        $jobs = Select-RunningAppJobs (Invoke-Xcrun @('simctl', 'spawn', $Device, 'launchctl', 'list') $TimeoutSeconds) $Bundle
         foreach ($j in @($jobs)) { [int](($j.Trim() -split '\s+')[0]) }
         return
     }
@@ -676,7 +682,9 @@ function Read-ConsoleCapture {
 # capture ends first, with the console's last lines. On a device the capture ends with devicectl's process.
 # On a simulator nothing stays attached, so the end is the launched pid leaving the app's launchd jobs, read
 # through Get-SimulatorAppState: a crash during a click block is reported as such, exit 1, not as a refused
-# block that interleave would ask for again.
+# block that interleave would ask for again. Each launchctl poll is bounded by what is left of the wait, at
+# most 30 s, rounded up to a whole second, rather than a fixed 30 s that could run well past the deadline; a
+# poll that fails or times out is unknown and changes nothing, so it neither fails the run nor ends the wait.
 function Wait-ConsoleCapture {
     param([object]$Cap, [scriptblock]$Test, [string]$What, [int]$Seconds)
     return , (Wait-ForLines {
@@ -685,7 +693,11 @@ function Wait-ConsoleCapture {
             $why = $(if ($exited) { "the console capture ended with exit $($Cap.Process.ExitCode)" } else { '' })
             $pidProp = $Cap.PSObject.Properties['AppPid']
             if (-not $exited -and $Cap.Transport -eq 'simulator' -and $null -ne $pidProp -and $pidProp.Value) {
-                $state = Get-SimulatorAppState $pidProp.Value @(Get-RunningAppPids 'simulator' $Cap.Device $Cap.Bundle) $Cap.AppSeen
+                $polled = @()
+                $pollFailed = $false
+                try { $polled = @(Get-RunningAppPids 'simulator' $Cap.Device $Cap.Bundle ([math]::Min(30, $budget))) }
+                catch { $pollFailed = $true }
+                $state = Get-SimulatorAppState $pidProp.Value $polled $Cap.AppSeen $pollFailed
                 if ($state -eq 'running') { $Cap.AppSeen = $true }
                 if ($state -eq 'ended') { $exited = $true; $why = "the app, pid $($pidProp.Value), exited"; $Cap.Buffer.Stop() }
             }
