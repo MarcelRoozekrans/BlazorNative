@@ -10,7 +10,7 @@
 # A fact that drives a device function first replaces the tool call under it with a stub, through an
 # Invoke-Command scriptblock that defines a script: function.
 param(
-    [Parameter(Mandatory)][ValidateSet('android', 'ios', 'common', 'interleave')][string]$Script,
+    [Parameter(Mandatory)][ValidateSet('android', 'ios', 'ios-device', 'common', 'interleave')][string]$Script,
     [Parameter(Mandatory)][string]$CallsFile
 )
 
@@ -18,7 +18,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $perf = Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))) 'scripts/perf'
-$file = switch ($Script) { 'android' { 'android-collect.ps1' } 'ios' { 'ios-collect.ps1' } 'common' { 'perf-common.ps1' } 'interleave' { 'interleave.ps1' } }
+$file = switch ($Script) { 'android' { 'android-collect.ps1' } 'ios' { 'ios-collect.ps1' } 'ios-device' { 'ios-device-collect.ps1' } 'common' { 'perf-common.ps1' } 'interleave' { 'interleave.ps1' } }
 # interleave.ps1's parameters are mandatory, so it gets placeholders; its functions under test do not read them.
 if ($Script -eq 'interleave') { . (Join-Path $perf $file) -Platform android -Phases q1 -Out . -HeadMeta none -BaseMeta none }
 else { . (Join-Path $perf $file) }

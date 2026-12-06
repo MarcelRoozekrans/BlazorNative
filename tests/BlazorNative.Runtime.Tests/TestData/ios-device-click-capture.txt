@@ -1,0 +1,62 @@
+Acquired tunnel connection to device.
+Enabling developer disk image services.
+Acquired usage assertion.
+Launched application with io.blazornative.bnhost bundle identifier.
+Waiting for the application to terminate…
+BnHost[412:9a3] [io.blazornative:native] stderr pump: standing aside, OS_ACTIVITY_DT_MODE is set
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=1000000000
+[BN|I|BnRuntime] mounted PerfProbe
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.content seq=2 t=2400000000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=3 t=2450000000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=4 t=2460000000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=5 t=6500000000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=6 t=6501500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=7 t=6502100000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=8 t=8000000000 id=3
+[BN|V|perf] BNPERF dispatch.enter seq=1 t=6500400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=2 t=6500900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=9 t=8001500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=10 t=8002100000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=11 t=9500000000 id=3
+[BN|V|perf] BNPERF dispatch.enter seq=3 t=8000400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=4 t=8000900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=12 t=9501500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=13 t=9502100000
+[BN|V|perf] BNPERF dispatch.enter seq=5 t=9500400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=6 t=9500900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=14 t=11000000000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=15 t=11001500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=16 t=11002100000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=17 t=12500000000 id=3
+[BN|V|perf] BNPERF dispatch.enter seq=7 t=11000400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=8 t=11000900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=18 t=12501500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=19 t=12502100000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=20 t=14000000000 id=3
+[BN|V|perf] BNPERF dispatch.enter seq=9 t=12500400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=10 t=12500900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=21 t=14001500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=22 t=14002100000
+[BN|V|perf] BNPERF dispatch.enter seq=11 t=14000400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=12 t=14000900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=23 t=15500000000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=24 t=15501500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=25 t=15502100000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=26 t=17000000000 id=3
+[BN|V|perf] BNPERF dispatch.enter seq=13 t=15500400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=14 t=15500900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=27 t=17001500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=28 t=17002100000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=29 t=18500000000 id=3
+[BN|V|perf] BNPERF dispatch.enter seq=15 t=17000400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=16 t=17000900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=30 t=18501500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=31 t=18502100000
+[BN|V|perf] BNPERF dispatch.enter seq=17 t=18500400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=18 t=18500900000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=32 t=20000000000 id=3
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=33 t=20001500000
+BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.applied seq=34 t=20002100000
+[BN|V|perf] BNPERF dispatch.enter seq=19 t=20000400000 id=3
+[BN|V|perf] BNPERF dispatch.handler seq=20 t=20000900000 id=3
+BnHost[412:9a3] [io.blazornative:native] scene did become active

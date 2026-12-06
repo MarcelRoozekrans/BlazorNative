@@ -1,0 +1,598 @@
+﻿<#
+.SYNOPSIS
+  Phase 19.7 iPhone collector: captures the BNPERF marks from the app's console on a real iPhone, over
+  `xcrun devicectl ... --console`, or on a simulator for the dry run, and writes the logs
+  tools/BlazorNative.PerfReport reads.
+
+.DESCRIPTION
+  Layout written, the same as ios-collect.ps1's (scripts/perf/README.md defines it), plus device.txt:
+    <Out>/<Side>/boot-<run>.log   one cold boot per file
+    <Out>/<Side>/click-<run>.log  one block of -Clicks taps per file
+    <Out>/<Side>/meta.json        { "sdk", "commit" }, written for boot and click from -Sdk and -Commit
+    <Out>/q1-<Side>-default.txt   q1 evidence, kept out of the side directory
+    <Out>/q1-<Side>-verbose.txt
+    <Out>/device.txt              model, iOS version, signing and charging, typed in once (or -FactsFile)
+
+  Run numbers are 0..Runs. Run 0 is warm-up. -Run <k> collects exactly run k instead, so interleave.ps1
+  can alternate the two sides one run at a time. A file that exists is never overwritten without -Force.
+
+  The transport seam. Start-ConsoleCapture launches the app with its console attached and returns at once:
+    device     xcrun devicectl device process launch --device <d> --console --terminate-existing
+               --environment-variables <json> <bundle>
+    simulator  xcrun simctl launch --console-pty --terminate-running-process <d> <bundle>, with the
+               environment passed as SIMCTL_CHILD_ variables
+  Both streams feed one buffer that holds only whole lines; Wait-ConsoleCapture polls it, and
+  Stop-ConsoleCapture kills the capture's process tree and then stops the app with Stop-App. Everything
+  after the captured console, the line split, the completion checks and the writes, is shared.
+
+  The device side is unproven until session 1. Nothing here has run against a real iPhone: the shapes of
+  the JSON that `devicectl device info details`, `info apps` and `info processes` write are taken from
+  Xcode's devicectl help, and the console's mirror line format from the os_log mirror that
+  OS_ACTIVITY_DT_MODE turns on. Session 1 is their first run, and the kit says so.
+
+  Kinds:
+    boot   launch PerfProbe at Verbose, wait 60 s for exactly one boot.start then one boot.content, write.
+    click  launch PerfProbe at Verbose, ask the operator to tap "Click" -Clicks times, wait for every
+           dispatch mark and the last click's frame.applied (Test-DeviceClickComplete), then a 5 s quiet
+           window that restarts on every new line, up to 30 s. The final buffer must still hold exactly
+           -Clicks of each dispatch point (Complete-ClickCapture); a surplus or missing mark refuses the
+           block with the rerun command. Nothing is truncated or paired.
+    q1     a default-level launch (no BN_LOG_LEVEL at all), -Q1Clicks taps (0 skips the prompt), a 20 s
+           quiet window, then Test-Q1DefaultConsole and a control that the app was running; then a
+           Verbose launch that must show boot.start, boot.content, frame.recv and frame.applied.
+
+  Redaction. Before anything is written the collector reads the target's name and UDID: from
+  `devicectl device info details` on a device, from `simctl list devices --json` on a simulator. Every
+  file goes through Write-RedactedLines, which replaces both with placeholders and refuses to write a
+  file that still holds either. Its first call records device.txt, from a prompt or -FactsFile.
+
+  Requirements: pwsh 7, macOS with Xcode 15 or later (devicectl), and for the device transport an iPhone
+  paired with the Mac, with the side's app installed. The boot and click kinds require -Sdk and -Commit.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('device', 'simulator')][string]$Transport,
+    [string]$Device,
+    [string]$Bundle = 'io.blazornative.bnhost',
+    [ValidateSet('head', 'v015')][string]$Side,
+    [ValidateSet('boot', 'click', 'q1')][string]$Kind,
+    [string]$Out,
+    [ValidateRange(-1, [int]::MaxValue)][int]$Run = -1,
+    [ValidateRange(1, [int]::MaxValue)][int]$Runs = 20,
+    [ValidateRange(1, [int]::MaxValue)][int]$Clicks = 10,
+    [ValidateRange(0, [int]::MaxValue)][int]$Q1Clicks = 3,
+    [string]$Sdk,
+    [string]$Commit,
+    [switch]$Force,
+    [string]$FactsFile
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$script:PerfComponent = 'PerfProbe'
+
+. (Join-Path $PSScriptRoot 'perf-common.ps1')
+
+# ── Pure functions: no device, testable by dot-sourcing ─────────────────────
+
+# The t= values of one point's marks, parsed as PerfReport's MarkLine does: the tokens after
+# `BNPERF <point>`, the one whose key is t, a non-negative integer. A mark without one is skipped here;
+# PerfReport fails the run on it.
+function Get-MarkTimes {
+    param([string[]]$Lines, [string]$Point)
+    $times = New-Object System.Collections.Generic.List[long]
+    foreach ($l in @($Lines)) {
+        $m = [regex]::Match($l, 'BNPERF ' + [regex]::Escape($Point) + ' (.*)$')
+        if (-not $m.Success) { continue }
+        foreach ($tok in $m.Groups[1].Value.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) {
+            if ($tok.StartsWith('t=', [System.StringComparison]::Ordinal)) {
+                $v = 0L
+                if ([long]::TryParse($tok.Substring(2), [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { $times.Add($v) }
+                break
+            }
+        }
+    }
+    return , $times.ToArray()
+}
+
+# A device click block is complete when every click's dispatch.post, dispatch.enter and dispatch.handler is
+# there exactly once and some frame.applied is later than the latest dispatch.handler: that is the last
+# click's frame. PerfReport drops a click without its frame, and one drop in a block of 10 is over its 5%.
+function Test-DeviceClickComplete {
+    param([string[]]$Lines, [int]$Clicks)
+    if (-not (Test-ClickLogComplete $Lines $Clicks)) { return $false }
+    $handlers = Get-MarkTimes $Lines 'dispatch.handler'
+    $applieds = Get-MarkTimes $Lines 'frame.applied'
+    if ($handlers.Count -eq 0 -or $applieds.Count -eq 0) { return $false }
+    $lastHandler = [long]::MinValue
+    foreach ($t in $handlers) { if ($t -gt $lastHandler) { $lastHandler = $t } }
+    foreach ($t in $applieds) { if ($t -gt $lastHandler) { return $true } }
+    return $false
+}
+
+# The final check of a click block, on the buffer read after the quiet window. A tap that landed after the
+# first acceptance, or a mark still missing, refuses the block: the surplus is never cut off or paired.
+function Complete-ClickCapture {
+    param([string[]]$Lines, [int]$Clicks, [int]$Run)
+    if (Test-ClickLogComplete $Lines $Clicks) { return , [string[]]@($Lines) }
+    foreach ($point in 'dispatch.post', 'dispatch.enter', 'dispatch.handler') {
+        $n = Get-MarkCount $Lines $point
+        if ($n -ne $Clicks) { throw "click capture: $n $point marks for $Clicks clicks; rerun this block with -Run $Run -Force" }
+    }
+    throw "click capture: no marks for $Clicks clicks; rerun this block with -Run $Run -Force"
+}
+
+# A file URL or path without its scheme, so `file:///private/...` and `/private/...` compare alike.
+function ConvertTo-PlainPath {
+    param([string]$Url)
+    if ($Url.StartsWith('file://', [System.StringComparison]::OrdinalIgnoreCase)) { return $Url.Substring(7) }
+    return $Url
+}
+
+# The pids of the processes whose executable lies under the app's install URL. `devicectl device info
+# processes --json-output` lists result.runningProcesses[] with executable (a file URL) and
+# processIdentifier. Both sides' executables are named BnHost, so the match is on the container's URL
+# prefix only, bounded by a slash so the app directory cannot match a longer sibling's name.
+# Returns the pids as plain pipeline output, so a caller wraps it as @(Get-AppPids ...): no match is an
+# empty array, never a one-element array holding an empty one. Shape unproven until session 1.
+function Get-AppPids {
+    param([string]$ProcessesJson, [string]$AppUrl)
+    $prefix = ConvertTo-PlainPath $AppUrl
+    if (-not $prefix.EndsWith('/')) { $prefix += '/' }
+    $doc = $ProcessesJson | ConvertFrom-Json
+    $result = $doc.PSObject.Properties['result']
+    if ($null -eq $result) { return }
+    $list = $result.Value.PSObject.Properties['runningProcesses']
+    if ($null -eq $list) { return }
+    foreach ($p in @($list.Value)) {
+        if ($null -eq $p) { continue }
+        $exe = $p.PSObject.Properties['executable']
+        $id = $p.PSObject.Properties['processIdentifier']
+        if ($null -eq $exe -or $null -eq $id) { continue }
+        if ((ConvertTo-PlainPath ([string]$exe.Value)).StartsWith($prefix, [System.StringComparison]::Ordinal)) { [int]$id.Value }
+    }
+}
+
+# The install URL of a bundle from `devicectl device info apps --json-output`: result.apps[] with
+# bundleIdentifier and url. $null when the bundle is not installed. Shape unproven until session 1.
+function Get-AppUrl {
+    param([string]$AppsJson, [string]$Bundle)
+    $doc = $AppsJson | ConvertFrom-Json
+    $result = $doc.PSObject.Properties['result']
+    if ($null -eq $result -or $null -eq $result.Value.PSObject.Properties['apps']) { return $null }
+    foreach ($a in @($result.Value.apps)) {
+        if ($null -eq $a -or $null -eq $a.PSObject.Properties['bundleIdentifier'] -or $null -eq $a.PSObject.Properties['url']) { continue }
+        if ([string]::Equals([string]$a.bundleIdentifier, $Bundle, [System.StringComparison]::Ordinal)) { return [string]$a.url }
+    }
+    return $null
+}
+
+# The device's name and UDID from `devicectl device info details --json-output`:
+# result.deviceProperties.name and result.hardwareProperties.udid. Shape unproven until session 1.
+function Get-DeviceIdentity {
+    param([string]$DetailsJson)
+    $doc = $DetailsJson | ConvertFrom-Json
+    try { $name = [string]$doc.result.deviceProperties.name; $udid = [string]$doc.result.hardwareProperties.udid }
+    catch { throw "devicectl device info details has no result.deviceProperties.name or result.hardwareProperties.udid: $($_.Exception.Message)" }
+    Assert-DeviceIdentity $name $udid
+    return [pscustomobject]@{ Name = $name; Udid = $udid }
+}
+
+# The simulator's name and UDID from `simctl list devices --json`: devices.<runtime>[] with name and udid.
+function Get-SimulatorIdentity {
+    param([string]$ListJson, [string]$Udid)
+    $doc = $ListJson | ConvertFrom-Json
+    foreach ($runtime in $doc.devices.PSObject.Properties) {
+        foreach ($d in @($runtime.Value)) {
+            if ($null -ne $d -and [string]::Equals([string]$d.udid, $Udid, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Assert-DeviceIdentity ([string]$d.name) ([string]$d.udid)
+                return [pscustomobject]@{ Name = [string]$d.name; Udid = [string]$d.udid }
+            }
+        }
+    }
+    throw "simctl list devices has no simulator $Udid"
+}
+
+# The app's launch environment, by name: OS_ACTIVITY_DT_MODE so os_log is mirrored to the console and the
+# stderr pump stands aside, PerfProbe, and the level as the NAME Verbose, because BnLogLevel.fromName reads
+# no digits. At the default level BN_LOG_LEVEL is $null: absent from devicectl's JSON, removed from simctl's.
+function Get-DeviceLaunchEnv {
+    param([bool]$VerboseLevel)
+    $envVars = [ordered]@{ OS_ACTIVITY_DT_MODE = 'YES'; BN_LAUNCH_COMPONENT = $script:PerfComponent; BN_LOG_LEVEL = $null }
+    if ($VerboseLevel) { $envVars['BN_LOG_LEVEL'] = 'Verbose' }
+    return $envVars
+}
+
+# The command a capture runs: File, Args and Env, where an Env entry of $null is removed from the child.
+function Get-CaptureCommand {
+    param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
+    $childEnv = [ordered]@{}
+    if ($Transport -eq 'device') {
+        $set = [ordered]@{}
+        foreach ($k in $EnvVars.Keys) { if ($null -ne $EnvVars[$k]) { $set[$k] = [string]$EnvVars[$k] } }
+        $json = ConvertTo-Json -InputObject $set -Compress
+        $a = @('devicectl', 'device', 'process', 'launch', '--device', $Device, '--console', '--terminate-existing',
+            '--environment-variables', $json, $Bundle)
+    }
+    elseif ($Transport -eq 'simulator') {
+        foreach ($k in $EnvVars.Keys) { $childEnv["SIMCTL_CHILD_$k"] = $EnvVars[$k] }
+        $a = @('simctl', 'launch', '--console-pty', '--terminate-running-process', $Device, $Bundle)
+    }
+    else { throw "unknown transport '$Transport'" }
+    return [pscustomobject]@{ File = 'xcrun'; Args = [string[]]$a; Env = $childEnv }
+}
+
+# The device facts from a file of `key: value` lines, the form Format-DeviceFacts writes.
+function Read-DeviceFactsFile {
+    param([string]$Path)
+    $facts = @{ model = ''; ios = ''; signing = ''; charging = '' }
+    foreach ($l in @(Get-Content -LiteralPath $Path)) {
+        $m = [regex]::Match($l, '^\s*(model|ios|signing|charging)\s*:\s*(.*?)\s*$')
+        if ($m.Success) { $facts[$m.Groups[1].Value] = $m.Groups[2].Value }
+    }
+    return $facts
+}
+
+# ── Writes: every file goes through Write-RedactedLines ─────────────────────
+
+# $Ctx is { Name, Udid, OutDir, FactsFile }: the identity to redact, the output root that holds device.txt,
+# and the facts file, or empty to prompt.
+function Write-RedactedFile {
+    param([string]$Path, [string[]]$Lines, [object]$Ctx)
+    $red = Remove-DeviceIdentity @($Lines) $Ctx.Name $Ctx.Udid
+    if (-not (Test-DeviceIdentityFree $red $Ctx.Name $Ctx.Udid)) {
+        throw "refusing to write ${Path}: it still holds the device name or UDID after redaction"
+    }
+    $text = $(if ($red.Count -gt 0) { ($red -join "`n") + "`n" } else { '' })
+    [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# Records device.txt once per output directory, from -FactsFile or from the operator, validated first.
+function Confirm-DeviceFacts {
+    param([object]$Ctx)
+    $path = Join-Path $Ctx.OutDir 'device.txt'
+    if (Test-Path -LiteralPath $path) { return }
+    if ($Ctx.FactsFile) {
+        $f = Read-DeviceFactsFile $Ctx.FactsFile
+        $err = Get-DeviceFactsError $f.model $f.ios $f.signing $f.charging
+        if ($err) { throw "$($Ctx.FactsFile): $err" }
+    }
+    else {
+        $err = 'no answer'
+        for ($attempt = 1; $attempt -le 3 -and $err; $attempt++) {
+            $f = @{
+                model    = Read-Host 'iPhone model, as in Settings > General > About (for example iPhone 13)'
+                ios      = Read-Host 'iOS version (for example 17.2)'
+                signing  = Read-Host 'signing: free or paid'
+                charging = Read-Host 'charging or battery'
+            }
+            $err = Get-DeviceFactsError $f.model $f.ios $f.signing $f.charging
+            if ($err) { Write-Host "not recorded: $err" }
+        }
+        if ($err) { throw "device facts: $err" }
+    }
+    Write-RedactedFile $path (Format-DeviceFacts $f.model $f.ios $f.signing $f.charging) $Ctx
+}
+
+function Write-RedactedLines {
+    param([string]$Path, [string[]]$Lines, [object]$Ctx)
+    Confirm-DeviceFacts $Ctx
+    Write-RedactedFile $Path @($Lines) $Ctx
+}
+
+# ── The console buffer ──────────────────────────────────────────────────────
+
+# Each stream is read on its own task and its lines are assembled on their own, so a chunk of stdout and a
+# chunk of stderr cannot splice into one line. Only a line ended by LF enters the shared buffer; a tail
+# with no LF, half a mark when the capture is killed, never does.
+$script:ConsoleBufferSource = @'
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+
+public sealed class BnConsoleBuffer
+{
+    private readonly object _gate = new object();
+    private readonly StringBuilder _text = new StringBuilder();
+    private long _lines;
+    private readonly Task[] _pumps;
+
+    public BnConsoleBuffer(TextReader stdout, TextReader stderr)
+    {
+        _pumps = new[] { Pump(stdout), Pump(stderr) };
+    }
+
+    private async Task Pump(TextReader reader)
+    {
+        var buf = new char[4096];
+        var line = new StringBuilder();
+        try
+        {
+            int n;
+            while ((n = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false)) > 0)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    line.Append(buf[i]);
+                    if (buf[i] != '\n') continue;
+                    lock (_gate) { _text.Append(line); _lines++; }
+                    line.Clear();
+                }
+            }
+        }
+        catch (Exception) { }
+    }
+
+    public string Snapshot() { lock (_gate) return _text.ToString(); }
+
+    public long LineCount { get { lock (_gate) return _lines; } }
+
+    public bool WaitPumps(int milliseconds) { return Task.WaitAll(_pumps, milliseconds); }
+}
+'@
+
+function New-ConsoleBuffer {
+    param([System.IO.TextReader]$Stdout, [System.IO.TextReader]$Stderr)
+    if (-not ('BnConsoleBuffer' -as [type])) { Add-Type -TypeDefinition $script:ConsoleBufferSource -Language CSharp }
+    return [BnConsoleBuffer]::new($Stdout, $Stderr)
+}
+
+# ── Transport functions: unproven on a device until session 1 ───────────────
+
+# One bounded xcrun call; throws on a non-zero exit unless -AllowFail. Returns the output lines.
+function Invoke-Xcrun {
+    param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail)
+    $r = Invoke-BoundedProcess 'xcrun' $XcrunArgs $TimeoutSeconds
+    $lines = @(($r.Stdout + "`n" + $r.Stderr) -split "\r?\n" | Where-Object { $_ -ne '' })
+    if ($r.ExitCode -ne 0 -and -not $AllowFail) { throw "xcrun $($XcrunArgs -join ' ') failed with exit $($r.ExitCode)`n$($lines -join "`n")" }
+    return , $lines
+}
+
+# A devicectl query whose answer is the file --json-output writes; returns the JSON text.
+function Invoke-DevicectlJson {
+    param([string[]]$DevicectlArgs, [int]$TimeoutSeconds = 60)
+    $tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'bn-devicectl-' + [guid]::NewGuid().ToString('N') + '.json')
+    try {
+        Invoke-Xcrun (@('devicectl') + $DevicectlArgs + @('--json-output', $tmp)) $TimeoutSeconds | Out-Null
+        return [System.IO.File]::ReadAllText($tmp)
+    }
+    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }
+}
+
+function Get-TargetIdentity {
+    param([string]$Transport, [string]$Device)
+    if ($Transport -eq 'device') { return Get-DeviceIdentity (Invoke-DevicectlJson @('device', 'info', 'details', '--device', $Device)) }
+    $json = (Invoke-Xcrun @('simctl', 'list', 'devices', '--json') 30) -join "`n"
+    return Get-SimulatorIdentity $json $Device
+}
+
+# The pids of the bundle's running processes. Device: by install URL, see Get-AppPids. Simulator: the
+# app's launchd jobs with a pid, through perf-common.ps1's Select-RunningAppJobs. Plain pipeline output,
+# like Get-AppPids, so a caller wraps it as @(...).
+function Get-RunningAppPids {
+    param([string]$Transport, [string]$Device, [string]$Bundle)
+    if ($Transport -eq 'simulator') {
+        $jobs = Select-RunningAppJobs (Invoke-Xcrun @('simctl', 'spawn', $Device, 'launchctl', 'list') 30) $Bundle
+        foreach ($j in @($jobs)) { [int](($j.Trim() -split '\s+')[0]) }
+        return
+    }
+    $url = Get-AppUrl (Invoke-DevicectlJson @('device', 'info', 'apps', '--device', $Device, '--bundle-id', $Bundle)) $Bundle
+    if (-not $url) { throw "$Bundle is not installed on the device" }
+    Get-AppPids (Invoke-DevicectlJson @('device', 'info', 'processes', '--device', $Device)) $url
+}
+
+# Stops the bundle's app. On a device --terminate-existing stops only the bundle being launched, and the
+# capture's kill does not reach the app, so each pid under the app's container is terminated and the list
+# is read again until it is empty, for up to 10 s. Throws when the app is still running.
+function Stop-App {
+    param([string]$Transport, [string]$Device, [string]$Bundle)
+    if ($Transport -eq 'simulator') {
+        Invoke-Xcrun @('simctl', 'terminate', $Device, $Bundle) 15 -AllowFail | Out-Null
+        return
+    }
+    foreach ($p in @(Get-RunningAppPids $Transport $Device $Bundle)) {
+        Invoke-Xcrun @('devicectl', 'device', 'process', 'terminate', '--device', $Device, '--pid', "$p") 30 -AllowFail | Out-Null
+    }
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $left = @(Get-RunningAppPids $Transport $Device $Bundle)
+        if ($left.Count -eq 0) { return }
+        if ($clock.Elapsed.TotalSeconds -ge 10) { throw "$Bundle still running after terminate: pids $($left -join ', ')" }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+# Launches the app with its console attached and returns at once. Stdin is redirected and never written,
+# so the console cannot take the operator's answers to a prompt.
+function Start-ConsoleCapture {
+    param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
+    $cmd = Get-CaptureCommand $Transport $Device $Bundle $EnvVars
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $cmd.File
+    foreach ($a in $cmd.Args) { [void]$psi.ArgumentList.Add($a) }
+    foreach ($k in $cmd.Env.Keys) {
+        if ($null -eq $cmd.Env[$k]) { [void]$psi.Environment.Remove($k) }
+        else { $psi.Environment[$k] = [string]$cmd.Env[$k] }
+    }
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $true
+    $psi.UseShellExecute = $false
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $buffer = New-ConsoleBuffer $proc.StandardOutput $proc.StandardError
+    return [pscustomobject]@{ Process = $proc; Buffer = $buffer; Transport = $Transport; Device = $Device; Bundle = $Bundle }
+}
+
+# The capture's whole lines so far.
+function Read-ConsoleCapture {
+    param([object]$Cap)
+    return , [string[]]@(Get-ConsoleLines $Cap.Buffer.Snapshot())
+}
+
+# Polls the capture until $Test accepts its lines, within $Seconds; throws naming $What, also when the
+# capture process ends first, with the console's last lines.
+function Wait-ConsoleCapture {
+    param([object]$Cap, [scriptblock]$Test, [string]$What, [int]$Seconds)
+    return , (Wait-ForLines {
+            param($budget)
+            $exited = $Cap.Process.HasExited
+            if ($exited) { [void]$Cap.Buffer.WaitPumps(2000) }
+            $lines = Read-ConsoleCapture $Cap
+            if ($exited -and -not (& $Test $lines)) {
+                throw "the console capture ended with exit $($Cap.Process.ExitCode) before $What`n$((@($lines) | Select-Object -Last 20) -join "`n")"
+            }
+            return , $lines
+        } $Test $What $Seconds)
+}
+
+# Waits until no new line has arrived for $QuietSeconds, for at most $MaxSeconds. Returns whether it went quiet.
+function Wait-ConsoleQuiet {
+    param([object]$Cap, [int]$QuietSeconds, [int]$MaxSeconds)
+    $total = [System.Diagnostics.Stopwatch]::StartNew()
+    $quiet = [System.Diagnostics.Stopwatch]::StartNew()
+    $seen = $Cap.Buffer.LineCount
+    while ($total.Elapsed.TotalSeconds -lt $MaxSeconds) {
+        Start-Sleep -Milliseconds 250
+        $now = $Cap.Buffer.LineCount
+        if ($now -ne $seen) { $seen = $now; $quiet.Restart() }
+        elseif ($quiet.Elapsed.TotalSeconds -ge $QuietSeconds) { return $true }
+    }
+    return $false
+}
+
+# Kills the capture's process tree, lets the pumps drain what was written, then stops the app.
+function Stop-ConsoleCapture {
+    param([object]$Cap)
+    if ($null -eq $Cap) { return }
+    try { if (-not $Cap.Process.HasExited) { $Cap.Process.Kill($true) } } catch { }
+    try { [void]$Cap.Process.WaitForExit(10000) } catch { }
+    [void]$Cap.Buffer.WaitPumps(5000)
+    Stop-App $Cap.Transport $Cap.Device $Cap.Bundle
+}
+
+# ── Kinds ───────────────────────────────────────────────────────────────────
+
+function Invoke-BootRun {
+    param([string]$SideDir, [int]$RunNumber)
+    $path = Get-RunLogPath $SideDir 'boot' $RunNumber
+    Stop-App $script:Transport $script:Device $script:Bundle
+    $cap = $null
+    try {
+        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
+        $lines = Wait-ConsoleCapture $cap { param($l) Test-BootConsoleComplete $l } 'exactly one boot.start, then exactly one boot.content' 60
+        Write-RedactedLines $path $lines $script:Ctx
+        Write-Host "boot run $RunNumber -> $path"
+    }
+    finally { Stop-ConsoleCapture $cap }
+}
+
+function Invoke-ClickRun {
+    param([string]$SideDir, [int]$RunNumber)
+    $path = Get-RunLogPath $SideDir 'click' $RunNumber
+    $n = $script:Clicks
+    Stop-App $script:Transport $script:Device $script:Bundle
+    $cap = $null
+    try {
+        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
+        Write-Host "Tap `"Click`" $n times, waiting for the count to change each time"
+        [void](Wait-ConsoleCapture $cap { param($l) Test-DeviceClickComplete $l $n } `
+                "$n of each dispatch mark and the last click's frame.applied" ([math]::Max(120, 10 * $n)))
+        # Longer than the .NET marks' writer thread and console delay; a new line restarts it.
+        [void](Wait-ConsoleQuiet $cap 5 30)
+        $lines = Complete-ClickCapture (Read-ConsoleCapture $cap) $n $RunNumber
+        Write-RedactedLines $path $lines $script:Ctx
+        Write-Host "click run $RunNumber -> $path"
+    }
+    finally { Stop-ConsoleCapture $cap }
+}
+
+function Invoke-Q1 {
+    param([string]$OutDir, [string]$SideName)
+    $failures = New-Object System.Collections.Generic.List[string]
+    Stop-App $script:Transport $script:Device $script:Bundle
+    $cap = $null
+    try {
+        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $false)
+        if ($script:Q1Clicks -gt 0) {
+            Write-Host "Tap `"Click`" $($script:Q1Clicks) times, waiting for the count to change each time"
+            [void](Read-Host 'Press Enter when done')
+        }
+        [void](Wait-ConsoleQuiet $cap 20 60)
+        # Nothing at the default level marks that the app ran, so the control is that it is still running.
+        $running = @(Get-RunningAppPids $script:Transport $script:Device $script:Bundle)
+        $default = Read-ConsoleCapture $cap
+        Write-RedactedLines (Join-Path $OutDir "q1-$SideName-default.txt") $default $script:Ctx
+        if ($running.Count -eq 0) { $failures.Add("control failed: $($script:Bundle) was not running at the end of the default launch") }
+        foreach ($f in (Test-Q1DefaultConsole $default)) { $failures.Add($f) }
+        Stop-ConsoleCapture $cap
+        $cap = $null
+
+        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
+        $verbose = Read-ConsoleCapture $cap
+        try { $verbose = Wait-ConsoleCapture $cap { param($l) (Test-Q1Verbose $l).Count -eq 0 } 'boot.start, boot.content, frame.recv and frame.applied at Verbose' 60 }
+        catch { $failures.Add($_.Exception.Message); $verbose = Read-ConsoleCapture $cap }
+        Write-RedactedLines (Join-Path $OutDir "q1-$SideName-verbose.txt") $verbose $script:Ctx
+        foreach ($f in (Test-Q1Verbose $verbose)) { $failures.Add($f) }
+
+        if ($failures.Count -gt 0) {
+            $failures | Select-Object -First 20 | ForEach-Object { Write-Error $_ -ErrorAction Continue }
+            throw "q1 failed with $($failures.Count) violation(s)"
+        }
+        Write-Host 'q1 passed: quiet at the default level, all four boot marks at Verbose'
+    }
+    finally { Stop-ConsoleCapture $cap }
+}
+
+# ── Main: skipped when dot-sourced ──────────────────────────────────────────
+
+if ($MyInvocation.InvocationName -ne '.') {
+    try {
+        if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'pwsh 7 is required: the script uses ProcessStartInfo.ArgumentList and Process.Kill with a process tree' }
+        foreach ($required in 'Transport', 'Device', 'Side', 'Kind', 'Out') {
+            if (-not (Get-Variable $required -ValueOnly)) { throw "-$required is required" }
+        }
+        $Transport = $Transport.ToLowerInvariant()
+        $Kind = $Kind.ToLowerInvariant()
+        $Side = $Side.ToLowerInvariant()
+        $idErr = Test-SideId $Side $Bundle 'Bundle'
+        if ($idErr) { throw $idErr }
+        $script:Transport = $Transport; $script:Device = $Device; $script:Bundle = $Bundle
+        $script:Clicks = $Clicks; $script:Q1Clicks = $Q1Clicks; $script:Force = [bool]$Force
+        $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+        if ($FactsFile) {
+            $FactsFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FactsFile)
+            if (-not (Test-Path -LiteralPath $FactsFile)) { throw "-FactsFile $FactsFile does not exist" }
+        }
+
+        # The identity first: nothing is written before the collector knows what to redact.
+        $identity = Get-TargetIdentity $Transport $Device
+        $script:Ctx = [pscustomobject]@{ Name = $identity.Name; Udid = $identity.Udid; OutDir = $Out; FactsFile = $FactsFile }
+
+        $sideDir = Join-Path $Out $Side
+        if ($Kind -ne 'q1') {
+            foreach ($pair in @(@('Sdk', $Sdk), @('Commit', $Commit))) {
+                $err = Test-MetaValue $pair[0] $pair[1]
+                if ($err) { throw $err }
+            }
+            # meta.json is written by Initialize-SideDir, so its two values are checked here instead.
+            if (-not (Test-DeviceIdentityFree @($Sdk, $Commit) $identity.Name $identity.Udid)) { throw '-Sdk or -Commit holds the device name or UDID' }
+            $sideDir = Initialize-SideDir $sideDir $Kind (Get-RunList $Runs $Run) ([bool]$Force) ($Run -lt 0) $Sdk $Commit
+        }
+        else { New-Item -ItemType Directory -Force -Path $Out | Out-Null }
+
+        # The facts are typed in at the start, not after the first run.
+        Confirm-DeviceFacts $script:Ctx
+        $runList = Get-RunList $Runs $Run
+        switch ($Kind) {
+            'boot'  { foreach ($r in $runList) { Invoke-BootRun $sideDir $r } }
+            'click' { foreach ($r in $runList) { Invoke-ClickRun $sideDir $r } }
+            'q1'    { Invoke-Q1 $Out $Side }
+        }
+    }
+    catch {
+        [Console]::Error.WriteLine("ios-device-collect: $($_.Exception.Message)")
+        exit 1
+    }
+}

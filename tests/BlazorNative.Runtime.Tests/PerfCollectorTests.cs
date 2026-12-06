@@ -1045,4 +1045,251 @@ public sealed class PerfCollectorTests
         foreach ((JsonElement _, string? error) in thrown)
             Assert.False(string.IsNullOrEmpty(error), "an empty or one-character identity must throw");
     }
+
+    // ── 19.7: the iPhone console collector, ios-device-collect.ps1 ─────────────────────────────────
+    private static string ClickCapture => Path.Combine(
+        BnRepo.Root(), "tests", "BlazorNative.Runtime.Tests", "TestData", "ios-device-click-capture.txt");
+
+    /// <summary>The canned capture's lines, read the way C# reads them, CRLF or LF.</summary>
+    private static string[] CaptureLines() => File.ReadAllLines(ClickCapture);
+
+    /// <summary>Writes LF-terminated lines to a temp file the probe reads; the caller deletes it.</summary>
+    private static string TempCapture(IEnumerable<string> lines)
+    {
+        string file = Path.Combine(Path.GetTempPath(), "bn-device-capture-" + Guid.NewGuid().ToString("N") + ".txt");
+        File.WriteAllText(file, string.Join("\n", lines) + "\n");
+        return file;
+    }
+
+    /// <summary>A probe call that loads a capture file through Get-ConsoleLines and runs <paramref name="function"/> on it.</summary>
+    private static Call OnCapture(string file, string function, string args) =>
+        new("Invoke-Command", Block($"{function} @(Get-ConsoleLines (Get-Content -Raw -LiteralPath '{file}')) {args}"));
+
+    private const string LatePost = "BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=35 t=21500000000 id=3";
+    private const string LateEnter = "[BN|V|perf] BNPERF dispatch.enter seq=21 t=21500400000 id=3";
+    private const string LateHandler = "[BN|V|perf] BNPERF dispatch.handler seq=22 t=21500900000 id=3";
+
+    // Review Focus 2: a stray or double tap is refused with the rerun command, never truncated or paired.
+    [Fact]
+    public async Task DeviceClickReplay_AcceptsExactTaps_AndRefusesAnExtraOrMissingTap()
+    {
+        string[] lines = CaptureLines();
+        int lastHandler = Array.FindLastIndex(lines, l => l.Contains("BNPERF dispatch.handler ", StringComparison.Ordinal));
+        string extra = TempCapture([.. lines, LatePost, LateEnter, LateHandler]);
+        string draining = TempCapture(lines.Where((_, i) => i != lastHandler));
+        // The late tap: one capture read twice, before and after an 11th post arrived in the quiet window.
+        string firstSnapshot = TempCapture(lines);
+        string secondSnapshot = TempCapture([.. lines, LatePost]);
+        try
+        {
+            (JsonElement Value, string? Error)[] r = await RunCatchingAsync("ios-device",
+                OnCapture(ClickCapture, "Complete-ClickCapture", "10 4"),
+                OnCapture(extra, "Complete-ClickCapture", "10 4"),
+                OnCapture(draining, "Complete-ClickCapture", "10 4"),
+                OnCapture(firstSnapshot, "Complete-ClickCapture", "10 2"),
+                OnCapture(secondSnapshot, "Complete-ClickCapture", "10 2"));
+
+            Assert.Null(r[0].Error);
+            Assert.Equal(lines.Where(l => l.Length > 0).ToArray(), Strings(r[0].Value));
+            Assert.Equal("click capture: 11 dispatch.post marks for 10 clicks; rerun this block with -Run 4 -Force", r[1].Error);
+            Assert.Equal("click capture: 9 dispatch.handler marks for 10 clicks; rerun this block with -Run 4 -Force", r[2].Error);
+            Assert.Null(r[3].Error);
+            Assert.Equal("click capture: 11 dispatch.post marks for 10 clicks; rerun this block with -Run 2 -Force", r[4].Error);
+        }
+        finally
+        {
+            foreach (string f in new[] { extra, draining, firstSnapshot, secondSnapshot }) File.Delete(f);
+        }
+    }
+
+    // The last click's frame.applied is stamped after its dispatch.handler, so a block whose last frame is
+    // still in flight is not complete, even with every dispatch mark present.
+    [Fact]
+    public async Task DeviceClickComplete_WaitsForTheLastClicksFrame()
+    {
+        string[] lines = CaptureLines();
+        int lastApplied = Array.FindLastIndex(lines, l => l.Contains("BNPERF frame.applied ", StringComparison.Ordinal));
+        int lastHandler = Array.FindLastIndex(lines, l => l.Contains("BNPERF dispatch.handler ", StringComparison.Ordinal));
+        string noFrame = TempCapture(lines.Where((_, i) => i != lastApplied));
+        string noHandler = TempCapture(lines.Where((_, i) => i != lastHandler));
+        try
+        {
+            JsonElement[] r = await RunAsync("ios-device",
+                OnCapture(ClickCapture, "Test-DeviceClickComplete", "10"),
+                OnCapture(noFrame, "Test-DeviceClickComplete", "10"),
+                OnCapture(noHandler, "Test-DeviceClickComplete", "10"),
+                OnCapture(ClickCapture, "Test-DeviceClickComplete", "9"));
+
+            Assert.True(r[0].GetBoolean());
+            Assert.False(r[1].GetBoolean());
+            Assert.False(r[2].GetBoolean());
+            Assert.False(r[3].GetBoolean());
+        }
+        finally
+        {
+            File.Delete(noFrame);
+            File.Delete(noHandler);
+        }
+    }
+
+    // devicectl's JSON shapes, as its help describes them; their first run against a real device is session 1.
+    private const string ContainerHead = "file:///private/var/containers/Bundle/Application/0A0A0A0A-1111-4111-8111-111111111111/BnHost.app/";
+    private const string ContainerV015 = "file:///private/var/containers/Bundle/Application/0B0B0B0B-2222-4222-8222-222222222222/BnHost.app/";
+
+    private static int[] Ints(JsonElement e) => e.ValueKind switch
+    {
+        JsonValueKind.Null => [],
+        JsonValueKind.Number => [e.GetInt32()],
+        JsonValueKind.Array => [.. e.EnumerateArray().Select(x => x.GetInt32())],
+        _ => throw new InvalidOperationException($"not an int list: {e}"),
+    };
+
+    // Both sides' executables are named BnHost, so only the container URL tells them apart.
+    [Fact]
+    public async Task DeviceAppPids_MatchOnlyTheBundlesContainer()
+    {
+        string processes = JsonSerializer.Serialize(new
+        {
+            result = new
+            {
+                runningProcesses = new object[]
+                {
+                    new { executable = "file:///usr/libexec/backboardd", processIdentifier = 60 },
+                    new { executable = ContainerHead + "BnHost", processIdentifier = 412 },
+                    new { executable = ContainerV015 + "BnHost", processIdentifier = 518 },
+                    new { executable = "file:///private/var/containers/Bundle/Application/0A0A0A0A-1111-4111-8111-111111111111/BnHost.app.bak/BnHost", processIdentifier = 77 },
+                },
+            },
+        });
+        string apps = JsonSerializer.Serialize(new
+        {
+            result = new
+            {
+                apps = new object[]
+                {
+                    new { bundleIdentifier = "io.blazornative.bnhost.v015", url = ContainerV015 },
+                    new { bundleIdentifier = "io.blazornative.bnhost", url = ContainerHead },
+                },
+            },
+        });
+
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Get-AppPids", processes, ContainerHead),
+            new Call("Get-AppPids", processes, ContainerV015),
+            // Without the trailing slash, the app's own directory still bounds the match.
+            new Call("Get-AppPids", processes, ContainerHead.TrimEnd('/')),
+            new Call("Get-AppPids", processes, "file:///private/var/containers/Bundle/Application/0C0C0C0C/BnHost.app/"),
+            new Call("Invoke-Command", Block("@(Get-AppPids '{\"result\":{\"runningProcesses\":[]}}' 'file:///x/BnHost.app/').Count")),
+            new Call("Get-AppUrl", apps, "io.blazornative.bnhost"),
+            new Call("Get-AppUrl", apps, "io.blazornative.bnhost.v015"),
+            new Call("Get-AppUrl", apps, "io.blazornative.other"));
+
+        Assert.Equal([412], Ints(r[0]));
+        Assert.Equal([518], Ints(r[1]));
+        Assert.Equal([412], Ints(r[2]));
+        Assert.Empty(Ints(r[3]));
+        Assert.Equal(0, r[4].GetInt32());
+        Assert.Equal(ContainerHead, r[5].GetString());
+        Assert.Equal(ContainerV015, r[6].GetString());
+        Assert.Equal(JsonValueKind.Null, r[7].ValueKind);
+    }
+
+    // Every file the collector writes goes through Write-RedactedLines: the identity is removed, a file that
+    // still holds it is refused, and the first write records the device facts.
+    [Fact]
+    public async Task DeviceWrite_RedactsEveryLine_RefusesALeak_AndRecordsTheFactsOnce()
+    {
+        const string name = "Test Phone (2)";
+        const string udid = "00008110-000000000000001E";
+        string root = Path.Combine(Path.GetTempPath(), "bn-device-write-" + Guid.NewGuid().ToString("N"));
+        string good = Path.Combine(root, "good");
+        string bad = Path.Combine(root, "bad");
+        Directory.CreateDirectory(Path.Combine(good, "head"));
+        Directory.CreateDirectory(bad);
+        string facts = Path.Combine(root, "facts.txt");
+        string badFacts = Path.Combine(root, "bad-facts.txt");
+        File.WriteAllText(facts, "model: iPhone 13\nios: 17.2\nsigning: free\ncharging: battery\n");
+        File.WriteAllText(badFacts, "model: iPhone 13\nios: 16.1\nsigning: free\ncharging: battery\n");
+        string boot = Path.Combine(good, "head", "boot-0.log");
+        string leak = Path.Combine(good, "head", "boot-1.log");
+        string q1 = Path.Combine(good, "q1-head-default.txt");
+        string badQ1 = Path.Combine(bad, "q1-head-default.txt");
+        try
+        {
+            (JsonElement Value, string? Error)[] r = await RunCatchingAsync("ios-device",
+                new Call("Write-RedactedLines", boot,
+                    Arr("launched on Test Phone (2)", "udid 00008110-000000000000001e here", "BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5"),
+                    new { Name = name, Udid = udid, OutDir = good, FactsFile = facts }),
+                // device.txt exists now, so the facts are not read again, even from a file that would fail.
+                new Call("Write-RedactedLines", q1, Arr("quiet"), new { Name = name, Udid = udid, OutDir = good, FactsFile = badFacts }),
+                // "XXaa" redacts to "X<device-name>a", which still reads "Xa" once the placeholder is removed.
+                new Call("Write-RedactedLines", leak, Arr("XXaa"), new { Name = "Xa", Udid = udid, OutDir = good, FactsFile = facts }),
+                new Call("Write-RedactedLines", badQ1, Arr("quiet"), new { Name = name, Udid = udid, OutDir = bad, FactsFile = badFacts }));
+
+            Assert.Null(r[0].Error);
+            Assert.Equal(["launched on <device-name>", "udid <udid> here", "BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5"], File.ReadAllLines(boot));
+            Assert.Equal(["model: iPhone 13", "ios: 17.2", "signing: free", "charging: battery"], File.ReadAllLines(Path.Combine(good, "device.txt")));
+            Assert.Null(r[1].Error);
+            Assert.Equal(["quiet"], File.ReadAllLines(q1));
+            Assert.Contains("still holds the device name or UDID", r[2].Error);
+            Assert.False(File.Exists(leak));
+            Assert.Contains("below 17", r[3].Error);
+            Assert.False(File.Exists(badQ1));
+            Assert.False(File.Exists(Path.Combine(bad, "device.txt")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // The launch environment by transport: the level is the name Verbose, never a digit, and the default
+    // level leaves BN_LOG_LEVEL out: from devicectl's JSON, and removed from simctl's inherited environment.
+    [Fact]
+    public async Task DeviceLaunch_PassesTheEnvironmentByName_AndLeavesTheLevelOutAtDefault()
+    {
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block("Get-CaptureCommand device D1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true)")),
+            new Call("Invoke-Command", Block("Get-CaptureCommand device D1 io.blazornative.bnhost (Get-DeviceLaunchEnv $false)")),
+            new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $true)")),
+            new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $false)")));
+
+        string[] DeviceArgs(JsonElement c) => Strings(c.GetProperty("Args"));
+        Dictionary<string, string?> EnvJson(JsonElement c) =>
+            JsonSerializer.Deserialize<Dictionary<string, string?>>(DeviceArgs(c)[9])!;
+
+        string[] verboseArgs = DeviceArgs(r[0]);
+        Assert.Equal("xcrun", r[0].GetProperty("File").GetString());
+        Assert.Equal(["devicectl", "device", "process", "launch", "--device", "D1", "--console", "--terminate-existing", "--environment-variables"], verboseArgs[..9]);
+        Assert.Equal("io.blazornative.bnhost", verboseArgs[10]);
+        Assert.Equal(11, verboseArgs.Length);
+        Assert.Equal(new Dictionary<string, string?> { ["OS_ACTIVITY_DT_MODE"] = "YES", ["BN_LAUNCH_COMPONENT"] = "PerfProbe", ["BN_LOG_LEVEL"] = "Verbose" }, EnvJson(r[0]));
+        Assert.Equal(new Dictionary<string, string?> { ["OS_ACTIVITY_DT_MODE"] = "YES", ["BN_LAUNCH_COMPONENT"] = "PerfProbe" }, EnvJson(r[1]));
+
+        Assert.Equal(["simctl", "launch", "--console-pty", "--terminate-running-process", "S1", "io.blazornative.bnhost.v015"], DeviceArgs(r[2]));
+        Assert.Equal("Verbose", r[2].GetProperty("Env").GetProperty("SIMCTL_CHILD_BN_LOG_LEVEL").GetString());
+        Assert.Equal("YES", r[2].GetProperty("Env").GetProperty("SIMCTL_CHILD_OS_ACTIVITY_DT_MODE").GetString());
+        Assert.Equal("PerfProbe", r[2].GetProperty("Env").GetProperty("SIMCTL_CHILD_BN_LAUNCH_COMPONENT").GetString());
+        // A null entry is removed from the child's environment, so a level in the collector's own cannot leak in.
+        Assert.Equal(JsonValueKind.Null, r[3].GetProperty("Env").GetProperty("SIMCTL_CHILD_BN_LOG_LEVEL").ValueKind);
+    }
+
+    // Review Focus 1 at the capture: each stream's lines are assembled on their own, so a stdout chunk and a
+    // stderr chunk cannot splice into one line, and an unterminated tail never reaches the buffer.
+    [Fact]
+    public async Task ConsoleBuffer_KeepsEachStreamsLinesWhole_AndDropsTheTails()
+    {
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(
+                "$b = New-ConsoleBuffer ([IO.StringReader]::new(\"one`ntwo`r`nhal\")) ([IO.StringReader]::new(\"err`nBNPERF dispatch.po\")); " +
+                "if (-not $b.WaitPumps(5000)) { throw 'the pumps did not finish' }; " +
+                "[pscustomobject]@{ Text = $b.Snapshot(); Count = $b.LineCount; Lines = @(Get-ConsoleLines $b.Snapshot()) }")));
+
+        Assert.Equal(3, r[0].GetProperty("Count").GetInt32());
+        Assert.Equal(["err", "one", "two"], Strings(r[0].GetProperty("Lines")).Order(StringComparer.Ordinal).ToArray());
+        string text = r[0].GetProperty("Text").GetString()!;
+        Assert.DoesNotContain("hal", text);
+        Assert.DoesNotContain("dispatch.po", text);
+        Assert.EndsWith("\n", text);
+    }
 }
