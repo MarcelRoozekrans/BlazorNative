@@ -89,6 +89,17 @@ enum BnStderrPump {
     /// [BnLog] at warn and swallowed.
     @discardableResult
     static func install() -> Bool {
+        // OS_ACTIVITY_DT_MODE asks the OS to mirror os_log to fd 2 for a device
+        // console. Installing the pump would point fd 2 at our own pipe and swallow
+        // that mirror, so stand aside. Checked before the lock and before
+        // installedFlag, so isInstalled stays false.
+        if getenv("OS_ACTIVITY_DT_MODE") != nil {
+            BnLog.info("native", "stderr pump: standing aside — OS_ACTIVITY_DT_MODE is "
+                + "set, so os_log is mirrored to fd 2 and the pump would capture it",
+                privacy: .safe)
+            return false
+        }
+
         lock.lock()
         if installedFlag { lock.unlock(); return false }
         // Set BEFORE the syscalls: a partial install must not leave the guard open
