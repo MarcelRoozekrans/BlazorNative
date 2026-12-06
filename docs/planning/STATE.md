@@ -1,12 +1,12 @@
 # Session State
 
-**Last session:** 2026-12-05
+**Last session:** 2026-12-06
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
 **Phase:** 19.7, real-iPhone session, `[status: pending]`. Its design is approved (2026-12-05) and its plan is written (2026-12-05), not executed. 19.8 is complete (2026-12-04). 19.9, the 1.0 decision, is pending and waits on 19.7 and release *N+1*.
 
 ## Current Position
 
-- **19.7 design approved, 2026-12-05.** Spec: `docs/superpowers/specs/2026-12-05-phase-19.7-design.md`, on branch `docs/19.7-design` (cut from `main`, no PR yet). Rulings from the brainstorm, all recorded in the spec:
+- **19.7 design approved, 2026-12-05.** Spec: `docs/superpowers/specs/2026-12-05-phase-19.7-design.md`, merged to `main` with the plan in PR #784 as `e518e2c3` on 2026-12-06. CodeRabbit's nine findings on the plan were fixed in the PR; its stale review was dismissed and the PR admin-merged on the owner's decision. Rulings from the brainstorm, all recorded in the spec:
   - The owner has no Mac and no paid Apple Developer Program membership. Signing cannot be skipped.
   - **The external maintainer who ran the September 2026 device test runs 19.7** on their own Mac and iPhone, in two 90-minute sessions (P3, then perf).
   - **P3 bar (owner):** MET from that run if all five items have evidence on the named HEAD and the owner signs off the record. September's run alone still does not count.
@@ -39,7 +39,7 @@
 
 ## Recommended Next Step
 
-1. **Next: execute 19.7 Part 1.** Plan: `docs/superpowers/plans/2026-12-05-phase-19.7-real-iphone-session.md` (on `docs/19.7-design`). Tasks 1 to 9 build the prep kit on `feat/19.7-device-kit`, cut from `main` after the docs PR merges; Task 10 waits for the maintainer's sessions; Task 11 writes the record. Execution is subagent-driven. Note: PR #783 (`docs/19.8-release-n`) also edits STATE.md; whichever merges second resolves a trivial conflict.
+1. **Next: execute 19.7 Part 1.** Plan: `docs/superpowers/plans/2026-12-05-phase-19.7-real-iphone-session.md` (on `main`). Run `start-next-phase`: 19.7 is pending with a design and a plan, so it is set active, then `list-phase-assumptions`, then subagent-driven execution of Tasks 1 to 9 on branch `feat/19.7-device-kit` (already cut from `main` at `e518e2c3`; this STATE commit is on it). Tasks 3, 4, 8 and the end of 9 have controller-run push/dispatch steps; Task 10 waits for the maintainer's sessions; Task 11 writes the record. Execution is subagent-driven. Note: PR #783 (`docs/19.8-release-n`) also edits STATE.md; whichever merges second resolves a trivial conflict.
 2. 19.9 follows once 19.7 is done and release *N+1* has shipped.
 3. **Standing rules:**
    - No Claude signature, `Co-Authored-By` trailer or session link.
