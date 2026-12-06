@@ -4156,7 +4156,8 @@ the app's handler through a forwarding hook.
 **HelpWanted:** no
 
 #### Phase 19.7: Real-iPhone session [status: active]
-**Goal:** With a signed device build, the owner runs P3's five acceptance items (APNs and universal links dropped, owner, 2026-11-22) and the iOS real-device perf pass on a real iPhone; record both and fix or file every finding.
+**Goal:** With a signed device build, an external maintainer runs P3's five acceptance items (APNs and universal links dropped, owner, 2026-11-22) and the iOS real-device perf pass on a real iPhone; record both and fix or file every finding.
+*Corrected 2026-12-05 (19.7 design):* The owner has no Mac and no paid Apple Developer membership. The external maintainer who ran the September 2026 device test runs 19.7 on their own Mac and iPhone. P3 is MET from that run when all five items have evidence on the named HEAD and the owner signs off the record; the September run alone does not count. There are two sessions of 90 minutes.
 **Design:** `docs/superpowers/specs/2026-12-05-phase-19.7-design.md`
 **Plan:** `docs/superpowers/plans/2026-12-05-phase-19.7-real-iphone-session.md`
 **Surface:** Infra

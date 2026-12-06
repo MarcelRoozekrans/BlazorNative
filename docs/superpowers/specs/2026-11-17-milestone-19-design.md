@@ -59,13 +59,14 @@ thread, fault classification, thread hops), which is where latency would move if
    report must say so and not attribute a runtime-caused delta to framework code.
 4. **All nine carried-over issues are in scope**: #575, #621, #600, #593, #711, #582, #716, #717,
    #562.
-5. **P3 is worked inside M19**: a phase where the owner runs P3's five acceptance items on a real
+5. **P3 is worked inside M19**: a phase where the owner runs *(Corrected 2026-12-05 (19.7 design), see the note under 6)* P3's five acceptance items on a real
    iPhone. The iOS real-device perf numbers come from that same session.
    *(Seven items when this design was approved. The owner dropped APNs and universal links on
    2026-11-22, because neither feature is built; see the 1.0 criteria file, §6.)*
-6. **The owner runs the iPhone session and has the Apple Developer account ready.** 19.7 delivers a
+6. **The owner runs *(Corrected 2026-12-05 (19.7 design), see the note below)* the iPhone session and has the Apple Developer account ready.** 19.7 delivers a
    signing and staging script plus a step-by-step session checklist. The session is scheduled as
    soon as 19.2's timing marks land. The plan targets "1.0.0 published" as the expected outcome.
+   *Corrected 2026-12-05 (19.7 design):* The owner has no Mac and no paid Apple Developer membership. The external maintainer who ran the September 2026 device test runs 19.7 on their own Mac and iPhone. P3 is MET from that run when all five items have evidence on the named HEAD and the owner signs off the record; the September run alone does not count. There are two sessions of 90 minutes.
 
 ## Goals, non-goals, anti-goals
 
@@ -176,6 +177,7 @@ release cycle passes before 19.9. 19.9 goes last.
 
 - **A real iPhone and an Apple Developer account for signing** (P3, 19.7). The owner has both and runs the session; the
   session is scheduled once 19.2 lands. CI has no attached iPhone.
+  *Corrected 2026-12-05 (19.7 design):* The owner has no Mac and no paid Apple Developer membership. The external maintainer who ran the September 2026 device test runs 19.7 on their own Mac and iPhone. P3 is MET from that run when all five items have evidence on the named HEAD and the owner signs off the record; the September run alone does not count. There are two sessions of 90 minutes.
 - **An Android phone** for the real-device perf pass, also the owner's.
 - **Device lanes run on PRs against `main` and on `workflow_dispatch`**, one run at a time per ref (`ios.yml` cancels in
   progress). Collecting 20+ runs per side per metric costs lane time; the harness must batch runs
@@ -194,7 +196,7 @@ release cycle passes before 19.9. 19.9 goes last.
 | `v0.15.0` no longer builds on current runners | No comparison at all | 19.2 builds the backport branch first; if it cannot be built, stop and ask the owner for another release rather than silently swapping it. |
 | .NET 10 to 11 confounds the comparison | A runtime delta blamed on framework code | The report separates cold boot (runtime-dominated) from dispatch and frame-apply, and names the SDK of each side. Where it matters, one extra run of HEAD's code on .NET 10 is the builder's call. |
 | Timing marks change what they measure, or leak at `Warn` | Wrong numbers, or Q1 falsified | Marks are a timestamp plus a log call behind the gate; the paired Warn/Verbose check is a DoD item. |
-| The iPhone session slips or finds a blocker | 1.0 cannot be cut in M19 | The owner runs it once 19.2 lands; if it cannot happen or a finding blocks, 19.9 records P3 as the open blocker, which is still a valid M19 outcome. |
+| The iPhone session slips or finds a blocker | 1.0 cannot be cut in M19 | The owner runs it once 19.2 lands; if it cannot happen or a finding blocks, 19.9 records P3 as the open blocker, which is still a valid M19 outcome. *Corrected 2026-12-05 (19.7 design):* The owner has no Mac and no paid Apple Developer membership. The external maintainer who ran the September 2026 device test runs 19.7 on their own Mac and iPhone. P3 is MET from that run when all five items have evidence on the named HEAD and the owner signs off the record; the September run alone does not count. There are two sessions of 90 minutes. |
 | 19.1 finds new blockers | M19 grows | New blockers are added to the criteria file in 19.1; the owner decides whether each is fixed in M19 (a new phase) or left listed. |
 | #717 / #562 are large bookkeeping | 19.6 balloons | The DoD allows an owner-accepted remainder written on the issue. |
 
