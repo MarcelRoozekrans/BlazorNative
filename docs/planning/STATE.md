@@ -2,7 +2,34 @@
 
 **Last session:** 2026-12-06
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
-**Phase:** 19.7, real-iPhone session, `[status: pending]`. Its design is approved (2026-12-05) and its plan is written (2026-12-05), not executed. 19.8 is complete (2026-12-04). 19.9, the 1.0 decision, is pending and waits on 19.7 and release *N+1*.
+**Phase:** 19.7, real-iPhone session, `[status: active]` since 2026-12-06. Part 1 (Tasks 1 to 9) is implemented and in its final fix loop. Tasks 10 and 11 wait on the maintainer's sessions. 19.8 is complete (2026-12-04). 19.9, the 1.0 decision, is pending and waits on 19.7 and release *N+1*.
+
+## Handoff 2026-12-06: finish 19.7 Part 1
+
+- **Branch:** `feat/19.7-device-kit` at `c0bcf415`, draft PR #785. The local worktree branch is named `feat/19.7-device-kit-wt` because another idle worktree holds the name, so push with `git push origin HEAD:feat/19.7-device-kit`.
+- **SDD ledger:** `.superpowers/sdd/2026-12-05-phase-19.7-real-iphone-session/progress.md`, in the `bridge-cse_01RwoARguk9MRsFq94qttLjs` worktree. It is git-ignored, so read it by absolute path. Fix rounds are in `final-fix-report.md` and the findings in `final-findings.md`. Every `Ruling:` line in the ledger must be reported to the owner at the end.
+- **Done:**
+  - Tasks 1 to 9, each task-reviewed.
+  - The final whole-branch review, then fix rounds 1 to 5 covering findings 1 to 20 and the residuals.
+  - The backport `perf/v0.15.0-marks` is at `2f95489e`.
+  - `build-ios-device` is green for both sides. First proven in run 47640338434.
+  - The .NET count is 3384, with the README twin.
+  - The record `docs/plans/2026-12-06-phase-19.7-record.md` holds the pin-red table: 121 mutants.
+  - Filed #786: `AGENTS.md` states a stale count.
+- **Open, in order:**
+  1. **Windows `build-test`.** ci.yml run 47674904786 on `c0bcf415`: `SimulatorStart_PassesTheEnvironment_KeepsThePid_AndCleansUp` fails on Windows only, with "Collections differ at pos 0", on both TFMs. Read the full message with `gh run view 47674904786 --log-failed`, fix the root cause and keep the test unskipped. The other two Windows failures are fixed.
+  2. **Finding 21, the simulator dry run.** perf.yml `device-kit-dryrun` has failed on every dispatch, most recently run 47668707340, each time with a simctl call timing out after a launch. The scratch diagnostic, run 47674339222 on branch `scratch/19.7-sim-diag`, settled the cause:
+     - With `OS_ACTIVITY_DT_MODE=YES` and `BN_LOG_LEVEL=Verbose`, `simctl spawn launchctl list` takes 14 s and `simctl terminate` takes 26 s.
+     - Plain and DT-mode-only launches take about 1 s.
+     - The `--stdout/--stderr` files do fill: 25 KB of stderr.
+     - The fix is generous simulator bounds, such as 90 s for terminate and launchctl and a matching capture budget, with pins.
+  3. **Re-dispatch and record.** Re-dispatch `perf.yml` with `ios_device_kit=true` until all four jobs pass. Then do Task 8 Step 4: commit `layout.png`, `scroll.png` and `image.png` from artifact `device-kit-dryrun` under `docs/assets/ios-device-kit/`, and add the dry run's `summary.md` to the record.
+  4. **Review the fixes.** Run a scoped re-review of rounds 5 and 21, on Opus.
+  5. **Clean up the scratch work.** Delete branch `scratch/19.7-sim-diag` and the worktrees `/tmp/bn-simdiag` and `/tmp/bn-backport`.
+  6. **Hand the PR over.** Mark PR #785 ready when every check is green, then let CodeRabbit review it. Phase 19.7 stays `active`: Tasks 10 and 11 remain.
+- **Lessons:**
+  - Watch the PR's own ci.yml, not only the dispatched perf.yml. Windows `build-test` was red from `7655560e` to `c0bcf415` unnoticed.
+  - PowerShell variable names are case-insensitive, so dot-sourcing the collector inside a function rebinds same-named locals.
 
 ## Current Position
 
