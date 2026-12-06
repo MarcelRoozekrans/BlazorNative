@@ -225,7 +225,11 @@ attached: in the CI dry run every simctl call hung after a capture through `simc
 end is its pid leaving the launchd job list, once that pid has been seen there; a crash then fails the run as
 `the app, pid <n>, exited before ...`, exit 1, and is not retried as a refused block. Each launchd poll is
 bounded by what is left of the wait, and a poll that fails or times out is treated as unknown: the wait goes
-on to its own deadline. That poll takes no `ps` snapshot, since its error is dropped. A `simctl` or
+on to its own deadline. That poll takes no `ps` snapshot, since its error is dropped. simctl answers slowly
+while a Verbose app floods the log: CI run 47674339222 measured `launchctl list` at 14 s and `simctl
+terminate` at 26 s, against 1 s each after a plain launch. So on a simulator every simctl call is bounded at
+90 s and every wait that polls through one, the stop's confirmation and the boot, click and q1 marks, at
+180 s. A device keeps its bounds. `Get-TransportBounds` names them all. A `simctl` or
 `devicectl` call that times out appends the matching `ps` lines, for simctl, devicectl, the app and
 CoreSimulator, to its error, each cut to pid, ppid, state, elapsed time and a name from a fixed list (xcrun,
 simctl, devicectl, BnHost, launchd_sim, CoreSimulatorService) or `<other>`, so no text of the command, such as
@@ -245,7 +249,8 @@ against an iPhone yet, so none of it is proven until session 1 has run it.
 
 Kinds, one per call:
 
-- `boot` launches PerfProbe at Verbose and waits 60 s for exactly one `boot.start` and one `boot.content`.
+- `boot` launches PerfProbe at Verbose and waits 60 s, 180 s on a simulator, for exactly one `boot.start` and
+  one `boot.content`.
 - `click` launches PerfProbe at Verbose and asks the operator to tap `Click` `-Clicks` times. A block is
   accepted once every dispatch mark and the last click's `frame.applied` have arrived and a 5 s quiet window
   has passed. Any surplus or missing mark refuses the block; nothing is truncated or paired.

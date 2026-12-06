@@ -2131,7 +2131,9 @@ public sealed class PerfCollectorTests
             new Call("Invoke-Command", Block(WaitCase("'run', 'fail', 'fail', 'gone'", 20))),
             new Call("Invoke-Command", Block(WaitCase("'run', 'fail'", 2))),
             new Call("Invoke-Command", Block("Get-SimulatorAppState 7 @(7) $false $true")),
-            new Call("Invoke-Command", Block("Get-SimulatorAppState 7 @() $true $true")));
+            new Call("Invoke-Command", Block("Get-SimulatorAppState 7 @() $true $true")),
+            // Round 6: a long wait's poll is capped at the simulator's 90 s Query bound.
+            new Call("Invoke-Command", Block(WaitCase("'run', 'gone'", 200))));
 
         // Seen running, then gone: the tails are stopped and the wait fails as an exit, with the console's lines.
         Assert.Equal("the app, pid 7, exited before the marks\napp said hi", r[2].GetProperty("Error").GetString());
@@ -2165,6 +2167,88 @@ public sealed class PerfCollectorTests
         // The pure decision: a failed poll is unknown whatever the pids and the seen flag say.
         Assert.Equal("unknown", r[6].GetString());
         Assert.Equal("unknown", r[7].GetString());
+        // Round 6, finding 21: in a 200 s wait each poll may take up to 90 s, not 30, since a launchctl call took
+        // 14 s while a Verbose app flooded the log.
+        Assert.Equal(90, r[8].GetProperty("Timeouts").EnumerateArray().Max(t => t.GetInt32()));
+    }
+
+    // Round 6, finding 21: simctl answers slowly while a Verbose app floods the log. CI run 47674339222 measured
+    // launchctl list at 14 s and terminate at 26 s, so every simulator call is bounded at 90 s and every wait
+    // that polls through one at 180 s, two whole polls. A device keeps its bounds. Each call site is checked
+    // through the real function with xcrun or the capture stubbed, so a site that keeps its old literal reds.
+    [Fact]
+    public async Task SimulatorBounds_OutlastTheMeasuredSlowSimctl_AndTheDeviceKeepsItsOwn()
+    {
+        // Records each xcrun call as "<tool> <verb> <bound>": a launch prints a pid, a device list throws.
+        const string Xcrun = """
+            $global:Xc = New-Object System.Collections.Generic.List[string]
+            function script:Invoke-Xcrun {
+                param([string[]]$XcrunArgs, [int]$TimeoutSeconds = -1, [switch]$AllowFail, [hashtable]$EnvVars = @{}, [switch]$NoSnapshot)
+                $global:Xc.Add("$($XcrunArgs[0]) $($XcrunArgs[1]) $TimeoutSeconds")
+                if ($XcrunArgs[1] -eq 'launch') { return , @("$($XcrunArgs[-1]): 5") }
+                if ($XcrunArgs[1] -eq 'list') { throw 'no device list here' }
+                , @()
+            }
+            $global:Xc.Clear()
+            $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true)
+            Stop-ConsoleCapture $cap
+            try { Get-TargetIdentity simulator S1 | Out-Null } catch { }
+            [void]@(Get-RunningAppPids simulator S1 io.blazornative.bnhost)
+            ,$global:Xc.ToArray()
+            """;
+        // Stop-App's grace, read by its own poll: the stub runs in Stop-App's call, so $GraceSeconds is the
+        // value Stop-App bound when its caller passed none, as Stop-ConsoleCapture and interleave do.
+        const string Grace = """
+            function script:Get-RunningAppPids { $global:Grace = $GraceSeconds }
+            Stop-App simulator S1 io.blazornative.bnhost
+            $sim = $global:Grace
+            Stop-App device D1 io.blazornative.bnhost
+            ,@($sim, $global:Grace)
+            """;
+        // The boot, click and q1 Verbose waits with the capture stubbed, recording the seconds each wait gets.
+        static string Waits(string transport) => string.Join("\n",
+            $"$script:Transport = '{transport}'; $script:Device = 'D1'; $script:Bundle = 'io.blazornative.bnhost'; $script:Clicks = 10; $script:Q1Clicks = 0; $script:Ctx = $null",
+            "$global:Waits = New-Object System.Collections.Generic.List[int]",
+            "function script:Stop-App { }",
+            "function script:Stop-ConsoleCapture { }",
+            "function script:Start-ConsoleCapture { [pscustomobject]@{ Process = $null; Buffer = $null; Transport = $script:Transport; Device = 'D1'; Bundle = 'io.blazornative.bnhost' } }",
+            "function script:Wait-ConsoleCapture { param($Cap, $Test, $What, $Seconds) $global:Waits.Add($Seconds); , [string[]]@() }",
+            "function script:Wait-ConsoleQuiet { $true }",
+            "function script:Read-ConsoleCapture { , [string[]]@() }",
+            "function script:Complete-ClickCapture { , [string[]]@() }",
+            "function script:Assert-AppPidsFound { }",
+            "function script:Get-RunningAppPids { 412 }",
+            "function script:Write-RedactedLines { }",
+            "$side = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-bounds-' + [guid]::NewGuid().ToString('N'))",
+            "Invoke-BootRun $side 0",
+            "Invoke-ClickRun $side 0",
+            "$old = [Console]::Error; [Console]::SetError([System.IO.TextWriter]::Null)",
+            "try { try { Invoke-Q1 $side 'head' } catch { } } finally { [Console]::SetError($old) }",
+            ",$global:Waits.ToArray()");
+
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Get-TransportBounds", "simulator"),
+            new Call("Get-TransportBounds", "device"),
+            new Call("Invoke-Command", Block(Xcrun)),
+            // Before the waits, which replace Stop-App.
+            new Call("Invoke-Command", Block(Grace)),
+            new Call("Invoke-Command", Block(Waits("simulator"))),
+            new Call("Invoke-Command", Block(Waits("device"))));
+
+        // The table: 90 s calls and 180 s waits on the simulator, the earlier values on a device.
+        int Bound(int i, string name) => r[i].GetProperty(name).GetInt32();
+        Assert.Equal([90, 90, 90, 180, 180, 180],
+            new[] { "Launch", "Terminate", "Query", "StopGrace", "MarkWait", "ClickWait" }.Select(n => Bound(0, n)).ToArray());
+        Assert.Equal([30, 60, 10, 60, 120],
+            new[] { "Terminate", "Query", "StopGrace", "MarkWait", "ClickWait" }.Select(n => Bound(1, n)).ToArray());
+        Assert.Equal(JsonValueKind.Null, r[1].GetProperty("Launch").ValueKind);
+        // The simulator's calls: the launch, the stop's terminate and job list, the device list, a default job list.
+        Assert.Equal(["simctl launch 90", "simctl terminate 90", "simctl spawn 90", "simctl list 90", "simctl spawn 90"], Strings(r[2]));
+        // The waits: boot, click (10 clicks, so the floor decides), then q1's Verbose launch.
+        Assert.Equal([180, 180, 180], Ints(r[4]));
+        Assert.Equal([60, 120, 60], Ints(r[5]));
+        // Stop-App's default grace per transport.
+        Assert.Equal([180, 10], Ints(r[3]));
     }
 
     // Finding 20: the q1 violations reach stderr as plain lines, not as ErrorRecords that bury the message. Each

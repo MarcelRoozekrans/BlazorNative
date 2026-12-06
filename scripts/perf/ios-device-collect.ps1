@@ -40,7 +40,8 @@
   OS_ACTIVITY_DT_MODE turns on. Session 1 is their first run, and the kit says so.
 
   Kinds:
-    boot   launch PerfProbe at Verbose, wait 60 s for exactly one boot.start then one boot.content, write.
+    boot   launch PerfProbe at Verbose, wait 60 s, 180 s on a simulator, for exactly one boot.start then one
+           boot.content, write. Get-TransportBounds names every bound and says why the simulator's are longer.
     click  launch PerfProbe at Verbose, ask the operator to tap "Click" -Clicks times, wait for every
            dispatch mark and the last click's frame.applied (Test-DeviceClickComplete), then a 5 s quiet
            window that restarts on every new line, up to 30 s. The final buffer must still hold exactly
@@ -594,6 +595,21 @@ function New-FileConsoleBuffer {
 
 # ── Transport functions: unproven on a device until session 1 ───────────────
 
+# The bounds, in seconds, of the transport's slow calls and of the waits that poll through them, named once.
+# Finding 21: simctl answers slowly while the app it launched floods the log. In CI run 47674339222, after a
+# launch with OS_ACTIVITY_DT_MODE=YES and BN_LOG_LEVEL=Verbose, `simctl spawn launchctl list` took 14 s and
+# `simctl terminate` 26 s, against 1 s each after a plain launch. So each simulator call, the launch, terminate
+# and the launchctl and device-list queries, is bounded at 90 s, over three times the slowest measured call.
+# Each wait that polls launchctl, the stop's confirmation and the mark and click waits, lasts 180 s, two whole
+# polls, so one poll that runs to its bound cannot use the wait up. A device keeps its earlier bounds: Query is
+# its devicectl JSON queries, and it has no Launch bound, since its capture is a long-lived devicectl process
+# that Stop-ConsoleCapture ends.
+function Get-TransportBounds {
+    param([string]$Transport)
+    if ($Transport -eq 'simulator') { return [pscustomobject]@{ Launch = 90; Terminate = 90; Query = 90; StopGrace = 180; MarkWait = 180; ClickWait = 180 } }
+    return [pscustomobject]@{ Launch = $null; Terminate = 30; Query = 60; StopGrace = 10; MarkWait = 60; ClickWait = 120 }
+}
+
 # One bounded xcrun call, its command from perf-common.ps1's Get-XcrunCommand; throws on a non-zero exit
 # unless -AllowFail. Returns the output lines. A timeout throws with a snapshot of the simctl, devicectl, app
 # and CoreSimulator processes appended, unless -NoSnapshot: a caller that discards the error, such as the
@@ -614,7 +630,7 @@ function Invoke-Xcrun {
 # A devicectl query whose answer is the file --json-output writes; returns the JSON text. -NoSnapshot is
 # Invoke-Xcrun's.
 function Invoke-DevicectlJson {
-    param([string[]]$DevicectlArgs, [int]$TimeoutSeconds = 60, [switch]$NoSnapshot)
+    param([string[]]$DevicectlArgs, [int]$TimeoutSeconds = (Get-TransportBounds 'device').Query, [switch]$NoSnapshot)
     $tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'bn-devicectl-' + [guid]::NewGuid().ToString('N') + '.json')
     try {
         Invoke-Xcrun (@('devicectl') + $DevicectlArgs + @('--json-output', $tmp)) $TimeoutSeconds -NoSnapshot:$NoSnapshot | Out-Null
@@ -626,16 +642,16 @@ function Invoke-DevicectlJson {
 function Get-TargetIdentity {
     param([string]$Transport, [string]$Device)
     if ($Transport -eq 'device') { return Get-DeviceIdentity (Invoke-DevicectlJson @('device', 'info', 'details', '--device', $Device)) }
-    $json = (Invoke-Xcrun @('simctl', 'list', 'devices', '--json') 30) -join "`n"
+    $json = (Invoke-Xcrun @('simctl', 'list', 'devices', '--json') (Get-TransportBounds 'simulator').Query) -join "`n"
     return Get-SimulatorIdentity $json $Device
 }
 
 # The pids of the bundle's running processes. Device: by install URL, see Get-AppPids. Simulator: the
 # app's launchd jobs with a pid, through perf-common.ps1's Select-RunningAppJobs. Plain pipeline output,
-# like Get-AppPids, so a caller wraps it as @(...). $TimeoutSeconds bounds the simulator's launchctl call, and
-# -NoSnapshot goes to each xcrun call.
+# like Get-AppPids, so a caller wraps it as @(...). $TimeoutSeconds bounds the simulator's launchctl call, by
+# default the simulator's Query bound, and -NoSnapshot goes to each xcrun call.
 function Get-RunningAppPids {
-    param([string]$Transport, [string]$Device, [string]$Bundle, [int]$TimeoutSeconds = 30, [switch]$NoSnapshot)
+    param([string]$Transport, [string]$Device, [string]$Bundle, [int]$TimeoutSeconds = (Get-TransportBounds 'simulator').Query, [switch]$NoSnapshot)
     if ($Transport -eq 'simulator') {
         $jobs = Select-RunningAppJobs (Invoke-Xcrun @('simctl', 'spawn', $Device, 'launchctl', 'list') $TimeoutSeconds -NoSnapshot:$NoSnapshot) $Bundle
         foreach ($j in @($jobs)) { [int](($j.Trim() -split '\s+')[0]) }
@@ -651,18 +667,21 @@ function Get-RunningAppPids {
 # container is terminated. On a simulator `simctl terminate` exits non-zero when nothing runs, and one that
 # timed out may still have ended the app (the CI dry run saw it time out), so neither its exit nor its
 # timeout decides, as in ios-collect.ps1 and interleave.ps1. Either way the running pids are then read again
-# until none is left, for up to $GraceSeconds. Throws when the app is still running, with what terminate said. The device check reads as gone when the pid matcher
-# never matches, so Invoke-BootRun controls it with Assert-AppPidsFound on an app that is certainly running.
+# until none is left, for up to $GraceSeconds, by default the transport's StopGrace. Throws when the app is
+# still running, with what terminate said. The terminate calls take the transport's Terminate bound. The
+# device check reads as gone when the pid matcher never matches, so Invoke-BootRun controls it with
+# Assert-AppPidsFound on an app that is certainly running.
 function Stop-App {
-    param([string]$Transport, [string]$Device, [string]$Bundle, [int]$GraceSeconds = 10)
+    param([string]$Transport, [string]$Device, [string]$Bundle, [int]$GraceSeconds = (Get-TransportBounds $Transport).StopGrace)
     $said = ''
+    $bounds = Get-TransportBounds $Transport
     if ($Transport -eq 'simulator') {
-        try { Invoke-Xcrun @('simctl', 'terminate', $Device, $Bundle) 15 -AllowFail | Out-Null }
+        try { Invoke-Xcrun @('simctl', 'terminate', $Device, $Bundle) $bounds.Terminate -AllowFail | Out-Null }
         catch { $said = " (simctl terminate: $($_.Exception.Message))" }
     }
     else {
         foreach ($p in @(Get-RunningAppPids $Transport $Device $Bundle)) {
-            Invoke-Xcrun @('devicectl', 'device', 'process', 'terminate', '--device', $Device, '--pid', "$p") 30 -AllowFail | Out-Null
+            Invoke-Xcrun @('devicectl', 'device', 'process', 'terminate', '--device', $Device, '--pid', "$p") $bounds.Terminate -AllowFail | Out-Null
         }
     }
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -724,7 +743,7 @@ function Start-SimulatorCapture {
         $cmd = Get-CaptureCommand 'simulator' $Device $Bundle $EnvVars $outFile $errFile
         $childEnv = @{}
         foreach ($k in $cmd.Env.Keys) { $childEnv[$k] = $cmd.Env[$k] }
-        $said = Invoke-Xcrun $cmd.Args 60 -EnvVars $childEnv
+        $said = Invoke-Xcrun $cmd.Args (Get-TransportBounds 'simulator').Launch -EnvVars $childEnv
         $appPid = Get-SimctlLaunchPid $said $Bundle
         if ($null -eq $appPid) { throw "simctl launch printed no pid for ${Bundle}:`n$($said -join "`n")" }
     }
@@ -747,7 +766,8 @@ function Read-ConsoleCapture {
 # On a simulator nothing stays attached, so the end is the launched pid leaving the app's launchd jobs, read
 # through Get-SimulatorAppState: a crash during a click block is reported as such, exit 1, not as a refused
 # block that interleave would ask for again. Each launchctl poll is bounded by what is left of the wait, at
-# most 30 s, rounded up to a whole second, rather than a fixed 30 s that could run well past the deadline; a
+# most the simulator's Query bound, rounded up to a whole second, rather than a fixed bound that could run
+# well past the deadline; a
 # poll that fails or times out is unknown and changes nothing, so it neither fails the run nor ends the wait.
 # The poll takes no process snapshot at a timeout, since its error is dropped and the snapshot's own 10 s
 # would carry the wait past its deadline.
@@ -761,7 +781,7 @@ function Wait-ConsoleCapture {
             if (-not $exited -and $Cap.Transport -eq 'simulator' -and $null -ne $pidProp -and $pidProp.Value) {
                 $polled = @()
                 $pollFailed = $false
-                try { $polled = @(Get-RunningAppPids 'simulator' $Cap.Device $Cap.Bundle ([math]::Min(30, $budget)) -NoSnapshot) }
+                try { $polled = @(Get-RunningAppPids 'simulator' $Cap.Device $Cap.Bundle ([math]::Min((Get-TransportBounds 'simulator').Query, $budget)) -NoSnapshot) }
                 catch { $pollFailed = $true }
                 $state = Get-SimulatorAppState $pidProp.Value $polled $Cap.AppSeen $pollFailed
                 if ($state -eq 'running') { $Cap.AppSeen = $true }
@@ -834,7 +854,7 @@ function Invoke-BootRun {
     $inFlight = $null
     try {
         $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
-        $lines = Wait-ConsoleCapture $cap { param($l) Test-BootConsoleComplete $l } 'exactly one boot.start, then exactly one boot.content' 60
+        $lines = Wait-ConsoleCapture $cap { param($l) Test-BootConsoleComplete $l } 'exactly one boot.start, then exactly one boot.content' (Get-TransportBounds $script:Transport).MarkWait
         Assert-AppPidsFound $script:Transport $script:Device $script:Bundle
         Write-RedactedLines $path $lines $script:Ctx
         Write-Host "boot run $RunNumber -> $path"
@@ -855,7 +875,7 @@ function Invoke-ClickRun {
         Write-Host "Tap `"Click`" $n times, waiting for the count to change each time"
         try {
             [void](Wait-ConsoleCapture $cap { param($l) Test-DeviceClickComplete $l $n } `
-                    "$n of each dispatch mark and the last click's frame.applied" ([math]::Max(120, 10 * $n)))
+                    "$n of each dispatch mark and the last click's frame.applied" ([math]::Max((Get-TransportBounds $script:Transport).ClickWait, 10 * $n)))
         }
         catch {
             # Only a timeout is a block to tap again; a capture that died is reported as it is.
@@ -896,7 +916,7 @@ function Invoke-Q1 {
 
         $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
         $verbose = Read-ConsoleCapture $cap
-        try { $verbose = Wait-ConsoleCapture $cap { param($l) (Test-Q1Verbose $l).Count -eq 0 } 'boot.start, boot.content, frame.recv and frame.applied at Verbose' 60 }
+        try { $verbose = Wait-ConsoleCapture $cap { param($l) (Test-Q1Verbose $l).Count -eq 0 } 'boot.start, boot.content, frame.recv and frame.applied at Verbose' (Get-TransportBounds $script:Transport).MarkWait }
         catch { $failures.Add($_.Exception.Message); $verbose = Read-ConsoleCapture $cap }
         Write-RedactedLines (Join-Path $OutDir "q1-$SideName-verbose.txt") $verbose $script:Ctx
         foreach ($f in (Test-Q1Verbose $verbose)) { $failures.Add($f) }

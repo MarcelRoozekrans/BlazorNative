@@ -902,7 +902,8 @@ jobs:
     needs: [validate, build-ios]
     if: ${{ inputs.ios_device_kit }}
     runs-on: macos-latest
-    timeout-minutes: 45
+    # About 5 min to boot the simulator and install, 30 for the collection, 10 for the screenshots.
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -977,8 +978,12 @@ jobs:
           done
           xcrun simctl listapps "$udid" | grep -o '"io\.blazornative[^"]*"' | sort -u
 
+      # Finding 21: simctl is slow while a Verbose app floods the log, 14 s for launchctl list and 26 s for
+      # terminate in run 47674339222. A healthy pass is then about a minute per boot, two q1 launches and
+      # three boots per side, so about 9 min; 30 leaves room for a few calls that run to the collector's 90 s
+      # simulator bounds.
       - name: Collect q1 and boot through the simulator transport
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           # Valid for Get-DeviceFactsError and free of the simulator's name and UDID.
