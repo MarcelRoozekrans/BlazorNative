@@ -34,8 +34,10 @@
   whose <kind>-<run>.log is already in <Out>/<side>, and keeps the alternation for the rest. A failed run
   writes no log, so it is collected again. q1 writes no run log, so it runs again too.
 
-  On ios-device a refused click block, a stray or missed tap, is asked for again in place: the same block,
-  with -Force, up to two more times, before the script stops.
+  On ios-device a refused click block, a stray, missed or doubled tap, is asked for again in place: the same
+  block, with -Force, up to two more times, before the script stops. The collector marks that failure with
+  exit 3; any other exit is not retried. When q1 itself failed, the printed command also drops q1 from
+  -Phases, since a resume would run the failing q1 first again.
 #>
 [CmdletBinding()]
 param(
@@ -111,19 +113,31 @@ function Stop-Side {
         }
     }
     elseif ($Platform -eq 'ios-device') {
-        # Stop-App is the collector's own: it terminates by pid and confirms the app is gone, or throws.
+        # Stop-App is the collector's own. It terminates the app, by pid on a device and with simctl terminate
+        # on a simulator, then reads the running pids again until the app is gone, or throws.
         # The collector's parameters (Transport, Device, Bundle, Side, ...) are variables of whatever scope
         # dot-sources it, and PowerShell variable names are case-insensitive, so a local named $bundle or
         # $transport here would be rebound to the collector's defaults. The dot-source therefore runs in a
         # child scope whose own parameters share no name with the collector's.
-        # The collector's error names the xcrun command, --device value included, and this script prints it as
-        # it is, so it is redacted in that child scope by the collector's own Format-Redacted first.
+        # The collector's error names the xcrun command, --device value included, and devicectl's output may
+        # name the phone, and this script prints it as it is. So in that child scope the device's identity is
+        # read first, once, into $script:Ctx, where the collector's own Format-Redacted finds it, and the
+        # error is redacted before it leaves. When the identity cannot be read, only -Device is redacted.
         $stopCollector = Join-Path $PSScriptRoot 'ios-device-collect.ps1'
         try {
             & {
                 param($stopVia, $stopTarget, $stopApp, $stopScript)
                 . $stopScript
-                try { Stop-App -Transport $stopVia -Device $stopTarget -Bundle $stopApp }
+                try {
+                    if ($stopVia -eq 'device' -and $null -eq (Get-Variable -Name Ctx -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) {
+                        try {
+                            $known = Get-TargetIdentity $stopVia $stopTarget
+                            $script:Ctx = [pscustomobject]@{ Name = $known.Name; Udid = $known.Udid; Aliases = [string[]](@($stopTarget) + @($known.Aliases)) }
+                        }
+                        catch { }
+                    }
+                    Stop-App -Transport $stopVia -Device $stopTarget -Bundle $stopApp
+                }
                 catch { throw (Format-Redacted $_.Exception.Message) }
             } $Transport $Device $Side.Id $stopCollector
         }
@@ -241,19 +255,21 @@ function Invoke-Collector {
         Write-Host ("{0} finished in {1:n1}s with exit {2}" -f $label, ((Get-Date) - $started).TotalSeconds, $code)
         Write-Host '::endgroup::'
         if ($code -eq 0) { return }
-        if ($attempt -ge $retries) { break }
-        Write-Host "$label was refused; the same block again, retry $($attempt + 1) of ${retries}: tap Click when asked"
+        # Exit 3 is the collector's mark for a refused click block; anything else is not a tap to redo.
+        if ($code -ne 3 -or $attempt -ge $retries) { break }
+        Write-Host "$label was refused: interleave asks for this block again, retry $($attempt + 1) of ${retries}. Do not run the rerun command the collector printed yourself; tap Click when asked."
     }
-    if ($retries -gt 0) {
+    if ($code -eq 3 -and $retries -gt 0) {
         throw "$label failed with exit $code after $retries retries in place; to continue, run the same interleave.ps1 command again with -Resume added"
     }
     throw "$label failed with exit $code"
 }
 
 # The command that continues a stopped collection: this script with the same arguments and -Resume, quoted
-# for a POSIX shell, the kit's. -ScriptPath is printed as given.
+# for a POSIX shell, the kit's. -ScriptPath is printed as given. -SkipPhase q1 drops q1 from -Phases: q1 is
+# never skipped by -Resume, so after q1 itself failed the plain resume would stop at the same place.
 function Get-ResumeCommand {
-    param([string]$ScriptPath, [System.Collections.IDictionary]$Bound)
+    param([string]$ScriptPath, [System.Collections.IDictionary]$Bound, [string]$SkipPhase = '')
     $parts = New-Object System.Collections.Generic.List[string]
     foreach ($p in 'pwsh', '-NoProfile', '-File', (Format-ShellArg $ScriptPath)) { $parts.Add($p) }
     foreach ($k in $Bound.Keys) {
@@ -262,6 +278,10 @@ function Get-ResumeCommand {
         if ($v -is [System.Management.Automation.SwitchParameter]) {
             if ($v.IsPresent) { $parts.Add("-$k") }
             continue
+        }
+        if ($k -eq 'Phases' -and $SkipPhase) {
+            $kept = @(([string]$v -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne $SkipPhase })
+            if ($kept.Count -gt 0) { $v = $kept -join ',' }
         }
         $parts.Add("-$k")
         $parts.Add((Format-ShellArg ([string]$v)))
@@ -301,6 +321,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $collecting = $true
         Invoke-WithSideCleanup $sides {
             foreach ($phase in @($Phases -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                $script:CurrentPhase = $phase
                 switch ($phase) {
                     'q1' {
                         Invoke-Collector $head $base 'q1'
@@ -332,7 +353,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         if (Get-Variable -Name collecting -ValueOnly -ErrorAction SilentlyContinue) {
             # Printed on the operator's own terminal only: the line repeats the -Device value as typed.
             $self = [System.IO.Path]::GetRelativePath((Get-Location).Path, $PSCommandPath)
-            [Console]::Error.WriteLine("interleave: to continue where this stopped, run: $(Get-ResumeCommand $self $PSBoundParameters)")
+            $failedPhase = Get-Variable -Name CurrentPhase -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+            if ($failedPhase -eq 'q1') {
+                [Console]::Error.WriteLine('interleave: q1 itself failed: send its message above with the bundle, then collect the rest without it.')
+                [Console]::Error.WriteLine("interleave: to continue without q1, run: $(Get-ResumeCommand $self $PSBoundParameters 'q1')")
+            }
+            else {
+                [Console]::Error.WriteLine("interleave: to continue where this stopped, run: $(Get-ResumeCommand $self $PSBoundParameters)")
+            }
         }
         exit 1
     }

@@ -141,6 +141,15 @@ function Format-ClickTimeout {
     return $msg
 }
 
+# The collector's exit code for a failure: 3 for a click block that was refused or timed out waiting for its
+# taps, the one failure interleave.ps1 asks for again in place, and 1 for anything else, such as a run log
+# that already exists, a capture that died or a devicectl error, which a retry with -Force must not paper over.
+function Get-CollectorExitCode {
+    param([string]$Kind, [string]$Message)
+    if ($Kind -eq 'click' -and ([string]$Message).StartsWith('click capture: ', [System.StringComparison]::Ordinal)) { return 3 }
+    return 1
+}
+
 # An error message as it may be printed: the -Device value, which may be an alias such as a CoreDevice id,
 # an ECID or a partial name, replaced in any case, so a failing xcrun call cannot print it; and once the
 # collector knows them, the device's name, UDID and other identifiers as in the files. A -Device shorter than 2 characters
@@ -312,7 +321,11 @@ function Write-RedactedFile {
         throw "refusing to write ${Path}: it still holds the device name or UDID after redaction"
     }
     $text = $(if ($red.Count -gt 0) { ($red -join "`n") + "`n" } else { '' })
-    [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
+    # Written beside the target and moved into place, so a log is either whole or absent: interleave's -Resume
+    # counts a run as collected by its <kind>-<n>.log alone, and neither it nor the parser reads the .tmp.
+    $tmp = "$Path.tmp"
+    [System.IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::Move($tmp, $Path, $true)
 }
 
 # Records device.txt once per output directory, from -FactsFile or from the operator, validated first.
@@ -619,7 +632,11 @@ function Invoke-ClickRun {
             [void](Wait-ConsoleCapture $cap { param($l) Test-DeviceClickComplete $l $n } `
                     "$n of each dispatch mark and the last click's frame.applied" ([math]::Max(120, 10 * $n)))
         }
-        catch { throw (Format-ClickTimeout (Read-ConsoleCapture $cap) $n $RunNumber $_.Exception.Message) }
+        catch {
+            # Only a timeout is a block to tap again; a capture that died is reported as it is.
+            if (-not $_.Exception.Message.StartsWith('timed out after ', [System.StringComparison]::Ordinal)) { throw }
+            throw (Format-ClickTimeout (Read-ConsoleCapture $cap) $n $RunNumber $_.Exception.Message)
+        }
         # Longer than the .NET marks' writer thread and console delay; a new line restarts it.
         [void](Wait-ConsoleQuiet $cap 5 30)
         $lines = Complete-ClickCapture (Read-ConsoleCapture $cap) $n $RunNumber
@@ -717,6 +734,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     catch {
         [Console]::Error.WriteLine("ios-device-collect: $(Format-Redacted $_.Exception.Message)")
-        exit 1
+        exit (Get-CollectorExitCode $Kind $_.Exception.Message)
     }
 }

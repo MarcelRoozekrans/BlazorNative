@@ -732,8 +732,23 @@ public sealed class PerfCollectorTests
             New-Item -ItemType Directory -Path $dir | Out-Null
             $log = Join-Path $dir 'calls.txt'
             $fake = Join-Path $dir 'xcrun'
-            Set-Content -LiteralPath $fake -Value ("#!/bin/sh`necho `"`$*`" >> '$log'`nexit `"`${XFAIL:-0}`"`n")
+            # Failing, the fake answers info details with a planted identity and fails every other call with
+            # output that names the phone, as a devicectl error may.
+            Set-Content -LiteralPath $fake -Value @(
+                '#!/bin/sh',
+                "echo `"`$*`" >> '$log'",
+                'if [ "${XFAIL:-0}" = 1 ]; then',
+                '  case "$*" in',
+                '    *"info details"*)',
+                '      prev=""; for a in "$@"; do if [ "$prev" = "--json-output" ]; then printf "%s" "$BN_FAKE_DETAILS" > "$a"; fi; prev="$a"; done',
+                '      exit 0 ;;',
+                '  esac',
+                '  echo "ERROR: no such app on Test Phone (2), 00008110-000000000000001E"',
+                '  exit 1',
+                'fi',
+                'exit 0')
             chmod +x $fake
+            $env:BN_FAKE_DETAILS = '{"result":{"identifier":"UDID-1","deviceProperties":{"name":"Test Phone (2)"},"hardwareProperties":{"udid":"00008110-000000000000001E"}}}' 
             $oldPath = $env:PATH
             try {
                 $env:PATH = $dir + [System.IO.Path]::PathSeparator + $oldPath
@@ -750,7 +765,7 @@ public sealed class PerfCollectorTests
                 try { Stop-Side $base } catch { $err = $_.Exception.Message }
                 ,@($calls + @($err))
             }
-            finally { $env:PATH = $oldPath; $env:XFAIL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
+            finally { $env:PATH = $oldPath; $env:XFAIL = $null; $env:BN_FAKE_DETAILS = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
             """;
         JsonElement[] r = await RunAsync("interleave", new Call("Invoke-Command", Block(Body)));
         string[] got = Strings(r[0]);
@@ -760,6 +775,10 @@ public sealed class PerfCollectorTests
         Assert.StartsWith("stopping the v015 side (io.blazornative.bnhost.v015) failed", failed);
         Assert.Contains("--device <device>", failed);
         Assert.DoesNotContain("UDID-1", failed);
+        // And the identity devicectl reports is redacted too, read once in the stop's own scope.
+        Assert.Contains("no such app on <device-name>, <udid>", failed);
+        Assert.DoesNotContain("Test Phone (2)", failed);
+        Assert.DoesNotContain("00008110-000000000000001E", failed);
         // The simulator stop terminates the named bundle, then confirms through the launchd job list.
         Assert.Equal(
             ["simctl terminate UDID-1 io.blazornative.bnhost.v015", "simctl spawn UDID-1 launchctl list",
@@ -986,7 +1005,7 @@ public sealed class PerfCollectorTests
             new Call("Format-UnavailableReason", " \r\n\t "));
 
         Assert.Equal("unavailable: The term 'sysctl' is not recognized as a name of a cmdlet. Check the spelling of the name, or if a path was included.", r[0].GetString());
-        Assert.DoesNotContain('\n', r[1].GetString());
+        Assert.DoesNotContain('\n', r[1].GetString()!);
         Assert.InRange(r[1].GetString()!.Length, 1, 220);
         // An empty or blank reason still says something.
         Assert.Equal("unavailable: unknown", r[2].GetString());
@@ -1325,6 +1344,8 @@ public sealed class PerfCollectorTests
 
             Assert.Null(r[0].Error);
             Assert.Equal(["launched on <device-name>", "udid <udid> here", "BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5"], File.ReadAllLines(boot));
+            // The log is written to a .tmp and moved into place, so no .tmp is left behind.
+            Assert.Empty(Directory.GetFiles(good, "*.tmp", SearchOption.AllDirectories));
             Assert.Equal(["model: iPhone 13", "ios: 17.2", "signing: free", "charging: battery"], File.ReadAllLines(Path.Combine(good, "device.txt")));
             Assert.Null(r[1].Error);
             Assert.Equal(["quiet"], File.ReadAllLines(q1));
@@ -1402,8 +1423,8 @@ public sealed class PerfCollectorTests
     {
         string extra = TempCapture([.. CaptureLines(), LatePost]);
         string side = Path.Combine(Path.GetTempPath(), "bn-device-click-" + Guid.NewGuid().ToString("N"));
-        string Scenario(string capture, bool failStop, bool timeout) => string.Join("; ",
-            "$script:stops = 0", $"$script:failStop = ${failStop.ToString().ToLowerInvariant()}", $"$script:waitThrows = ${timeout.ToString().ToLowerInvariant()}",
+        string Scenario(string capture, bool failStop, bool timeout, string waitError = "timed out after 120s waiting for 10 of each dispatch mark") => string.Join("; ",
+            "$script:stops = 0", $"$script:failStop = ${failStop.ToString().ToLowerInvariant()}", $"$script:waitThrows = '{(timeout ? waitError : "")}'",
             $"$script:canned = @(Get-ConsoleLines (Get-Content -Raw -LiteralPath '{capture}'))",
             $"try {{ Invoke-ClickRun '{side}' 3; 'no error' }} catch {{ $_.Exception.Message }}");
         try
@@ -1413,7 +1434,7 @@ public sealed class PerfCollectorTests
                     "$script:Transport = 'device'; $script:Device = 'D1'; $script:Bundle = 'io.blazornative.bnhost'; $script:Clicks = 10; $script:Ctx = $null",
                     "function script:Stop-App { $script:stops++; if ($script:stops -gt 1 -and $script:failStop) { throw 'io.blazornative.bnhost still running after terminate: pids 412' } }",
                     "function script:Start-ConsoleCapture { [pscustomobject]@{ Process = $null; Buffer = $null; Transport = 'device'; Device = 'D1'; Bundle = 'io.blazornative.bnhost' } }",
-                    "function script:Wait-ConsoleCapture { if ($script:waitThrows) { throw 'timed out after 120s waiting for 10 of each dispatch mark' } }",
+                    "function script:Wait-ConsoleCapture { if ($script:waitThrows) { throw $script:waitThrows } }",
                     "function script:Wait-ConsoleQuiet { $true }",
                     "function script:Read-ConsoleCapture { , [string[]]$script:canned }",
                     "function script:Write-RedactedLines { }",
@@ -1422,7 +1443,9 @@ public sealed class PerfCollectorTests
                 new Call("Invoke-Command", Block(Scenario(extra, failStop: false, timeout: false))),
                 new Call("Invoke-Command", Block(Scenario(ClickCapture, failStop: true, timeout: false))),
                 new Call("Invoke-Command", Block(Scenario(ClickCapture, failStop: false, timeout: false))),
-                new Call("Invoke-Command", Block(Scenario(extra, failStop: true, timeout: true))));
+                new Call("Invoke-Command", Block(Scenario(extra, failStop: true, timeout: true))),
+                // A capture that died is not a block to tap again: its message is kept, not made a click refusal.
+                new Call("Invoke-Command", Block(Scenario(extra, failStop: false, timeout: true, waitError: "the console capture ended with exit 1 before 10 of each dispatch mark"))));
 
             const string refusal = "click capture: 11 dispatch.post marks for 10 clicks; rerun this block with -Run 3 -Force";
             const string stopFailed = "io.blazornative.bnhost still running after terminate: pids 412";
@@ -1434,6 +1457,7 @@ public sealed class PerfCollectorTests
             Assert.StartsWith("click capture: timed out after 120s waiting for 10 of each dispatch mark; seen 11 dispatch.post", timedOut);
             Assert.Contains("rerun this block with -Run 3 -Force", timedOut);
             Assert.Contains($"and stopping the app afterwards failed: {stopFailed}", timedOut);
+            Assert.Equal("the console capture ended with exit 1 before 10 of each dispatch mark", r[6].GetString());
         }
         finally
         {
@@ -1496,6 +1520,8 @@ public sealed class PerfCollectorTests
         Directory.CreateDirectory(Path.Combine(root, "v015"));
         File.WriteAllText(Path.Combine(root, "head", "boot-0.log"), "x\n");
         File.WriteAllText(Path.Combine(root, "v015", "click-1.log"), "x\n");
+        // A write cut short leaves only a .tmp, which is not a collected run.
+        File.WriteAllText(Path.Combine(root, "head", "boot-1.log.tmp"), "x\n");
         string Reset(bool resume) => $"$script:Out = '{root}'; $script:Resume = ${resume.ToString().ToLowerInvariant()}; $global:Ran.Clear()";
         try
         {
@@ -1514,7 +1540,10 @@ public sealed class PerfCollectorTests
                 new Call("Invoke-Command", Block("Invoke-Collector $script:Head $script:Base 'boot' 0; ,$global:Ran.ToArray()")),
                 new Call("Invoke-Command", Block(
                     "Get-ResumeCommand 'scripts/perf/interleave.ps1' ([ordered]@{ Platform = 'ios-device'; Phases = 'q1,boot,click'; Runs = 20; Clicks = 10; "
-                    + "Device = '0A0A0A0A-1111-4111-8111-111111111111'; Out = 'perf ios-device'; HeadMeta = \"it's/head-meta.json\"; Resume = [switch]$true })")));
+                    + "Device = '0A0A0A0A-1111-4111-8111-111111111111'; Out = 'perf ios-device'; HeadMeta = \"it's/head-meta.json\"; Resume = [switch]$true })")),
+                // After q1 itself failed, the command drops it: -Resume never skips q1.
+                new Call("Invoke-Command", Block("Get-ResumeCommand 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 }) 'q1'")),
+                new Call("Invoke-Command", Block("Get-ResumeCommand 'i.ps1' ([ordered]@{ Phases = 'q1'; Runs = 20 }) 'q1'")));
 
             string[] resumed = Strings(r[2]);
             Assert.Equal(4, resumed.Length);
@@ -1530,6 +1559,8 @@ public sealed class PerfCollectorTests
                 "pwsh -NoProfile -File scripts/perf/interleave.ps1 -Platform ios-device -Phases q1,boot,click -Runs 20 -Clicks 10 "
                 + "-Device 0A0A0A0A-1111-4111-8111-111111111111 -Out 'perf ios-device' -HeadMeta 'it'\\''s/head-meta.json' -Resume",
                 r[5].GetString());
+            Assert.Equal("pwsh -NoProfile -File i.ps1 -Phases boot,click -Runs 20 -Resume", r[6].GetString());
+            Assert.Equal("pwsh -NoProfile -File i.ps1 -Phases q1 -Runs 20 -Resume", r[7].GetString());
         }
         finally
         {
@@ -1553,10 +1584,12 @@ public sealed class PerfCollectorTests
             JsonElement[] r = await RunAsync("interleave",
                 new Call("Invoke-Command", Block(InterleaveStub)),
                 new Call("Invoke-Command", Block($"$script:Out = '{root}'; $script:Resume = $false")),
-                new Call("Invoke-Command", Block(Run("ios-device", "click", "1, 0"))),
-                new Call("Invoke-Command", Block(Run("ios-device", "click", "1, 1, 1"))),
-                new Call("Invoke-Command", Block(Run("ios-device", "boot", "1"))),
-                new Call("Invoke-Command", Block(Run("android", "click", "1"))));
+                new Call("Invoke-Command", Block(Run("ios-device", "click", "3, 0"))),
+                new Call("Invoke-Command", Block(Run("ios-device", "click", "3, 3, 3"))),
+                new Call("Invoke-Command", Block(Run("ios-device", "boot", "3"))),
+                new Call("Invoke-Command", Block(Run("android", "click", "3"))),
+                // Exit 1 is not a refused block, such as a log that already exists: never retried with -Force.
+                new Call("Invoke-Command", Block(Run("ios-device", "click", "1, 0"))));
 
             string[] once = Strings(r[2].GetProperty("Ran"));
             Assert.Equal(2, once.Length);
@@ -1568,12 +1601,16 @@ public sealed class PerfCollectorTests
             string[] thrice = Strings(r[3].GetProperty("Ran"));
             Assert.Equal(3, thrice.Length);
             Assert.EndsWith("-Force", thrice[2]);
-            Assert.Equal("head click run 2 failed with exit 1 after 2 retries in place; to continue, run the same interleave.ps1 command again with -Resume added", r[3].GetProperty("Error").GetString());
+            Assert.Equal("head click run 2 failed with exit 3 after 2 retries in place; to continue, run the same interleave.ps1 command again with -Resume added", r[3].GetProperty("Error").GetString());
 
             Assert.Single(Strings(r[4].GetProperty("Ran")));
-            Assert.Equal("head boot run 2 failed with exit 1", r[4].GetProperty("Error").GetString());
+            Assert.Equal("head boot run 2 failed with exit 3", r[4].GetProperty("Error").GetString());
             Assert.Single(Strings(r[5].GetProperty("Ran")));
-            Assert.Equal("head click run 2 failed with exit 1", r[5].GetProperty("Error").GetString());
+            Assert.Equal("head click run 2 failed with exit 3", r[5].GetProperty("Error").GetString());
+            string[] notRetried = Strings(r[6].GetProperty("Ran"));
+            Assert.Single(notRetried);
+            Assert.DoesNotContain("-Force", notRetried[0]);
+            Assert.Equal("head click run 2 failed with exit 1", r[6].GetProperty("Error").GetString());
         }
         finally
         {
@@ -1784,5 +1821,21 @@ public sealed class PerfCollectorTests
         // The simulator has no device pid lookup to control.
         Assert.Equal(JsonValueKind.Null, r[10].GetProperty("Error").ValueKind);
         Assert.Equal(1, r[10].GetProperty("Written").GetInt32());
+    }
+
+    // Re-review: interleave retries a click block in place only on exit 3, so the collector gives 3 to a click
+    // refusal or tap timeout alone, and 1 to every other failure, including a run log that already exists.
+    [Fact]
+    public async Task DeviceExitCode_IsThreeOnlyForARefusedOrTimedOutClickBlock()
+    {
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Get-CollectorExitCode", "click", "click capture: 11 dispatch.post marks for 10 clicks; rerun this block with -Run 4 -Force"),
+            new Call("Get-CollectorExitCode", "click", "click capture: timed out after 120s waiting for 10 of each dispatch mark; seen 9 dispatch.post"),
+            new Call("Get-CollectorExitCode", "click", "refusing to overwrite /x/head/click-4.log: the parser rejects duplicate run numbers."),
+            new Call("Get-CollectorExitCode", "click", "the console capture ended with exit 1 before 10 of each dispatch mark"),
+            new Call("Get-CollectorExitCode", "boot", "click capture: 11 dispatch.post marks for 10 clicks"),
+            new Call("Get-CollectorExitCode", "click", ""));
+
+        Assert.Equal([3, 3, 1, 1, 1, 1], r.Select(x => x.GetInt32()).ToArray());
     }
 }
