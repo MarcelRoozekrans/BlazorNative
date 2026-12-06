@@ -210,7 +210,8 @@ During a `click` block the script asks you to tap `Click` ten times, one tap at 
 enough that `Count: n` updates before the next tap.
 
 A stray or missed tap refuses the block, and the script asks for the same block again at once: tap
-it again when asked. After two refused retries of one block it stops. Whenever it stops, fix the
+it again when asked. The collector's message names a rerun command; do not run it yourself, since the
+script is already asking for the block again. After two refused retries of one block it stops. Whenever it stops, fix the
 cause, then run the same command again with `-Resume` added at the end:
 
 ```sh
@@ -218,8 +219,11 @@ pwsh scripts/perf/interleave.ps1 ... same arguments as above ... -Resume
 ```
 
 The script prints that command in full as its last line. `-Resume` keeps every boot and click run
-already collected and carries on with the rest; `q1` runs again. That last line repeats your
-`-Device` value, so leave it out of the failure message you send.
+already collected and carries on with the rest; `q1` runs again. If `q1` itself failed, send its
+message with the bundle, then collect the rest without it: the script then prints the same command
+with `-Phases boot,click -Resume`, and that is the one to run. The printed line repeats your
+`-Device` value, so leave it out of the failure message you send. After a resume the first run of
+each side has no fresh warm-up; that biases one run in 20 at most a little, and needs nothing from you.
 
 When it finishes, from the repository root:
 

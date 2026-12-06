@@ -257,7 +257,8 @@ name, UDID or team id in `-Sdk`, `-Commit` or `-FactsFile`.
 Failures name what to do:
 
 - `click capture: <reason>; seen N dispatch.post, ... marks for K clicks; rerun this block with -Run <n> -Force`:
-  a tap was missed or doubled, or the last frame did not arrive. Run that block again with the command shown.
+  a tap was missed or doubled, or the last frame did not arrive; exit 3. Run alone, run that block again
+  with the command shown. Under `interleave.ps1` do not: it asks for the block again itself.
 - `the console capture ended with exit <code> before <what>`: the app or the capture died, and the last
   console lines follow. Check the device is unlocked and connected, then rerun.
 - `<bundle> still running after terminate`: the app would not stop. Close it on the phone and rerun. On a
@@ -287,12 +288,22 @@ and click blocks 0 to 3 of 10 taps each, so `PerfReport` gets 30 click samples p
 listed, and a failed stop ends the run naming the side. On a device that check is only as good as the pid
 matcher, so every boot run first requires the matcher to find the app it just launched.
 
-A refused `click` block on `ios-device`, a stray or missed tap, is asked for again in place: the same block
-with `-Force`, up to two more times. Any other failure, or a third refusal, stops the script, which prints
-the command that continues: the same command with `-Resume` added. `-Resume` skips each boot or click run
-whose `<kind>-<n>.log` is already in `<Out>/<side>` and keeps the alternation for the rest; a failed run
-wrote no log, so it is collected again, and `q1` runs again. The printed command repeats the `-Device`
-value as typed.
+A refused `click` block on `ios-device`, a stray, missed or doubled tap or a tap timeout, makes the collector
+exit 3, and only that exit is asked for again in place: the same block with `-Force`, up to two more times.
+interleave asks for the block itself, so the operator does not run the collector's printed rerun command. Any
+other failure, such as a run log that already exists, a capture that died or a `devicectl` error, exits 1
+and is not retried. Such a failure, or a third refusal, stops the script, which prints the command that
+continues: the same command with `-Resume` added. `-Resume` skips each boot or click run whose
+`<kind>-<n>.log` is already in `<Out>/<side>` and keeps the alternation for the rest. A failed run wrote no
+log, and the collector writes each log to a `.tmp` first and moves it into place, so a run is either
+collected whole or collected again. `q1` writes no run log, so it runs again; when `q1` itself failed, the
+printed command also drops `q1` from `-Phases`, since it would fail first again. The printed command
+repeats the `-Device` value as typed.
+
+After a resume the first run of each side has no warm-up of its own before it. The bias is small: each
+boot is a cold launch whatever came before, the few minutes before a resume rarely let the phone's
+caches go cold, and one run among 20 moves a side's median little. A resume does
+not add a discarded launch.
 
 ## Phone run
 
