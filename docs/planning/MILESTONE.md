@@ -47,7 +47,7 @@ No milestone tag, per `CONVENTIONS.md`: release-please owns releases.
 4. Phase 19.4 — performance fixes (#575, regressions, #12/#13 verdicts) [complete]
 5. Phase 19.5 — Android and batch correctness (#621, #600, #593) [complete]
 6. Phase 19.6 — CI and pin hygiene (#711, #582, #716, #717, #562, #765) [complete]
-7. Phase 19.7 — real-iPhone session (P3 and iOS real-device perf) [pending]
+7. Phase 19.7 — real-iPhone session (P3 and iOS real-device perf) [active]
 8. Phase 19.8 — API baseline drain (A5) [complete]
 9. Phase 19.9 — the 1.0 decision [pending]
 
