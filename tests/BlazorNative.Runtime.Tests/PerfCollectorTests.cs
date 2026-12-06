@@ -728,7 +728,8 @@ public sealed class PerfCollectorTests
     // share their names, case-insensitively, with the function's locals. A fake xcrun, a pwsh script that
     // BN_PERF_XCRUN puts in xcrun's place, records what Stop-App really calls, so a stop that targets the wrong
     // app or the wrong transport is seen. A script run through pwsh works on every OS; a fake named xcrun on
-    // PATH cannot be started by Process.Start on Windows.
+    // PATH cannot be started by Process.Start on Windows. The fake reads its arguments from the command line,
+    // not $args: pwsh -File splits an argument that starts with a dash at a colon, see SimulatorStart_.
     [Fact]
     public async Task InterleaveIosDeviceStopSide_StopsTheNamedSidesBundleOnTheNamedTransport_AndNamesTheSideWhenItFails()
     {
@@ -740,7 +741,12 @@ public sealed class PerfCollectorTests
             # Failing, the fake answers info details with a planted identity and fails every other call with
             # output that names the phone, as a devicectl error may.
             Set-Content -LiteralPath $fake -Encoding utf8 -Value @(
-                '$a = @($args)',
+                '# pwsh -File splits an argument that starts with a dash at its first colon, so $args would hold',
+                '# --stdout=C for a Windows path, and the path after the colon as one more argument. Read them as given.',
+                '$cl = [Environment]::GetCommandLineArgs()',
+                '$k = [Array]::IndexOf($cl, ''-File'')',
+                'if ($k -lt 0) { throw ''the fake xcrun must be started with -File'' }',
+                '$a = @($cl | Select-Object -Skip ($k + 2))',
                 "Add-Content -LiteralPath '$log' -Encoding utf8 -Value (`$a -join ' ')",
                 'if ($env:XFAIL -eq ''1'') {',
                 '  if (($a -join '' '') -like ''*info details*'') {',
@@ -1998,6 +2004,10 @@ public sealed class PerfCollectorTests
     // the --stdout file, which the fake deletes and creates anew; the pid is kept; the stop reads the tails to
     // their end and removes the temp folder; a launch that prints no pid throws and leaves no folder. The pure
     // end-of-app decision reads the launchd pids.
+    // Round 6: pwsh -File splits an argument that starts with a dash at its first colon, so a fake reading
+    // $args saw --stdout=C on Windows, whose temp path has a drive colon, and the app's line never reached the
+    // capture. The fake reads its arguments from the command line, and on other OSes the capture's temp folder
+    // gets a colon of its own through TMPDIR, so the trap is exercised everywhere. Real xcrun is not pwsh.
     [Fact]
     public async Task SimulatorStart_PassesTheEnvironment_KeepsThePid_AndCleansUp()
     {
@@ -2007,7 +2017,12 @@ public sealed class PerfCollectorTests
             $log = Join-Path $dir 'calls.txt'
             $fake = Join-Path $dir 'xcrun.ps1'
             Set-Content -LiteralPath $fake -Encoding utf8 -Value @(
-                '$a = @($args)',
+                '# pwsh -File splits an argument that starts with a dash at its first colon, so $args would hold',
+                '# --stdout=C for a Windows path, and the path after the colon as one more argument. Read them as given.',
+                '$cl = [Environment]::GetCommandLineArgs()',
+                '$k = [Array]::IndexOf($cl, ''-File'')',
+                'if ($k -lt 0) { throw ''the fake xcrun must be started with -File'' }',
+                '$a = @($cl | Select-Object -Skip ($k + 2))',
                 "Add-Content -LiteralPath '$log' -Encoding utf8 -Value (`$a -join ' ')",
                 'if (($a -join '' '') -like ''* launch *'') {',
                 "  @(Get-ChildItem env: | Where-Object { `$_.Name -like 'SIMCTL_CHILD_*' } | Sort-Object Name | ForEach-Object { `"`$(`$_.Name)=`$(`$_.Value)`" }) | Add-Content -LiteralPath '$log' -Encoding utf8",
@@ -2015,8 +2030,14 @@ public sealed class PerfCollectorTests
                 '  if ($env:FAKE_NOPID) { ''launch said nothing useful'' } else { "$($a[-1]): 1" }',
                 '}',
                 'exit 0')
-            $tmp = [System.IO.Path]::GetTempPath()
+            $oldTmp = $env:TMPDIR
             try {
+                # A colon in the capture's own path, as a Windows drive letter gives it.
+                if (-not $IsWindows) {
+                    $env:TMPDIR = Join-Path $dir 'tmp:colon'
+                    New-Item -ItemType Directory -Path $env:TMPDIR | Out-Null
+                }
+                $tmp = [System.IO.Path]::GetTempPath()
                 $env:BN_PERF_XCRUN = ConvertTo-Json -Compress -InputObject @('pwsh', '-NoProfile', '-File', $fake)
                 $env:SIMCTL_CHILD_BN_LOG_LEVEL = 'Verbose'
                 $before = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'bn-sim-console-*').Count
@@ -2030,9 +2051,9 @@ public sealed class PerfCollectorTests
                 $err = ''
                 try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) | Out-Null } catch { $err = $_.Exception.Message }
                 $after = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'bn-sim-console-*').Count
-                [pscustomobject]@{ Log = @(Get-Content -LiteralPath $log -Encoding utf8); Lines = $lines; AppPid = $cap.AppPid; DirGone = -not (Test-Path -LiteralPath $capDir); Ended = $ended; Error = $err; Leftover = $after - $before }
+                [pscustomobject]@{ Log = @(Get-Content -LiteralPath $log -Encoding utf8); Lines = $lines; AppPid = $cap.AppPid; DirGone = -not (Test-Path -LiteralPath $capDir); Ended = $ended; Error = $err; Leftover = $after - $before; ColonPath = $capDir.Contains(':') }
             }
-            finally { $env:BN_PERF_XCRUN = $null; $env:FAKE_NOPID = $null; $env:SIMCTL_CHILD_BN_LOG_LEVEL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
+            finally { $env:TMPDIR = $oldTmp; $env:BN_PERF_XCRUN = $null; $env:FAKE_NOPID = $null; $env:SIMCTL_CHILD_BN_LOG_LEVEL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
             """;
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Invoke-Command", Block(Body)),
@@ -2046,6 +2067,7 @@ public sealed class PerfCollectorTests
         Assert.Equal(["SIMCTL_CHILD_BN_LAUNCH_COMPONENT=PerfProbe", "SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=YES"], log[1..3]);
         Assert.StartsWith("simctl terminate S1 io.blazornative.bnhost", log[3]);
         Assert.Contains("SIMCTL_CHILD_BN_LOG_LEVEL=Verbose", log[^4..]);
+        Assert.True(r[0].GetProperty("ColonPath").GetBoolean(), "the capture's path must hold a colon, so the fake's argument reading is exercised");
         Assert.Equal(["hello from the app"], Strings(r[0].GetProperty("Lines")));
         Assert.Equal(1, r[0].GetProperty("AppPid").GetInt32());
         Assert.True(r[0].GetProperty("Ended").GetBoolean(), "the stop must read the tails to their end and stop them");
