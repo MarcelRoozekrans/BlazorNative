@@ -5,8 +5,8 @@
   system calls Get-RunLogPath, Get-SideWriteError, Remove-KindLogs and Initialize-SideDir make, the process
   Invoke-BoundedProcess starts for the collectors' tool calls, and the reads Wait-ForLines is handed.
   Phase 19.7 adds the pure helpers of the iPhone console collector: Get-ConsoleLines, Test-BootConsoleComplete,
-  Test-Q1DefaultConsole, Get-DeviceFactsError, Format-DeviceFacts, Remove-DeviceIdentity and
-  Test-DeviceIdentityFree. They read only their input.
+  Test-Q1DefaultConsole, Get-DeviceFactsError, Format-DeviceFacts, Get-UsableAliases, Remove-DeviceIdentity
+  and Test-DeviceIdentityFree. They read only their input.
 
 .DESCRIPTION
   One copy, so the two collectors cannot drift. tests/BlazorNative.Runtime.Tests/PerfCollectorTests.cs feeds
@@ -385,27 +385,44 @@ function Assert-DeviceIdentity {
     if ($null -eq $Udid -or $Udid.Length -lt 2) { throw 'the UDID is empty or shorter than 2 characters' }
 }
 
-# Literal redaction: the name as typed (ordinal), the UDID in any case. Regex characters in the name are data.
+# The extra identifiers a device is known by besides its name and UDID: the -Device value, the CoreDevice
+# identifier and its coredevice.local hostnames. Each is matched case-insensitively; one shorter than 2
+# characters is left out, as the identity guard refuses such a name, so it cannot erase every line.
+function Get-UsableAliases {
+    param([string[]]$Aliases)
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $out = foreach ($a in @($Aliases)) { if ($null -ne $a -and $a.Length -ge 2 -and $seen.Add($a)) { $a } }
+    # Longest first, so a hostname is replaced whole before a shorter alias inside it can match.
+    return , [string[]]@($out | Sort-Object -Property Length -Descending)
+}
+
+# Literal redaction: the name as typed (ordinal), the UDID in any case, and each alias in any case as <device>.
+# Regex characters in any of them are data.
 function Remove-DeviceIdentity {
-    param([string[]]$Lines, [string]$DeviceName, [string]$Udid)
+    param([string[]]$Lines, [string]$DeviceName, [string]$Udid, [string[]]$Aliases = @())
     Assert-DeviceIdentity $DeviceName $Udid
     # One pass over the original line, so a replacement is never searched again: the name is matched
-    # case-sensitively, the UDID case-insensitively, through one alternation of the two escaped literals.
+    # case-sensitively, the UDID and the aliases case-insensitively, through one alternation of the escaped
+    # literals. At one position the name and the UDID are tried first, so a -Device that is the UDID reads <udid>.
     $pattern = '(?<n>(?-i:' + [regex]::Escape($DeviceName) + '))|(?<u>(?i:' + [regex]::Escape($Udid) + '))'
-    $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) if ($m.Groups['n'].Success) { '<device-name>' } else { '<udid>' } }
+    $usable = Get-UsableAliases $Aliases
+    if ($usable.Count -gt 0) { $pattern += '|(?<a>(?i:' + (($usable | ForEach-Object { [regex]::Escape($_) }) -join '|') + '))' }
+    $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) if ($m.Groups['n'].Success) { '<device-name>' } elseif ($m.Groups['u'].Success) { '<udid>' } else { '<device>' } }
     $out = foreach ($l in @($Lines)) { [regex]::Replace($l, $pattern, $evaluator, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant) }
     return , [string[]]@($out)
 }
 
-# True when no line holds the name or the UDID once the redaction placeholders are removed, so a device
-# named like a placeholder word passes after it is redacted.
+# True when no line holds the name, the UDID or an alias once the redaction placeholders are removed, so a
+# device named like a placeholder word passes after it is redacted.
 function Test-DeviceIdentityFree {
-    param([string[]]$Lines, [string]$DeviceName, [string]$Udid)
+    param([string[]]$Lines, [string]$DeviceName, [string]$Udid, [string[]]$Aliases = @())
     Assert-DeviceIdentity $DeviceName $Udid
+    $usable = Get-UsableAliases $Aliases
     foreach ($l in @($Lines)) {
-        $x = $l.Replace('<device-name>', '').Replace('<udid>', '')
+        $x = $l.Replace('<device-name>', '').Replace('<udid>', '').Replace('<device>', '')
         if ($x.Contains($DeviceName)) { return $false }
         if ($x.IndexOf($Udid, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $false }
+        foreach ($a in $usable) { if ($x.IndexOf($a, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $false } }
     }
     return $true
 }

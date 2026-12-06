@@ -754,9 +754,14 @@ public sealed class PerfCollectorTests
             """;
         JsonElement[] r = await RunAsync("interleave", new Call("Invoke-Command", Block(Body)));
         string[] got = Strings(r[0]);
-        Assert.Equal("simctl terminate UDID-1 io.blazornative.bnhost.v015", got[0]);
-        Assert.Equal("simctl terminate UDID-1 io.blazornative.bnhost", got[1]);
-        Assert.StartsWith("stopping the v015 side (io.blazornative.bnhost.v015) failed", got[2]);
+        string failed = got[^1];
+        // The failed device stop names the side.
+        Assert.StartsWith("stopping the v015 side (io.blazornative.bnhost.v015) failed", failed);
+        // The simulator stop terminates the named bundle, then confirms through the launchd job list.
+        Assert.Equal(
+            ["simctl terminate UDID-1 io.blazornative.bnhost.v015", "simctl spawn UDID-1 launchctl list",
+             "simctl terminate UDID-1 io.blazornative.bnhost", "simctl spawn UDID-1 launchctl list"],
+            got[..^1]);
     }
 
     // ── Invoke-BoundedProcess: one deadline for the exit and both pipes ─────────
@@ -1459,5 +1464,183 @@ public sealed class PerfCollectorTests
             File.Delete(doubled);
             File.Delete(noFrame);
         }
+    }
+    // ── 19.7 final review: resume, retry in place, the wider identity, the stop's controls ─────────
+
+    private const string FakeName = "Test Phone (2)";
+    private const string FakeUdid = "00008110-000000000000001E";
+    private const string FakeCoreDeviceId = "1A2B3C4D-0000-4000-8000-00000000000A";
+    private const string FakeHostname = "Test-Phone-2.coredevice.local";
+
+    // Finding 4: the CoreDevice identifier the kit passes as -Device, and the phone's coredevice.local hostname,
+    // are as identifying as its name and UDID, so files and messages redact them too.
+    [Fact]
+    public async Task DeviceIdentity_RedactsTheCoreDeviceIdentifierAndHostname()
+    {
+        string details = JsonSerializer.Serialize(new
+        {
+            result = new
+            {
+                identifier = FakeCoreDeviceId,
+                connectionProperties = new { potentialHostnames = new[] { FakeUdid + ".coredevice.local", FakeHostname } },
+                deviceProperties = new { name = FakeName },
+                hardwareProperties = new { udid = FakeUdid },
+            },
+        });
+        string root = Path.Combine(Path.GetTempPath(), "bn-device-alias-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string facts = Path.Combine(root, "facts.txt");
+        File.WriteAllText(facts, "model: iPhone 13\nios: 17.2\nsigning: free\ncharging: battery\n");
+        string log = Path.Combine(root, "boot-0.log");
+        object ctx = new { Name = FakeName, Udid = FakeUdid, Aliases = new[] { FakeCoreDeviceId, FakeHostname }, OutDir = root, FactsFile = facts };
+        try
+        {
+            JsonElement[] r = await RunAsync("ios-device",
+                new Call("Get-DeviceIdentity", details),
+                new Call("Write-RedactedLines", log,
+                    Arr("tunnel to " + FakeHostname + " up", "device " + FakeCoreDeviceId.ToLowerInvariant() + " paired", "host " + FakeUdid + ".coredevice.local"), ctx),
+                new Call("Test-DeviceIdentityFree", Arr("tunnel to " + FakeHostname.ToUpperInvariant()), FakeName, FakeUdid, new[] { FakeHostname }),
+                new Call("Test-DeviceIdentityFree", Arr("tunnel to <device> up"), FakeName, FakeUdid, new[] { FakeHostname }),
+                new Call("Invoke-Command", Block(
+                    $"$script:Device = '{FakeCoreDeviceId}'; $script:Ctx = [pscustomobject]@{{ Name = '{FakeName}'; Udid = '{FakeUdid}'; Aliases = @('{FakeHostname}') }}; "
+                    + $"Format-Redacted 'no tunnel to {FakeHostname} for {FakeCoreDeviceId}'")));
+
+            Assert.Equal([FakeCoreDeviceId, FakeUdid + ".coredevice.local", FakeHostname], Strings(r[0].GetProperty("Aliases")));
+            Assert.Equal(["tunnel to <device> up", "device <device> paired", "host <udid>.coredevice.local"], File.ReadAllLines(log));
+            Assert.False(r[2].GetBoolean());
+            Assert.True(r[3].GetBoolean());
+            Assert.Equal("no tunnel to <device> for <device>", r[4].GetString());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Finding 3: from iOS 16 a phone's default name is "iPhone", which is also the start of every model. A fact
+    // that redaction would change is refused, naming the rename, never written as "<device-name> 15".
+    [Fact]
+    public async Task DeviceFacts_RefuseAFactTheRedactionWouldChange_AndNameTheRename()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bn-device-facts-" + Guid.NewGuid().ToString("N"));
+        string renamed = Path.Combine(root, "renamed");
+        string defaultName = Path.Combine(root, "default");
+        Directory.CreateDirectory(renamed);
+        Directory.CreateDirectory(defaultName);
+        string facts = Path.Combine(root, "facts.txt");
+        File.WriteAllText(facts, "model: iPhone 15\nios: 17.5\nsigning: free\ncharging: charging\n");
+        try
+        {
+            (JsonElement Value, string? Error)[] r = await RunCatchingAsync("ios-device",
+                new Call("Write-RedactedLines", Path.Combine(defaultName, "q1-head-default.txt"), Arr("quiet"),
+                    new { Name = "iPhone", Udid = FakeUdid, OutDir = defaultName, FactsFile = facts }),
+                new Call("Write-RedactedLines", Path.Combine(renamed, "q1-head-default.txt"), Arr("quiet"),
+                    new { Name = "BnTest", Udid = FakeUdid, OutDir = renamed, FactsFile = facts }));
+
+            Assert.NotNull(r[0].Error);
+            Assert.Contains("the model fact holds the phone's name or one of its identifiers", r[0].Error);
+            Assert.Contains("Settings > General > About > Name", r[0].Error);
+            Assert.DoesNotContain("iPhone 15", r[0].Error);
+            Assert.False(File.Exists(Path.Combine(defaultName, "device.txt")));
+            Assert.False(File.Exists(Path.Combine(defaultName, "q1-head-default.txt")));
+            Assert.Null(r[1].Error);
+            Assert.Equal(["model: iPhone 15", "ios: 17.5", "signing: free", "charging: charging"], File.ReadAllLines(Path.Combine(renamed, "device.txt")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Finding 6: devicectl may list an executable under /var where the app URL says /private/var, or
+    // percent-encode a character the other leaves plain. Either would make the matcher see no process, and a
+    // stop would then read as done.
+    [Fact]
+    public async Task DeviceAppPids_MatchAcrossThePrivatePrefixAndPercentEncoding()
+    {
+        string processes = JsonSerializer.Serialize(new
+        {
+            result = new
+            {
+                runningProcesses = new object[]
+                {
+                    new { executable = "file:///var/containers/Bundle/Application/0A0A0A0A-1111-4111-8111-111111111111/BnHost.app/BnHost", processIdentifier = 412 },
+                    new { executable = "file:///private/var/containers/Bundle/Application/0C0C0C0C/Bn%20Host.app/Bn%20Host", processIdentifier = 600 },
+                },
+            },
+        });
+
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Get-AppPids", processes, ContainerHead),
+            new Call("Get-AppPids", processes, "file:///var/containers/Bundle/Application/0C0C0C0C/Bn Host.app/"),
+            new Call("ConvertTo-PlainPath", "file:///private/var/a%20b/"),
+            new Call("ConvertTo-PlainPath", "/private/tmp/x"));
+
+        Assert.Equal([412], Ints(r[0]));
+        Assert.Equal([600], Ints(r[1]));
+        Assert.Equal("/var/a b/", r[2].GetString());
+        Assert.Equal("/tmp/x", r[3].GetString());
+    }
+
+    // Finding 6: Stop-App confirms the stop on both transports, and its device check has a positive control. A
+    // boot whose marks just arrived is certainly running, so on a device the pid lookup must find it.
+    [Fact]
+    public async Task DeviceStopApp_ConfirmsTheSimulatorStop_AndABootNeedsThePidMatcherToSeeTheApp()
+    {
+        string side = Path.Combine(Path.GetTempPath(), "bn-device-boot-" + Guid.NewGuid().ToString("N"));
+        const string Xcrun = """
+            $global:X = New-Object System.Collections.Generic.List[string]
+            function script:Invoke-Xcrun {
+                param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail)
+                $global:X.Add(($XcrunArgs -join ' '))
+                if ($XcrunArgs[1] -eq 'spawn') {
+                    $global:Lists++
+                    if ($global:Lists -le $global:RunningFor) { return , @("PID`tStatus`tLabel", "412`t0`tUIKitApplication:io.blazornative.bnhost[1a2b][rb-legacy]") }
+                    return , @("PID`tStatus`tLabel")
+                }
+                return , @()
+            }
+            'stubbed'
+            """;
+        static string StopCase(int runningFor, int grace) => string.Join("; ",
+            $"$global:X.Clear(); $global:Lists = 0; $global:RunningFor = {runningFor}",
+            $"$err = $null; try {{ Stop-App simulator S1 io.blazornative.bnhost {grace} }} catch {{ $err = $_.Exception.Message }}",
+            "[pscustomobject]@{ Calls = $global:X.ToArray(); Error = $err }");
+        const string BootStubs = """
+            $script:Bundle = 'io.blazornative.bnhost'; $script:Ctx = $null
+            $global:Written = 0
+            function script:Stop-App { }
+            function script:Start-ConsoleCapture { [pscustomobject]@{ Process = $null; Buffer = $null; Transport = $script:Transport; Device = 'D1'; Bundle = 'io.blazornative.bnhost' } }
+            function script:Wait-ConsoleCapture { , [string[]]@('BNPERF boot.start t=1', 'BNPERF boot.content t=2') }
+            function script:Get-RunningAppPids { $global:Pids }
+            function script:Write-RedactedLines { $global:Written++ }
+            'stubbed'
+            """;
+        string BootCase(string transport, string pids) => string.Join("; ",
+            $"$script:Transport = '{transport}'; $script:Device = 'D1'; $global:Pids = @({pids}); $global:Written = 0",
+            $"$err = $null; try {{ Invoke-BootRun '{side}' 0 }} catch {{ $err = $_.Exception.Message }}",
+            "[pscustomobject]@{ Written = $global:Written; Error = $err }");
+
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(Xcrun)),
+            new Call("Invoke-Command", Block(StopCase(runningFor: 1, grace: 5))),
+            new Call("Invoke-Command", Block(StopCase(runningFor: 1000, grace: 1))),
+            new Call("Invoke-Command", Block(BootStubs)),
+            new Call("Invoke-Command", Block(BootCase("device", ""))),
+            new Call("Invoke-Command", Block(BootCase("device", "412"))),
+            new Call("Invoke-Command", Block(BootCase("simulator", ""))));
+
+        // The simulator stop: terminate, then the launchd job list until the app's job is gone.
+        Assert.Equal(JsonValueKind.Null, r[1].GetProperty("Error").ValueKind);
+        Assert.Equal(["simctl terminate S1 io.blazornative.bnhost", "simctl spawn S1 launchctl list", "simctl spawn S1 launchctl list"], Strings(r[1].GetProperty("Calls")));
+        Assert.StartsWith("io.blazornative.bnhost still running after terminate: pids 412", r[2].GetProperty("Error").GetString());
+
+        Assert.StartsWith("pid matcher found no process for a running app", r[4].GetProperty("Error").GetString());
+        Assert.Equal(0, r[4].GetProperty("Written").GetInt32());
+        Assert.Equal(JsonValueKind.Null, r[5].GetProperty("Error").ValueKind);
+        Assert.Equal(1, r[5].GetProperty("Written").GetInt32());
+        // The simulator has no device pid lookup to control.
+        Assert.Equal(JsonValueKind.Null, r[6].GetProperty("Error").ValueKind);
+        Assert.Equal(1, r[6].GetProperty("Written").GetInt32());
     }
 }

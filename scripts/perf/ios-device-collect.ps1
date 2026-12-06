@@ -42,9 +42,11 @@
            Verbose launch that must show boot.start, boot.content, frame.recv and frame.applied.
 
   Redaction. Before anything is written the collector reads the target's name and UDID: from
-  `devicectl device info details` on a device, from `simctl list devices --json` on a simulator. Every
-  file goes through Write-RedactedLines, which replaces both with placeholders and refuses to write a
-  file that still holds either. Its first call records device.txt, from a prompt or -FactsFile.
+  `devicectl device info details` on a device, from `simctl list devices --json` on a simulator. On a
+  device it also reads the CoreDevice identifier and the coredevice.local hostnames, and the -Device value
+  counts too. Every file goes through Write-RedactedLines, which replaces all of them with placeholders and
+  refuses to write a file that still holds one. Its first call records device.txt, from a prompt or
+  -FactsFile, and refuses a fact that redaction would change, such as a model that starts with the name.
 
   Requirements: pwsh 7, macOS with Xcode 15 or later (devicectl), and for the device transport an iPhone
   paired with the Mac, with the side's app installed. The boot and click kinds require -Sdk and -Commit.
@@ -140,14 +142,14 @@ function Format-ClickTimeout {
 
 # An error message as it may be printed: the -Device value, which may be an alias such as a CoreDevice id,
 # an ECID or a partial name, replaced in any case, so a failing xcrun call cannot print it; and once the
-# collector knows them, the device's name and UDID as in the files. A -Device shorter than 2 characters
+# collector knows them, the device's name, UDID and other identifiers as in the files. A -Device shorter than 2 characters
 # is left alone, as the identity guard does, so it cannot erase the message.
 # The name and UDID go first, so a -Device that is the UDID still reads <udid>; the alias pass then skips
 # the placeholders already written, so a short alias cannot cut into one.
 function Format-Redacted {
     param([string]$Text)
     $ctx = Get-Variable -Name Ctx -Scope Script -ValueOnly -ErrorAction SilentlyContinue
-    if ($null -ne $ctx) { $Text = (Remove-DeviceIdentity @($Text -split "`n") $ctx.Name $ctx.Udid) -join "`n" }
+    if ($null -ne $ctx) { $Text = (Remove-DeviceIdentity @($Text -split "`n") $ctx.Name $ctx.Udid (Get-CtxAliases $ctx)) -join "`n" }
     $dev = Get-Variable -Name Device -Scope Script -ValueOnly -ErrorAction SilentlyContinue
     if ($dev -and ([string]$dev).Length -ge 2) {
         $pattern = '(?<keep><device-name>|<udid>|<device>)|' + [regex]::Escape([string]$dev)
@@ -157,11 +159,16 @@ function Format-Redacted {
     return $Text
 }
 
-# A file URL or path without its scheme, so `file:///private/...` and `/private/...` compare alike.
+# A file URL or path in one plain form, so the two devicectl lists compare alike: the scheme removed, any
+# percent-encoding decoded, and the /private prefix of /private/var dropped, since iOS reaches /var through a
+# link to /private/var and one list may name either.
 function ConvertTo-PlainPath {
     param([string]$Url)
-    if ($Url.StartsWith('file://', [System.StringComparison]::OrdinalIgnoreCase)) { return $Url.Substring(7) }
-    return $Url
+    $p = $Url
+    if ($p.StartsWith('file://', [System.StringComparison]::OrdinalIgnoreCase)) { $p = $p.Substring(7) }
+    $p = [System.Uri]::UnescapeDataString($p)
+    if ($p.StartsWith('/private/', [System.StringComparison]::Ordinal)) { $p = $p.Substring(8) }
+    return $p
 }
 
 # The pids of the processes whose executable lies under the app's install URL. `devicectl device info
@@ -203,14 +210,37 @@ function Get-AppUrl {
 }
 
 # The device's name and UDID from `devicectl device info details --json-output`:
-# result.deviceProperties.name and result.hardwareProperties.udid. Shape unproven until session 1.
+# result.deviceProperties.name and result.hardwareProperties.udid, and as Aliases the other identifiers it
+# names when present: result.identifier, the CoreDevice id the kit passes as -Device, and the
+# coredevice.local hostnames in result.connectionProperties, one of which is built from the device name.
+# Shape unproven until session 1.
 function Get-DeviceIdentity {
     param([string]$DetailsJson)
     $doc = $DetailsJson | ConvertFrom-Json
     try { $name = [string]$doc.result.deviceProperties.name; $udid = [string]$doc.result.hardwareProperties.udid }
     catch { throw "devicectl device info details has no result.deviceProperties.name or result.hardwareProperties.udid: $($_.Exception.Message)" }
     Assert-DeviceIdentity $name $udid
-    return [pscustomobject]@{ Name = $name; Udid = $udid }
+    $aliases = New-Object System.Collections.Generic.List[string]
+    $id = $doc.result.PSObject.Properties['identifier']
+    if ($null -ne $id -and $id.Value) { $aliases.Add([string]$id.Value) }
+    $conn = $doc.result.PSObject.Properties['connectionProperties']
+    if ($null -ne $conn -and $null -ne $conn.Value) {
+        foreach ($key in 'potentialHostnames', 'localHostnames') {
+            $hosts = $conn.Value.PSObject.Properties[$key]
+            if ($null -eq $hosts) { continue }
+            foreach ($h in @($hosts.Value)) { if ($h) { $aliases.Add([string]$h) } }
+        }
+    }
+    return [pscustomobject]@{ Name = $name; Udid = $udid; Aliases = [string[]]$aliases.ToArray() }
+}
+
+# A context's aliases: its Aliases property, or none when it has no such property.
+function Get-CtxAliases {
+    param([object]$Ctx)
+    if ($null -eq $Ctx) { return , [string[]]@() }
+    $p = $Ctx.PSObject.Properties['Aliases']
+    if ($null -eq $p -or $null -eq $p.Value) { return , [string[]]@() }
+    return , [string[]]@($p.Value | ForEach-Object { [string]$_ })
 }
 
 # The simulator's name and UDID from `simctl list devices --json`: devices.<runtime>[] with name and udid.
@@ -221,7 +251,7 @@ function Get-SimulatorIdentity {
         foreach ($d in @($runtime.Value)) {
             if ($null -ne $d -and [string]::Equals([string]$d.udid, $Udid, [System.StringComparison]::OrdinalIgnoreCase)) {
                 Assert-DeviceIdentity ([string]$d.name) ([string]$d.udid)
-                return [pscustomobject]@{ Name = [string]$d.name; Udid = [string]$d.udid }
+                return [pscustomobject]@{ Name = [string]$d.name; Udid = [string]$d.udid; Aliases = [string[]]@() }
             }
         }
     }
@@ -270,12 +300,14 @@ function Read-DeviceFactsFile {
 
 # ── Writes: every file goes through Write-RedactedLines ─────────────────────
 
-# $Ctx is { Name, Udid, OutDir, FactsFile }: the identity to redact, the output root that holds device.txt,
-# and the facts file, or empty to prompt.
+# $Ctx is { Name, Udid, Aliases, OutDir, FactsFile }: the identity to redact, with the -Device value and the
+# identifiers from Get-DeviceIdentity as Aliases, the output root that holds device.txt, and the facts file,
+# or empty to prompt.
 function Write-RedactedFile {
     param([string]$Path, [string[]]$Lines, [object]$Ctx)
-    $red = Remove-DeviceIdentity @($Lines) $Ctx.Name $Ctx.Udid
-    if (-not (Test-DeviceIdentityFree $red $Ctx.Name $Ctx.Udid)) {
+    $aliases = Get-CtxAliases $Ctx
+    $red = Remove-DeviceIdentity @($Lines) $Ctx.Name $Ctx.Udid $aliases
+    if (-not (Test-DeviceIdentityFree $red $Ctx.Name $Ctx.Udid $aliases)) {
         throw "refusing to write ${Path}: it still holds the device name or UDID after redaction"
     }
     $text = $(if ($red.Count -gt 0) { ($red -join "`n") + "`n" } else { '' })
@@ -306,7 +338,17 @@ function Confirm-DeviceFacts {
         }
         if ($err) { throw "device facts: $err" }
     }
-    Write-RedactedFile $path (Format-DeviceFacts $f.model $f.ios $f.signing $f.charging) $Ctx
+    # From iOS 16 a phone's default name is "iPhone", the start of every model, so redaction would record
+    # `model: <device-name> 15` and lose the model. A fact redaction would change is refused instead.
+    $lines = Format-DeviceFacts $f.model $f.ios $f.signing $f.charging
+    $red = Remove-DeviceIdentity $lines $Ctx.Name $Ctx.Udid (Get-CtxAliases $Ctx)
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if (-not [string]::Equals($lines[$i], $red[$i], [System.StringComparison]::Ordinal)) {
+            $key = ($lines[$i] -split ':')[0]
+            throw "device facts: the $key fact holds the phone's name or one of its identifiers, so it would be recorded as '$($red[$i])'. Rename the phone for the session under Settings > General > About > Name, for example to BnTest, then rerun."
+        }
+    }
+    Write-RedactedFile $path $lines $Ctx
 }
 
 function Write-RedactedLines {
@@ -417,25 +459,39 @@ function Get-RunningAppPids {
     Get-AppPids (Invoke-DevicectlJson @('device', 'info', 'processes', '--device', $Device)) $url
 }
 
-# Stops the bundle's app. On a device --terminate-existing stops only the bundle being launched, and the
-# capture's kill does not reach the app, so each pid under the app's container is terminated and the list
-# is read again until it is empty, for up to 10 s. Throws when the app is still running.
+# Stops the bundle's app and confirms it is gone, on both transports. On a device --terminate-existing stops
+# only the bundle being launched, and the capture's kill does not reach the app, so each pid under the app's
+# container is terminated. On a simulator `simctl terminate` exits non-zero when nothing runs, so its exit
+# does not decide. Either way the running pids are then read again until none is left, for up to
+# $GraceSeconds. Throws when the app is still running. The device check reads as gone when the pid matcher
+# never matches, so Invoke-BootRun controls it with Assert-AppPidsFound on an app that is certainly running.
 function Stop-App {
-    param([string]$Transport, [string]$Device, [string]$Bundle)
+    param([string]$Transport, [string]$Device, [string]$Bundle, [int]$GraceSeconds = 10)
     if ($Transport -eq 'simulator') {
         Invoke-Xcrun @('simctl', 'terminate', $Device, $Bundle) 15 -AllowFail | Out-Null
-        return
     }
-    foreach ($p in @(Get-RunningAppPids $Transport $Device $Bundle)) {
-        Invoke-Xcrun @('devicectl', 'device', 'process', 'terminate', '--device', $Device, '--pid', "$p") 30 -AllowFail | Out-Null
+    else {
+        foreach ($p in @(Get-RunningAppPids $Transport $Device $Bundle)) {
+            Invoke-Xcrun @('devicectl', 'device', 'process', 'terminate', '--device', $Device, '--pid', "$p") 30 -AllowFail | Out-Null
+        }
     }
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     while ($true) {
         $left = @(Get-RunningAppPids $Transport $Device $Bundle)
         if ($left.Count -eq 0) { return }
-        if ($clock.Elapsed.TotalSeconds -ge 10) { throw "$Bundle still running after terminate: pids $($left -join ', ')" }
+        if ($clock.Elapsed.TotalSeconds -ge $GraceSeconds) { throw "$Bundle still running after terminate: pids $($left -join ', ')" }
         Start-Sleep -Milliseconds 500
     }
+}
+
+# The positive control of Stop-App's device check. A boot whose marks have just arrived is certainly running,
+# so the pid lookup must find it; a lookup that never matches would read every stop as done. The simulator's
+# launchd job list needs no such control from the collector: interleave's ios lane judges its stops by it.
+function Assert-AppPidsFound {
+    param([string]$Transport, [string]$Device, [string]$Bundle)
+    if ($Transport -ne 'device') { return }
+    if (@(Get-RunningAppPids $Transport $Device $Bundle).Count -gt 0) { return }
+    throw "pid matcher found no process for a running app: $Bundle printed its boot marks, but no process listed by devicectl device info processes lies under its install URL, so a stop could not be confirmed. Send this message with the bundle."
 }
 
 # Launches the app with its console attached and returns at once. Stdin is redirected and never written,
@@ -526,6 +582,7 @@ function Invoke-BootRun {
     try {
         $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
         $lines = Wait-ConsoleCapture $cap { param($l) Test-BootConsoleComplete $l } 'exactly one boot.start, then exactly one boot.content' 60
+        Assert-AppPidsFound $script:Transport $script:Device $script:Bundle
         Write-RedactedLines $path $lines $script:Ctx
         Write-Host "boot run $RunNumber -> $path"
     }
@@ -620,7 +677,7 @@ if ($MyInvocation.InvocationName -ne '.') {
 
         # The identity first: nothing is written before the collector knows what to redact.
         $identity = Get-TargetIdentity $Transport $Device
-        $script:Ctx = [pscustomobject]@{ Name = $identity.Name; Udid = $identity.Udid; OutDir = $Out; FactsFile = $FactsFile }
+        $script:Ctx = [pscustomobject]@{ Name = $identity.Name; Udid = $identity.Udid; Aliases = [string[]](@($Device) + @($identity.Aliases)); OutDir = $Out; FactsFile = $FactsFile }
 
         $sideDir = Join-Path $Out $Side
         if ($Kind -ne 'q1') {
@@ -629,7 +686,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 if ($err) { throw $err }
             }
             # meta.json is written by Initialize-SideDir, so its two values are checked here instead.
-            if (-not (Test-DeviceIdentityFree @($Sdk, $Commit) $identity.Name $identity.Udid)) { throw '-Sdk or -Commit holds the device name or UDID' }
+            if (-not (Test-DeviceIdentityFree @($Sdk, $Commit) $identity.Name $identity.Udid $script:Ctx.Aliases)) { throw '-Sdk or -Commit holds the device name, UDID or another of its identifiers' }
             $sideDir = Initialize-SideDir $sideDir $Kind (Get-RunList $Runs $Run) ([bool]$Force) ($Run -lt 0) $Sdk $Commit
         }
         else { New-Item -ItemType Directory -Force -Path $Out | Out-Null }
