@@ -21,7 +21,8 @@
                --environment-variables <json> <bundle>
     simulator  xcrun simctl launch --terminate-running-process --stdout=<file> --stderr=<file> <d> <bundle>,
                with the environment passed as SIMCTL_CHILD_ variables. It returns once it prints
-               "<bundle>: <pid>", and the capture tails the two host files. No simctl client stays
+               "<bundle>: <pid>", and the capture then tails the two host files, which simctl creates
+               and may replace, so a tail reopens a path that comes to name another file. No simctl client stays
                attached: in the CI dry run every simctl call hung once a long-lived
                `simctl launch --console-pty` had run, while ios-collect.ps1, which never attaches one,
                works on the same runners.
@@ -346,6 +347,17 @@ function Get-SimulatorAppState {
     return 'starting'
 }
 
+# The q1 violations as stderr lines, printed as they are rather than as ErrorRecords that bury them: each one
+# redacted and on one line, its own line breaks shown as ` | `, at most 20, then a count of the rest.
+function Get-Q1ViolationLines {
+    param([string[]]$Failures)
+    $all = @($Failures)
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($f in ($all | Select-Object -First 20)) { $out.Add('ios-device-collect: q1: ' + ((Format-Redacted $f) -replace '\r?\n', ' | ')) }
+    if ($all.Count -gt 20) { $out.Add("ios-device-collect: q1: $($all.Count - 20) more violation(s) not shown") }
+    return , [string[]]$out.ToArray()
+}
+
 # The collector's last words for a failure: the redacted line for stderr and the exit code.
 function Get-CollectorFailure {
     param([string]$Kind, [string]$Message)
@@ -462,7 +474,10 @@ public sealed class BnConsoleBuffer
         _pumps = new[] { Pump(stdout), Pump(stderr) };
     }
 
-    // Tails two files that another process appends to, until Stop is called and each is read to its end.
+    // Tails two files that another process appends to, until Stop is called and each is read to its end. A
+    // path that does not exist yet is waited for. A path that comes to name another file, or whose file is
+    // cut shorter than what was read, is opened again and read from its start: simctl creates the files it
+    // is given, and may replace a file already at the path, which would leave a handle on the orphan.
     public BnConsoleBuffer(string stdoutPath, string stderrPath)
     {
         _pumps = new[] { Tail(stdoutPath), Tail(stderrPath) };
@@ -497,22 +512,51 @@ public sealed class BnConsoleBuffer
     {
         var buf = new char[4096];
         var line = new StringBuilder();
+        FileStream fs = null;
+        StreamReader reader = null;
         try
         {
-            using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var reader = new StreamReader(fs, new UTF8Encoding(false), false))
+            while (true)
             {
-                while (true)
+                bool last = _stopping;
+                if (reader == null)
                 {
-                    bool last = _stopping;
-                    int n = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
-                    if (n > 0) { Take(buf, n, line); continue; }
-                    if (last) break;
-                    await Task.Delay(100).ConfigureAwait(false);
+                    fs = TryOpen(path);
+                    if (fs != null) { reader = new StreamReader(fs, new UTF8Encoding(false), false); line.Clear(); }
+                    else if (last) break;
+                    else { await Task.Delay(100).ConfigureAwait(false); continue; }
                 }
+                int n = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
+                if (n > 0) { Take(buf, n, line); continue; }
+                if (Replaced(fs, path)) { reader.Dispose(); reader = null; fs = null; continue; }
+                if (last) break;
+                await Task.Delay(100).ConfigureAwait(false);
             }
         }
         catch (Exception) { }
+        finally { if (reader != null) reader.Dispose(); }
+    }
+
+    private static FileStream TryOpen(string path)
+    {
+        try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    // Whether the path no longer names the file the handle reads to its end: cut shorter than what was read, or
+    // replaced. A file that is only appended to has a length at the path between two reads of the handle's own
+    // length, so a length outside them is another file. A path with no file keeps the handle until one appears;
+    // a replacement whose length happens to match is caught once it grows.
+    private static bool Replaced(FileStream fs, string path)
+    {
+        long before = fs.Length;
+        if (fs.Position > before) return true;
+        var info = new FileInfo(path);
+        if (!info.Exists) return false;
+        long atPath = info.Length;
+        long after = fs.Length;
+        return atPath < before || atPath > after;
     }
 
     public string Snapshot() { lock (_gate) return _text.ToString(); }
@@ -645,16 +689,16 @@ function Start-ConsoleCapture {
     return [pscustomobject]@{ Process = $proc; Buffer = $buffer; Transport = $Transport; Device = $Device; Bundle = $Bundle }
 }
 
-# The simulator's capture: the app's two streams go to two host files, tailed from before the launch, and the
-# launch itself is one bounded simctl call that returns with the pid. Nothing stays attached to the simulator.
+# The simulator's capture: the app's two streams go to two host files, and the launch itself is one bounded
+# simctl call that returns with the pid. Nothing stays attached to the simulator. simctl creates the files, and
+# may replace a file already at the path, so none is created beforehand and the tails open them only once
+# the launch has returned, reading from the start; the tail also reopens a path that comes to name another file.
 function Start-SimulatorCapture {
     param([string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-sim-console-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
     $outFile = Join-Path $dir 'stdout.txt'
     $errFile = Join-Path $dir 'stderr.txt'
-    foreach ($f in $outFile, $errFile) { [System.IO.File]::WriteAllText($f, '') }
-    $buffer = New-FileConsoleBuffer $outFile $errFile
     try {
         $cmd = Get-CaptureCommand 'simulator' $Device $Bundle $EnvVars $outFile $errFile
         $childEnv = @{}
@@ -664,11 +708,10 @@ function Start-SimulatorCapture {
         if ($null -eq $appPid) { throw "simctl launch printed no pid for ${Bundle}:`n$($said -join "`n")" }
     }
     catch {
-        $buffer.Stop()
-        [void]$buffer.WaitPumps(2000)
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
         throw
     }
+    $buffer = New-FileConsoleBuffer $outFile $errFile
     return [pscustomobject]@{ Process = $null; Buffer = $buffer; Transport = 'simulator'; Device = $Device; Bundle = $Bundle; Dir = $dir; AppPid = $appPid; AppSeen = $false }
 }
 
@@ -836,7 +879,7 @@ function Invoke-Q1 {
         foreach ($f in (Test-Q1Verbose $verbose)) { $failures.Add($f) }
 
         if ($failures.Count -gt 0) {
-            $failures | Select-Object -First 20 | ForEach-Object { Write-Error (Format-Redacted $_) -ErrorAction Continue }
+            foreach ($l in (Get-Q1ViolationLines $failures.ToArray())) { [Console]::Error.WriteLine($l) }
             throw "q1 failed with $($failures.Count) violation(s)"
         }
         Write-Host 'q1 passed: quiet at the default level, all four boot marks at Verbose'

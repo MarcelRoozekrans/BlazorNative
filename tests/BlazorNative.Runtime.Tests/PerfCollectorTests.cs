@@ -1880,13 +1880,31 @@ public sealed class PerfCollectorTests
             "$b.Stop()",
             "if (-not $b.WaitPumps(5000)) { throw 'the tails did not stop' }",
             "[pscustomobject]@{ Mid = $mid; Text = $b.Snapshot(); Lines = @(Get-ConsoleLines $b.Snapshot()) }");
+        // Finding 20: simctl creates the files itself and may replace one already at the path. A tail waits for
+        // a path with no file yet, reopens a path that names another file, and rereads a file cut shorter.
+        string lateOut = Path.Combine(dir, "late-out.txt");
+        string lateErr = Path.Combine(dir, "late-err.txt");
+        string reopen = string.Join("\n",
+            $"$b = New-FileConsoleBuffer '{lateOut}' '{lateErr}'",
+            "Start-Sleep -Milliseconds 400",
+            $"[System.IO.File]::WriteAllText('{lateOut}', \"late`n\")",
+            $"[System.IO.File]::WriteAllText('{lateErr}', \"aaaa`n\")",
+            "Start-Sleep -Milliseconds 600",
+            $"Remove-Item -LiteralPath '{lateOut}'",
+            $"[System.IO.File]::WriteAllText('{lateOut}', \"fresh`n\")",
+            $"$fs = [System.IO.File]::Open('{lateErr}', 'Open', 'Write', 'ReadWrite'); $fs.SetLength(0); $w = [System.IO.StreamWriter]::new($fs); $w.Write(\"b`n\"); $w.Dispose()",
+            "Start-Sleep -Milliseconds 600",
+            "$b.Stop()",
+            "if (-not $b.WaitPumps(5000)) { throw 'the tails did not stop' }",
+            "[pscustomobject]@{ Lines = @(Get-ConsoleLines $b.Snapshot()) }");
         try
         {
             JsonElement[] r = await RunAsync("ios-device",
                 new Call("Get-SimctlLaunchPid", Arr("Launching...", "io.blazornative.bnhost: 4242"), "io.blazornative.bnhost"),
                 new Call("Get-SimctlLaunchPid", Arr("io.blazornative.bnhost.v015: 77"), "io.blazornative.bnhost"),
                 new Call("Get-SimctlLaunchPid", Arr("io.blazornative.bnhost: pending"), "io.blazornative.bnhost"),
-                new Call("Invoke-Command", Block(tail)));
+                new Call("Invoke-Command", Block(tail)),
+                new Call("Invoke-Command", Block(reopen)));
 
             Assert.Equal(4242, r[0].GetInt32());
             Assert.Equal(JsonValueKind.Null, r[1].ValueKind);
@@ -1898,6 +1916,8 @@ public sealed class PerfCollectorTests
             Assert.DoesNotContain("tw", mid);
             Assert.Equal(["err", "one", "two"], Strings(r[3].GetProperty("Lines")).Order(StringComparer.Ordinal).ToArray());
             Assert.DoesNotContain("dispatch.po", r[3].GetProperty("Text").GetString());
+            // Finding 20: the file that appeared late, its replacement and the truncated file's new text are read.
+            Assert.Equal(["aaaa", "b", "fresh", "late"], Strings(r[4].GetProperty("Lines")).Order(StringComparer.Ordinal).ToArray());
         }
         finally
         {
@@ -1971,7 +1991,7 @@ public sealed class PerfCollectorTests
                 'case "$*" in',
                 '  *" launch "*)',
                 "    env | grep '^SIMCTL_CHILD_' | sort >> '$log'",
-                '    for a in "$@"; do case "$a" in --stdout=*) printf "hello from the app\n" >> "${a#--stdout=}" ;; esac; done',
+                '    for a in "$@"; do case "$a" in --stdout=*) f="${a#--stdout=}"; rm -f "$f"; printf "hello from the app\n" > "$f" ;; esac; done',
                 '    if [ -n "$FAKE_NOPID" ]; then echo "launch said nothing useful"; else eval "last=\${$#}"; echo "$last: 1"; fi ;;',
                 'esac',
                 'exit 0')
@@ -2093,5 +2113,22 @@ public sealed class PerfCollectorTests
         // The pure decision: a failed poll is unknown whatever the pids and the seen flag say.
         Assert.Equal("unknown", r[6].GetString());
         Assert.Equal("unknown", r[7].GetString());
+    }
+
+    // Finding 20: the q1 violations reach stderr as plain lines, not as ErrorRecords that bury the message. Each
+    // is redacted and on one line, at most 20, then a count of the rest.
+    [Fact]
+    public async Task Q1Violations_PrintOneRedactedLineEach()
+    {
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block("$script:Device = 'DEV-123'; $script:Ctx = $null; ,(Get-Q1ViolationLines @(\"timed out after 60s waiting for boot.start on dev-123`nlast console line\", 'no BNPERF boot.start at Verbose'))")),
+            new Call("Invoke-Command", Block("(Get-Q1ViolationLines @(1..23 | ForEach-Object { \"violation $_\" }))")));
+
+        Assert.Equal(["ios-device-collect: q1: timed out after 60s waiting for boot.start on <device> | last console line",
+            "ios-device-collect: q1: no BNPERF boot.start at Verbose"], Strings(r[0]));
+        string[] many = Strings(r[1]);
+        Assert.Equal(21, many.Length);
+        Assert.Equal("ios-device-collect: q1: violation 20", many[19]);
+        Assert.Equal("ios-device-collect: q1: 3 more violation(s) not shown", many[20]);
     }
 }
