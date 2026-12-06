@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Phase 19.7: the keychain-access-group for a SIGNED build on a real iPhone.
+	     It sits beside the bare BnHost.entitlements because the two builds need different
+	     groups. On a device, securityd only grants a group that carries the app identifier
+	     prefix, so the bare group makes every SecItem* call return errSecMissingEntitlement
+	     (-34018) and the secure store report Error. The unsigned simulator build has no
+	     prefix to expand, which is why the bare file stays as it is.
+
+	     $(AppIdentifierPrefix) is a literal build variable. Xcode expands it at signing time
+	     from the provisioning profile. Never replace it with a team id: the prefix is not
+	     always the team id. scripts/ios-device/build.sh passes this file as
+	     CODE_SIGN_ENTITLEMENTS for a signed device build only, and its check-entitlements
+	     step fails when the signed app still holds the unexpanded variable.
+
+	     The simulator lane never uses this file: project.yml and the CI workflows name
+	     BnHost.entitlements. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)io.blazornative.bnhost</string>
+	</array>
+</dict>
+</plist>
