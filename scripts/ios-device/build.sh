@@ -26,7 +26,7 @@ usage() {
 usage: build.sh build --side head|v015 [--team <id>] [--unsigned] [--bundle-id <id>]
                       [--baseline-ref <ref>] [--device <id>] [--out <dir>]
        build.sh check-archive <path-to-.a-or-.o>
-       build.sh check-entitlements <printout-file>
+       build.sh check-entitlements [--group <name>] <printout-file>
        build.sh -h | --help
 
 build
@@ -63,14 +63,18 @@ build
     yoga/                      the Yoga source tarball and per-side build files.
 
 check-archive <path>
-  Reads the LC_BUILD_VERSION platform of a .o, or of the first object in a .a, with
-  xcrun vtool -show-build. Passes only on IOS. A simulator slice fails with IOSSIMULATOR in the
-  message: lipo -info prints arm64 for both slices and cannot tell them apart.
-  BN_VTOOL overrides the vtool command, for tests.
+  Checks that a .a or .o is a device slice. xcrun lipo -archs must report arm64 alone, and
+  xcrun vtool -show-build must report the LC_BUILD_VERSION platform IOS, read from the .o or
+  from the first object in the .a. The platform check is what tells the slices apart: lipo
+  prints arm64 for a simulator slice too. A simulator slice fails with IOSSIMULATOR in the
+  message. BN_LIPO and BN_VTOOL override the two commands, for tests.
 
-check-entitlements <printout-file>
+check-entitlements [--group <name>] <printout-file>
   Checks the output of codesign -d --entitlements :- for a signed app. Fails when it still
-  holds the unexpanded $(AppIdentifierPrefix) variable, or has no keychain-access-groups.
+  holds the unexpanded $(AppIdentifierPrefix) variable, has no keychain-access-groups, or has
+  no group that reads <10-character prefix>.<name>. Without --group, <name> may be either side's
+  group, io.blazornative.bnhost or io.blazornative.bnhost.v015. build passes its side's group.
+  The group does not follow --bundle-id: it comes from the side's device entitlements file.
 
 Examples:
   scripts/ios-device/build.sh build --side head --team ABCDE12345 --device <device-id>
@@ -117,16 +121,97 @@ side_id_error() {
   return 0
 }
 
+# Prints the <string> values of the keychain-access-groups array in a plist printout, one per line.
+keychain_groups() {
+  tr '\n' ' ' <"$1" | awk '{
+    i = index($0, "<key>keychain-access-groups</key>")
+    if (i == 0) exit
+    # The array ends at its </array> or, for an empty <array/>, at the next <key>.
+    rest = substr($0, i + length("<key>keychain-access-groups</key>"))
+    k = index(rest, "<key>")
+    if (k > 0) rest = substr(rest, 1, k - 1)
+    j = index(rest, "</array>")
+    if (j > 0) rest = substr(rest, 1, j)
+    while ((s = index(rest, "<string>")) > 0) {
+      rest = substr(rest, s + 8)
+      e = index(rest, "</string>")
+      if (e == 0) break
+      v = substr(rest, 1, e - 1)
+      gsub(/^[ \t]+|[ \t]+$/, "", v)
+      print v
+      rest = substr(rest, e + 9)
+    }
+  }'
+}
+
+# Checks a codesign entitlements printout. $2 is the expected group after the prefix; when it is
+# empty, either side's group is accepted.
 check_entitlements() {
-  local file=$1
+  local file=$1 want=${2-} groups g prefix rest wanted
   [ -f "$file" ] || die "no entitlements printout at $file"
   if grep -qF "$UNEXPANDED_PREFIX" "$file"; then
     die "$file still holds $UNEXPANDED_PREFIX: the keychain group did not expand at signing, which is a project or profile problem; never type a team id in its place"
   fi
   if ! grep -qF 'keychain-access-groups' "$file"; then
-    die "$file has no keychain-access-groups: the app is unsigned or was signed without $DEVICE_ENTITLEMENTS"
+    die "$file has no keychain-access-groups key"
   fi
-  log "entitlements: $file holds an expanded keychain-access-groups"
+  wanted=${want:-$HEAD_BUNDLE_ID or $V015_BUNDLE_ID}
+  groups=$(keychain_groups "$file")
+  while IFS= read -r g; do
+    [ -n "$g" ] || continue
+    case "$g" in *.*) ;; *) continue ;; esac
+    prefix=${g%%.*}
+    rest=${g#*.}
+    [[ $prefix =~ ^[A-Z0-9]{10}$ ]] || continue
+    if [ -n "$want" ]; then
+      [ "$rest" = "$want" ] || continue
+    else
+      [ "$rest" = "$HEAD_BUNDLE_ID" ] || [ "$rest" = "$V015_BUNDLE_ID" ] || continue
+    fi
+    log "entitlements: $file holds the keychain group $g"
+    return 0
+  done <<<"$groups"
+  die "$file has no keychain-access-groups entry of the form <10-character prefix>.$wanted; found: $(printf '%s' "$groups" | tr '\n' ' ')"
+}
+
+# Sets the app target's bundle id and, when $4 is not empty, its entitlements file in a generated
+# project.pbxproj. Doing it here, and not on the xcodebuild command line, keeps both settings off the
+# SwiftPM targets, whose resource bundles would otherwise take the app's bundle id. Each setting must
+# replace exactly 2 lines, the app target's Debug and Release configurations; the test target's
+# .tests id does not match.
+patch_pbxproj() {
+  local pbx=$1 from_id=$2 to_id=$3 entitlements=${4-} tmp counts ids ents
+  [ -f "$pbx" ] || die "no generated project at $pbx"
+  tmp="$pbx.bn-tmp"
+  counts=$(awk -v from_id="$from_id" -v to_id="$to_id" -v ent="$entitlements" '
+    {
+      line = $0
+      t = line
+      sub(/^[ \t]+/, "", t)
+      indent = substr(line, 1, length(line) - length(t))
+      if (t == "PRODUCT_BUNDLE_IDENTIFIER = " from_id ";" || t == "PRODUCT_BUNDLE_IDENTIFIER = \"" from_id "\";") {
+        line = indent "PRODUCT_BUNDLE_IDENTIFIER = \"" to_id "\";"
+        ids++
+      } else if (ent != "" && (t == "CODE_SIGN_ENTITLEMENTS = BnHost/BnHost.entitlements;" || t == "CODE_SIGN_ENTITLEMENTS = \"BnHost/BnHost.entitlements\";")) {
+        line = indent "CODE_SIGN_ENTITLEMENTS = \"" ent "\";"
+        ents++
+      }
+      print line > out
+    }
+    END { printf "%d %d\n", ids, ents }
+  ' out="$tmp" "$pbx") || die "could not rewrite $pbx"
+  ids=${counts% *}
+  ents=${counts#* }
+  if [ "$ids" -ne 2 ]; then
+    rm -f "$tmp"
+    die "expected 2 app-target PRODUCT_BUNDLE_IDENTIFIER = $from_id lines in $pbx, found $ids"
+  fi
+  if [ -n "$entitlements" ] && [ "$ents" -ne 2 ]; then
+    rm -f "$tmp"
+    die "expected 2 app-target CODE_SIGN_ENTITLEMENTS = BnHost/BnHost.entitlements lines in $pbx, found $ents"
+  fi
+  mv "$tmp" "$pbx"
+  log "project: app target bundle id $to_id${entitlements:+, entitlements $entitlements}"
 }
 
 check_archive_tmp=""
@@ -135,8 +220,8 @@ cleanup_check_archive() {
 }
 
 check_archive() {
-  local path=$1 abs obj listing member out platform
-  local -a vtool
+  local path=$1 abs obj listing member out platform archs
+  local -a vtool lipo
   [ -f "$path" ] || die "no archive or object at $path"
   abs=$(abs_file "$path") || die "cannot resolve $path"
   case "$abs" in
@@ -152,6 +237,11 @@ check_archive() {
     *.o) obj=$abs ;;
     *) die "check-archive takes a .a or a .o, got $path" ;;
   esac
+  read -r -a lipo <<<"${BN_LIPO:-xcrun lipo}"
+  archs=$("${lipo[@]}" -archs "$abs" 2>&1) || die "lipo -archs could not read $abs"
+  archs=$(printf '%s' "$archs" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')
+  [ "$archs" = arm64 ] || die "$path has architectures '$archs', not arm64 alone"
+  log "archive: $path is arm64"
   read -r -a vtool <<<"${BN_VTOOL:-xcrun vtool}"
   out=$("${vtool[@]}" -show-build "$obj" 2>&1) || die "vtool -show-build could not read $obj"
   printf '%s\n' "$out"
@@ -347,6 +437,9 @@ build() {
   # 5. The Xcode project.
   log "generating BnHost.xcodeproj"
   (cd "$apple" && run_logged xcodegen generate --spec project.yml) || die "xcodegen generate failed; see $build_log"
+  local device_ent=""
+  [ "$unsigned" -eq 1 ] || device_ent=$DEVICE_ENTITLEMENTS
+  patch_pbxproj "$apple/BnHost.xcodeproj/project.pbxproj" "$default_id" "$id" "$device_ent"
   local -a pinned=()
   if [ -f "$apple/Package.resolved" ]; then
     local dest="$apple/BnHost.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
@@ -364,8 +457,7 @@ build() {
     xb+=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=)
   else
     xb+=(-allowProvisioningUpdates CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES
-      CODE_SIGN_STYLE=Automatic "DEVELOPMENT_TEAM=$team" "CODE_SIGN_ENTITLEMENTS=$DEVICE_ENTITLEMENTS")
-    if [ -n "$bundle_id" ]; then xb+=("PRODUCT_BUNDLE_IDENTIFIER=$bundle_id"); fi
+      CODE_SIGN_STYLE=Automatic "DEVELOPMENT_TEAM=$team")
   fi
   log "xcodebuild ${xb[*]}"
   (cd "$apple" && run_logged xcodebuild "${xb[@]}") || die "xcodebuild failed; see $build_log"
@@ -384,7 +476,9 @@ build() {
       || die "codesign could not print the entitlements of $app"
     cat "$printout"
     printf '\n'
-    check_entitlements "$printout"
+    # The side's keychain group is its default bundle id, the name its device entitlements file
+    # declares. It stays the same when --bundle-id overrides the app's id.
+    check_entitlements "$printout" "$default_id"
   fi
 
   # 8. Install. devicectl's output names the device, so it stays out of the log.
@@ -413,8 +507,13 @@ main() {
       check_archive "$1"
       ;;
     check-entitlements)
-      [ $# -eq 1 ] || die "check-entitlements takes one path"
-      check_entitlements "$1"
+      if [ "${1-}" = --group ]; then
+        [ $# -eq 3 ] && [ -n "$2" ] || die "check-entitlements --group takes a name and one path"
+        check_entitlements "$3" "$2"
+      else
+        [ $# -eq 1 ] || die "check-entitlements takes [--group <name>] and one path"
+        check_entitlements "$1"
+      fi
       ;;
     *) die "unknown subcommand '$cmd'; see build.sh -h" ;;
   esac
