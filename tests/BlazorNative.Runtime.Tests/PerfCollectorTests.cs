@@ -721,6 +721,44 @@ public sealed class PerfCollectorTests
         Assert.Equal("-Side v015 -Kind q1 -Out OUT -Serial SER -Package io.blazornative.bnhost.v015", Flat(r[11])[1]);
     }
 
+    // Stop-Side on ios-device dot-sources the collector, whose parameters Transport, Device, Bundle and Side
+    // share their names, case-insensitively, with the function's locals. A fake xcrun first on PATH records
+    // what Stop-App really calls, so a stop that targets the wrong app or the wrong transport is seen.
+    [Fact]
+    public async Task InterleaveIosDeviceStopSide_StopsTheNamedSidesBundleOnTheNamedTransport_AndNamesTheSideWhenItFails()
+    {
+        const string Body = """
+            $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-fake-xcrun-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $log = Join-Path $dir 'calls.txt'
+            $fake = Join-Path $dir 'xcrun'
+            Set-Content -LiteralPath $fake -Value ("#!/bin/sh`necho `"`$*`" >> '$log'`nexit `"`${XFAIL:-0}`"`n")
+            chmod +x $fake
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = $dir + [System.IO.Path]::PathSeparator + $oldPath
+                $script:Platform = 'ios-device'; $script:Device = 'UDID-1'
+                $head = [pscustomobject]@{ Name = 'head'; Id = 'io.blazornative.bnhost' }
+                $base = [pscustomobject]@{ Name = 'v015'; Id = 'io.blazornative.bnhost.v015' }
+                $script:Transport = 'simulator'
+                Stop-Side $base
+                Stop-Side $head
+                $calls = @(Get-Content -LiteralPath $log)
+                $env:XFAIL = '1'
+                $script:Transport = 'device'
+                $err = ''
+                try { Stop-Side $base } catch { $err = $_.Exception.Message }
+                ,@($calls + @($err))
+            }
+            finally { $env:PATH = $oldPath; $env:XFAIL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
+            """;
+        JsonElement[] r = await RunAsync("interleave", new Call("Invoke-Command", Block(Body)));
+        string[] got = Strings(r[0]);
+        Assert.Equal("simctl terminate UDID-1 io.blazornative.bnhost.v015", got[0]);
+        Assert.Equal("simctl terminate UDID-1 io.blazornative.bnhost", got[1]);
+        Assert.StartsWith("stopping the v015 side (io.blazornative.bnhost.v015) failed", got[2]);
+    }
+
     // ── Invoke-BoundedProcess: one deadline for the exit and both pipes ─────────
 
     // A null -EnvVars entry removes the variable from the child, so the collector's own environment cannot

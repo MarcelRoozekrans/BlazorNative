@@ -265,6 +265,8 @@ Session 2 command, which interleaves both sides on one iPhone:
 interleave.ps1 -Platform ios-device -Phases q1,boot,click -Runs 20 -Clicks 10
 ```
 
+`-Device`, `-Out`, `-HeadMeta` and `-BaseMeta` are required as for the other platforms.
+
 `interleave.ps1 -Platform ios-device -Device <id>` takes `-Transport device` (the default) or `simulator`,
 `-HeadBundle` and `-BaseBundle` (defaulting to the two bundle ids above, with `Test-SideId`'s `.v015` rule
 applied), `-Q1Clicks` and `-FactsFile`, and forwards them. That gives 21 boots per side, run 0 the warm-up,

@@ -105,12 +105,15 @@ function Stop-Side {
     }
     elseif ($Platform -eq 'ios-device') {
         # Stop-App is the collector's own: it terminates by pid and confirms the app is gone, or throws.
-        # Dot-sourcing the collector here would overwrite this function's variables with its parameters'
-        # defaults, so the values are taken first.
-        $sideName = $Side.Name; $bundle = $Side.Id; $transport = $Transport; $target = $Device
-        . (Join-Path $PSScriptRoot 'ios-device-collect.ps1')
-        try { Stop-App -Transport $transport -Device $target -Bundle $bundle }
-        catch { throw "stopping the $sideName side ($bundle) failed: $($_.Exception.Message)" }
+        # The collector's parameters (Transport, Device, Bundle, Side, ...) are variables of whatever scope
+        # dot-sources it, and PowerShell variable names are case-insensitive, so a local named $bundle or
+        # $transport here would be rebound to the collector's defaults. The dot-source therefore runs in a
+        # child scope whose own parameters share no name with the collector's.
+        $stopCollector = Join-Path $PSScriptRoot 'ios-device-collect.ps1'
+        try {
+            & { param($stopVia, $stopTarget, $stopApp, $stopScript) . $stopScript; Stop-App -Transport $stopVia -Device $stopTarget -Bundle $stopApp } $Transport $Device $Side.Id $stopCollector
+        }
+        catch { throw "stopping the $($Side.Name) side ($($Side.Id)) failed: $($_.Exception.Message)" }
     }
     else {
         # terminate exits non-zero when the app is not running, which is the state wanted, and a terminate

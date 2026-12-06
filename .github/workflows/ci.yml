@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3358 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3360 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2503,7 +2503,8 @@ jobs:
       # 3340 -> 3352 (19.7 Task 6, +6 facts on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 37 -> 43 each. PerfCollectorTests +6 for ios-device-collect.ps1: the canned click capture replayed with exact, extra and missing taps and a late tap, the wait for the last click's frame.applied, the device pids matched by the app's container only, the redacting writer and its device facts, the launch environment by name per transport, and the console buffer that keeps each stream's lines whole.
       # 3352 -> 3356 (19.7 Task 6 review fix, +2 facts on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 43 -> 45 each. PerfCollectorTests +2 for ios-device-collect.ps1: the click kind keeps its rerun refusal when stopping the app also fails, and a click timeout reports each point's count with the rerun command.
       # 3356 -> 3358 (19.7 Task 7, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 45 -> 46 each. PerfCollectorTests +1 for interleave.ps1 -Platform ios-device: Get-CollectorArgs passes the transport, device and bundle, and keeps the ios and android arguments unchanged.
-      - name: .NET tests (assert 3358 passed / 0 skipped)
+      # 3358 -> 3360 (19.7 Task 7 review fix, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 46 -> 47 each. PerfCollectorTests +1: interleave.ps1 Stop-Side on ios-device stops the named side's bundle on the named transport, checked through a fake xcrun.
+      - name: .NET tests (assert 3360 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2521,8 +2522,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3358 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3358 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3360 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3360 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It
