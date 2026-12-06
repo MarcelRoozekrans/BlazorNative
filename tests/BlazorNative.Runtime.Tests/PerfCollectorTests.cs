@@ -2023,7 +2023,7 @@ public sealed class PerfCollectorTests
     // Round 4: the simulator wait's end-of-app wiring. A pid seen running and then gone stops the tails and
     // throws "the app, pid N, exited"; before the pid is first seen an empty job list does not end the wait;
     // a launchctl poll that fails is unknown, so it neither fails the wait nor ends it; and each poll is
-    // bounded by what is left of the wait rather than a fixed 30 s.
+    // bounded by what is left of the wait rather than a fixed 30 s, a bound the real poll hands to xcrun.
     [Fact]
     public async Task SimulatorWait_EndsOnASeenPidLeaving_AndReadsAFailedPollAsUnknown()
     {
@@ -2049,7 +2049,17 @@ public sealed class PerfCollectorTests
             $"$err = $null; try {{ Wait-ConsoleCapture $cap {{ param($l) $false }} 'the marks' {seconds} | Out-Null }} catch {{ $err = $_.Exception.Message }}",
             "[pscustomobject]@{ Error = $err; Stops = $global:Stops; Polls = $global:Polls; Seen = $cap.AppSeen; Timeouts = $global:PollTimeouts.ToArray() }");
 
+        // The real launchctl poll passes its bound to xcrun; the stubs below then replace the poll.
+        const string RealPoll = """
+            function script:Invoke-Xcrun {
+                param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail)
+                $global:PollBound = $TimeoutSeconds
+                , @("PID`tStatus`tLabel", "412`t0`tUIKitApplication:io.blazornative.bnhost[1a2b][rb-legacy]")
+            }
+            [pscustomobject]@{ Pids = @(Get-RunningAppPids simulator S1 io.blazornative.bnhost 3); Bound = $global:PollBound }
+            """;
         JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(RealPoll)),
             new Call("Invoke-Command", Block(Stubs)),
             new Call("Invoke-Command", Block(WaitCase("'run', 'gone'", 20))),
             new Call("Invoke-Command", Block(WaitCase("'gone'", 2))),
@@ -2059,26 +2069,29 @@ public sealed class PerfCollectorTests
             new Call("Invoke-Command", Block("Get-SimulatorAppState 7 @() $true $true")));
 
         // Seen running, then gone: the tails are stopped and the wait fails as an exit, with the console's lines.
-        Assert.Equal("the app, pid 7, exited before the marks\napp said hi", r[1].GetProperty("Error").GetString());
-        Assert.Equal(1, r[1].GetProperty("Stops").GetInt32());
-        Assert.Equal(2, r[1].GetProperty("Polls").GetInt32());
+        Assert.Equal("the app, pid 7, exited before the marks\napp said hi", r[2].GetProperty("Error").GetString());
+        Assert.Equal(1, r[2].GetProperty("Stops").GetInt32());
+        Assert.Equal(2, r[2].GetProperty("Polls").GetInt32());
         // Never seen: an empty job list is "starting", so the wait runs to its own timeout.
-        Assert.Equal("timed out after 2s waiting for the marks", r[2].GetProperty("Error").GetString());
-        Assert.Equal(0, r[2].GetProperty("Stops").GetInt32());
-        Assert.False(r[2].GetProperty("Seen").GetBoolean());
-        Assert.True(r[2].GetProperty("Polls").GetInt32() >= 2, "the wait must keep polling while the app is starting");
+        Assert.Equal("timed out after 2s waiting for the marks", r[3].GetProperty("Error").GetString());
+        Assert.Equal(0, r[3].GetProperty("Stops").GetInt32());
+        Assert.False(r[3].GetProperty("Seen").GetBoolean());
+        Assert.True(r[3].GetProperty("Polls").GetInt32() >= 2, "the wait must keep polling while the app is starting");
         // Failed polls in between change nothing: the app was seen, and its later absence still ends the wait.
-        Assert.Equal("the app, pid 7, exited before the marks\napp said hi", r[3].GetProperty("Error").GetString());
-        Assert.Equal(4, r[3].GetProperty("Polls").GetInt32());
+        Assert.Equal("the app, pid 7, exited before the marks\napp said hi", r[4].GetProperty("Error").GetString());
+        Assert.Equal(4, r[4].GetProperty("Polls").GetInt32());
         // Only failed polls after the app was seen: no poll error escapes and the app is not called ended.
-        Assert.Equal("timed out after 2s waiting for the marks", r[4].GetProperty("Error").GetString());
-        Assert.Equal(0, r[4].GetProperty("Stops").GetInt32());
-        Assert.True(r[4].GetProperty("Seen").GetBoolean());
+        Assert.Equal("timed out after 2s waiting for the marks", r[5].GetProperty("Error").GetString());
+        Assert.Equal(0, r[5].GetProperty("Stops").GetInt32());
+        Assert.True(r[5].GetProperty("Seen").GetBoolean());
         // Each poll's bound is the wait's remaining seconds, not 30.
-        Assert.Equal(2, r[2].GetProperty("Timeouts").EnumerateArray().Max(t => t.GetInt32()));
-        Assert.Equal(20, r[1].GetProperty("Timeouts").EnumerateArray().Max(t => t.GetInt32()));
+        Assert.Equal(2, r[3].GetProperty("Timeouts").EnumerateArray().Max(t => t.GetInt32()));
+        Assert.Equal(20, r[2].GetProperty("Timeouts").EnumerateArray().Max(t => t.GetInt32()));
+        // The poll is bounded by what it is given, not a fixed 30 s.
+        Assert.Equal(3, r[0].GetProperty("Bound").GetInt32());
+        Assert.Equal([412], r[0].GetProperty("Pids").EnumerateArray().Select(p => p.GetInt32()).ToArray());
         // The pure decision: a failed poll is unknown whatever the pids and the seen flag say.
-        Assert.Equal("unknown", r[5].GetString());
         Assert.Equal("unknown", r[6].GetString());
+        Assert.Equal("unknown", r[7].GetString());
     }
 }
