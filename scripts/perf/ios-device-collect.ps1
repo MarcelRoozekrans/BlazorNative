@@ -138,15 +138,21 @@ function Format-ClickTimeout {
     return $msg
 }
 
-# An error message as it may be printed: the device's name and UDID replaced as in the files once the
-# collector knows them, and before that the -Device value, so a failing xcrun call cannot print it.
+# An error message as it may be printed: the -Device value, which may be an alias such as a CoreDevice id,
+# an ECID or a partial name, replaced in any case, so a failing xcrun call cannot print it; and once the
+# collector knows them, the device's name and UDID as in the files. A -Device shorter than 2 characters
+# is left alone, as the identity guard does, so it cannot erase the message.
+# The name and UDID go first, so a -Device that is the UDID still reads <udid>; the alias pass then skips
+# the placeholders already written, so a short alias cannot cut into one.
 function Format-Redacted {
     param([string]$Text)
     $ctx = Get-Variable -Name Ctx -Scope Script -ValueOnly -ErrorAction SilentlyContinue
-    if ($null -ne $ctx) { return (Remove-DeviceIdentity @($Text -split "`n") $ctx.Name $ctx.Udid) -join "`n" }
+    if ($null -ne $ctx) { $Text = (Remove-DeviceIdentity @($Text -split "`n") $ctx.Name $ctx.Udid) -join "`n" }
     $dev = Get-Variable -Name Device -Scope Script -ValueOnly -ErrorAction SilentlyContinue
     if ($dev -and ([string]$dev).Length -ge 2) {
-        return [regex]::Replace($Text, [regex]::Escape([string]$dev), '<device>', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $pattern = '(?<keep><device-name>|<udid>|<device>)|' + [regex]::Escape([string]$dev)
+        $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) if ($m.Groups['keep'].Success) { $m.Value } else { '<device>' } }
+        $Text = [regex]::Replace($Text, $pattern, $evaluator, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
     }
     return $Text
 }

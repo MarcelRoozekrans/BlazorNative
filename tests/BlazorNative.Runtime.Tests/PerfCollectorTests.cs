@@ -1227,7 +1227,12 @@ public sealed class PerfCollectorTests
                 new Call("Write-RedactedLines", badQ1, Arr("quiet"), new { Name = name, Udid = udid, OutDir = bad, FactsFile = badFacts }),
                 // Error text: before the identity is known only -Device is hidden, in any case; after, the name and UDID.
                 new Call("Invoke-Command", Block($"$script:Device = '{udid}'; Format-Redacted 'xcrun devicectl device info details --device {udid.ToLowerInvariant()} failed'")),
-                new Call("Invoke-Command", Block($"$script:Ctx = [pscustomobject]@{{ Name = '{name}'; Udid = '{udid}' }}; Format-Redacted \"capture ended`nBnHost on {name}`nudid {udid}\"")));
+                new Call("Invoke-Command", Block($"$script:Ctx = [pscustomobject]@{{ Name = '{name}'; Udid = '{udid}' }}; Format-Redacted \"capture ended`nBnHost on {name}`nudid {udid}\"")),
+                // With the identity known, a -Device alias distinct from both is still hidden, in any case.
+                new Call("Invoke-Command", Block("$script:Device = 'TestAlias-7F'; Format-Redacted 'devicectl --device testalias-7f failed for udid " + udid + "'")),
+                new Call("Invoke-Command", Block("$script:Device = 'x'; Format-Redacted '--device x on " + name + "'")),
+                // An alias that is a substring of a placeholder does not cut into it.
+                new Call("Invoke-Command", Block("$script:Device = 'evi'; Format-Redacted 'alias EVI on " + name + "'")));
 
             Assert.Null(r[0].Error);
             Assert.Equal(["launched on <device-name>", "udid <udid> here", "BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5"], File.ReadAllLines(boot));
@@ -1241,6 +1246,9 @@ public sealed class PerfCollectorTests
             Assert.False(File.Exists(Path.Combine(bad, "device.txt")));
             Assert.Equal("xcrun devicectl device info details --device <device> failed", r[4].Value.GetString());
             Assert.Equal("capture ended\nBnHost on <device-name>\nudid <udid>", r[5].Value.GetString());
+            Assert.Equal("devicectl --device <device> failed for udid <udid>", r[6].Value.GetString());
+            Assert.Equal("--device x on <device-name>", r[7].Value.GetString());
+            Assert.Equal("alias <device> on <device-name>", r[8].Value.GetString());
         }
         finally
         {
