@@ -4,7 +4,10 @@
 # that is a JSON array is passed as one string[], the shape of the collectors' -Lines parameters,
 # and an arg that is an object { "scriptblock": <text> } is passed as that scriptblock.
 # It prints one line, PROBE-RESULT: followed by a JSON array of { "value": <return value>, "error":
-# <message or null> }, one per call, in order; a call that throws has a null value and its message.
+# <message or null> }, one per call, in order; a call that throws has a null value and its message. That line
+# is ASCII: every other character is a JSON \u escape. pwsh writes a redirected stdout in the console's encoding,
+# which on Windows is a code page that turns U+2026 into a full stop, so a raw non-ASCII character would reach
+# the test as another one. The calls file is read as UTF-8, the encoding the test writes it in.
 # No device, no simulator: the functions it calls read only their input, except Invoke-BoundedProcess,
 # Get-SideWriteError and Initialize-SideDir, which a fact points at a command or a directory of its own.
 # A fact that drives a device function first replaces the tool call under it with a stub, through an
@@ -24,7 +27,7 @@ if ($Script -eq 'interleave') { . (Join-Path $perf $file) -Platform android -Pha
 else { . (Join-Path $perf $file) }
 
 $results = New-Object System.Collections.Generic.List[object]
-foreach ($call in @(Get-Content -LiteralPath $CallsFile -Raw | ConvertFrom-Json)) {
+foreach ($call in @(Get-Content -LiteralPath $CallsFile -Raw -Encoding utf8 | ConvertFrom-Json)) {
     $argList = New-Object System.Collections.Generic.List[object]
     foreach ($a in @($call.args)) {
         if ($a -is [array]) { $argList.Add([string[]]@($a)) }
@@ -38,4 +41,4 @@ foreach ($call in @(Get-Content -LiteralPath $CallsFile -Raw | ConvertFrom-Json)
     }
     catch { $results.Add([pscustomobject]@{ value = $null; error = $_.Exception.Message }) }
 }
-Write-Output ('PROBE-RESULT: ' + (ConvertTo-Json -InputObject $results.ToArray() -Depth 6 -Compress))
+Write-Output ('PROBE-RESULT: ' + (ConvertTo-Json -InputObject $results.ToArray() -Depth 6 -Compress -EscapeHandling EscapeNonAscii))

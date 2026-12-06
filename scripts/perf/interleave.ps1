@@ -148,7 +148,8 @@ function Stop-Side {
         # that timed out may still have ended it, so neither outcome decides. What is checked is the state:
         # no running launchd job for the app afterwards.
         try {
-            $t = Invoke-BoundedProcess 'xcrun' @('simctl', 'terminate', $Udid, $Side.Id) 15
+            $x = Get-XcrunCommand @('simctl', 'terminate', $Udid, $Side.Id)
+            $t = Invoke-BoundedProcess $x.File $x.Args 15
             $said = "exit $($t.ExitCode) $($t.Stderr.Trim())"
         }
         catch { $said = $_.Exception.Message }
@@ -168,7 +169,8 @@ function Stop-Side {
 # The simulator's launchd jobs for the app that have a pid; perf-common.ps1's Select-RunningAppJobs picks them.
 function Get-RunningAppJobs {
     param([string]$BundleId)
-    $r = Invoke-BoundedProcess 'xcrun' @('simctl', 'spawn', $Udid, 'launchctl', 'list') 30
+    $x = Get-XcrunCommand @('simctl', 'spawn', $Udid, 'launchctl', 'list')
+    $r = Invoke-BoundedProcess $x.File $x.Args 30
     if ($r.ExitCode -ne 0) { throw "simctl spawn launchctl list failed with exit $($r.ExitCode): $($r.Stderr.Trim())" }
     return , @(Select-RunningAppJobs @($r.Stdout -split "\r?\n") $BundleId)
 }

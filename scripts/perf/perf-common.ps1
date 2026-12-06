@@ -144,6 +144,31 @@ function Get-SideWriteError {
     return $null
 }
 
+# The command line for one xcrun call: `xcrun` and $XcrunArgs, unless BN_PERF_XCRUN holds a JSON array of
+# strings, an executable and its leading arguments, which then run in xcrun's place with $XcrunArgs after them.
+# The override is the tests' seam: PerfCollectorTests point it at pwsh and a fake script, which runs on every
+# OS, where a fake named xcrun on PATH runs only where the OS can start a script by its name. Every xcrun call
+# in the collectors resolves its command here. Throws when the value is not such an array.
+function Get-XcrunCommand {
+    param([string[]]$XcrunArgs)
+    $over = $env:BN_PERF_XCRUN
+    if ([string]::IsNullOrEmpty($over)) { return [pscustomobject]@{ File = 'xcrun'; Args = [string[]]@($XcrunArgs) } }
+    $words = New-Object System.Collections.Generic.List[string]
+    $parsed = $null
+    try { $parsed = ConvertFrom-Json -InputObject $over -NoEnumerate } catch { }
+    $valid = $parsed -is [array] -and $parsed.Count -gt 0
+    if ($valid) {
+        foreach ($w in $parsed) {
+            if ($w -isnot [string] -or $w -eq '') { $valid = $false; break }
+            $words.Add($w)
+        }
+    }
+    if (-not $valid) {
+        throw "BN_PERF_XCRUN must be a JSON array of non-empty strings, an executable first, not: $over"
+    }
+    return [pscustomobject]@{ File = $words[0]; Args = [string[]]@(@($words.GetRange(1, $words.Count - 1)) + @($XcrunArgs)) }
+}
+
 # Runs a process with one deadline for its exit and for draining its stdout and stderr. A child that
 # outlives the process can hold a redirected pipe open after the exit, and an unbounded wait on that pipe
 # would hang the collector before its device cleanup. At the deadline the process tree is killed, best
@@ -162,6 +187,10 @@ function Invoke-BoundedProcess {
     }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    # Decoded as UTF-8 on every OS: left unset, Windows decodes with the console's code page, which turns a
+    # character such as U+2026 into another one.
+    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
     $psi.UseShellExecute = $false
     $budgetMs = [long]$TimeoutSeconds * 1000
     $clock = [System.Diagnostics.Stopwatch]::StartNew()

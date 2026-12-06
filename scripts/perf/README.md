@@ -217,13 +217,15 @@ line of at most 200 characters, so every entry stays one line. The parser ignore
 `-Transport simulator`. The simulator transport launches with `xcrun simctl launch
 --terminate-running-process --stdout=<file> --stderr=<file>`, which returns once it prints
 `<bundle>: <pid>`, and then tails the two files. simctl creates them and may replace a file already at
-the path, so none is created beforehand, and a tail waits for a missing file, reopens a path that comes to
-name another file and rereads a file cut shorter. No simctl client stays attached: in the CI dry run every
-simctl call hung after a capture through `simctl launch --console-pty`. With nothing attached, the app's
+the path, so none is created beforehand, and a tail waits for a missing file and rereads a file cut shorter.
+It also reopens a path whose file's length lies outside what the open handle could have reached by appending.
+That is a heuristic on lengths, not a test of identity: a replacement of the same length is missed until it
+grows, and is then read from its start, and one that never grows is never read. No simctl client stays
+attached: in the CI dry run every simctl call hung after a capture through `simctl launch --console-pty`. With nothing attached, the app's
 end is its pid leaving the launchd job list, once that pid has been seen there; a crash then fails the run as
 `the app, pid <n>, exited before ...`, exit 1, and is not retried as a refused block. Each launchd poll is
 bounded by what is left of the wait, and a poll that fails or times out is treated as unknown: the wait goes
-on to its own deadline. A `simctl` or
+on to its own deadline. That poll takes no `ps` snapshot, since its error is dropped. A `simctl` or
 `devicectl` call that times out appends the matching `ps` lines, for simctl, devicectl, the app and
 CoreSimulator, to its error, each cut to pid, ppid, state, elapsed time and a name from a fixed list (xcrun,
 simctl, devicectl, BnHost, launchd_sim, CoreSimulatorService) or `<other>`, so no text of the command, such as
@@ -232,7 +234,9 @@ violation as one redacted line on stderr, `ios-device-collect: q1: <violation>`,
 shown as ` | `. It needs pwsh 7, a Mac with Xcode 15 or later, and for the device transport an
 iPhone paired with the Mac that has the side's app installed under its own bundle id (see Side and app
 id). Its `-Sdk`, `-Commit`, run numbering and `-Force` rules are the other collectors', and `-Side v015`
-needs a bundle id ending in `.v015`. Every `xcrun` call has a deadline.
+needs a bundle id ending in `.v015`. Every `xcrun` call has a deadline. The collectors run xcrun through
+`Get-XcrunCommand` in `perf-common.ps1`: `BN_PERF_XCRUN`, a JSON array of an executable and its leading
+arguments, replaces it, and PerfCollectorTests use it to run a fake through pwsh on every OS.
 
 The device transport's first run is session 1. The shapes of the JSON that `devicectl device info
 details`, `info apps` and `info processes` write, the flag format, and the console's mirror line format

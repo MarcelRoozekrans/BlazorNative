@@ -22,14 +22,16 @@
     simulator  xcrun simctl launch --terminate-running-process --stdout=<file> --stderr=<file> <d> <bundle>,
                with the environment passed as SIMCTL_CHILD_ variables. It returns once it prints
                "<bundle>: <pid>", and the capture then tails the two host files, which simctl creates
-               and may replace, so a tail reopens a path that comes to name another file. No simctl client stays
+               and may replace, so a tail reopens a path whose length says it holds another file, a
+               heuristic that misses a replacement of the same length until it grows. No simctl client stays
                attached: in the CI dry run every simctl call hung once a long-lived
                `simctl launch --console-pty` had run, while ios-collect.ps1, which never attaches one,
                works on the same runners.
   Both streams feed one buffer that holds only whole lines; Wait-ConsoleCapture polls it, and
   Stop-ConsoleCapture ends the capture and stops the app with Stop-App: on a device the capture first, on a
   simulator the app first, then the tails. A simctl or devicectl call that times out appends a filtered,
-  bounded `ps` snapshot to its error, so the failure explains itself. Everything
+  bounded `ps` snapshot to its error, so the failure explains itself. Every xcrun call resolves its command
+  through perf-common.ps1's Get-XcrunCommand, which the tests point at a fake through BN_PERF_XCRUN. Everything
   after the captured console, the line split, the completion checks and the writes, is shared.
 
   The device side is unproven until session 1. Nothing here has run against a real iPhone: the shapes of
@@ -475,9 +477,10 @@ public sealed class BnConsoleBuffer
     }
 
     // Tails two files that another process appends to, until Stop is called and each is read to its end. A
-    // path that does not exist yet is waited for. A path that comes to name another file, or whose file is
-    // cut shorter than what was read, is opened again and read from its start: simctl creates the files it
-    // is given, and may replace a file already at the path, which would leave a handle on the orphan.
+    // path that does not exist yet is waited for. A path whose file is cut shorter than what was read, or
+    // whose length says it holds another file, is opened again and read from its start: simctl creates the
+    // files it is given, and may replace a file already at the path, which would leave a handle on the
+    // orphan. Replaced says which replacement the length cannot see.
     public BnConsoleBuffer(string stdoutPath, string stderrPath)
     {
         _pumps = new[] { Tail(stdoutPath), Tail(stderrPath) };
@@ -544,17 +547,26 @@ public sealed class BnConsoleBuffer
         catch (DirectoryNotFoundException) { return null; }
     }
 
-    // Whether the path no longer names the file the handle reads to its end: cut shorter than what was read, or
-    // replaced. A file that is only appended to has a length at the path between two reads of the handle's own
-    // length, so a length outside them is another file. A path with no file keeps the handle until one appears;
-    // a replacement whose length happens to match is caught once it grows.
+    // Whether to reopen the path: a heuristic on lengths, not a test of the file's identity, which .NET does not
+    // expose on every OS. It is true when the handle has read past its file's end, so the file was cut shorter,
+    // or when the length of the file at the path lies outside two reads of the handle's own length: a file that
+    // is only appended to stays between them, so a length outside them is another file. The path's length is
+    // read through a second handle rather than FileInfo, whose length on Windows can lag a file another process
+    // is writing. What it misses: a replacement whose length equals what the handle holds goes unseen until it
+    // grows past that, and is then read from its start; one that never grows past it is never read. A path with
+    // no file, or one that cannot be opened, keeps the handle.
     private static bool Replaced(FileStream fs, string path)
     {
         long before = fs.Length;
         if (fs.Position > before) return true;
-        var info = new FileInfo(path);
-        if (!info.Exists) return false;
-        long atPath = info.Length;
+        long atPath;
+        try
+        {
+            using (var other = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                atPath = other.Length;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
         long after = fs.Length;
         return atPath < before || atPath > after;
     }
@@ -582,13 +594,16 @@ function New-FileConsoleBuffer {
 
 # ── Transport functions: unproven on a device until session 1 ───────────────
 
-# One bounded xcrun call; throws on a non-zero exit unless -AllowFail. Returns the output lines. A timeout
-# throws with a snapshot of the simctl, devicectl, app and CoreSimulator processes appended.
+# One bounded xcrun call, its command from perf-common.ps1's Get-XcrunCommand; throws on a non-zero exit
+# unless -AllowFail. Returns the output lines. A timeout throws with a snapshot of the simctl, devicectl, app
+# and CoreSimulator processes appended, unless -NoSnapshot: a caller that discards the error, such as the
+# simulator wait's app-state poll, would only spend up to the snapshot's 10 s past its own deadline.
 function Invoke-Xcrun {
-    param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail, [hashtable]$EnvVars = @{})
-    try { $r = Invoke-BoundedProcess 'xcrun' $XcrunArgs $TimeoutSeconds $EnvVars }
+    param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail, [hashtable]$EnvVars = @{}, [switch]$NoSnapshot)
+    $x = Get-XcrunCommand $XcrunArgs
+    try { $r = Invoke-BoundedProcess $x.File $x.Args $TimeoutSeconds $EnvVars }
     catch {
-        if ($_.Exception.Message -notlike '*timed out after*') { throw }
+        if ($NoSnapshot -or $_.Exception.Message -notlike '*timed out after*') { throw }
         throw "$($_.Exception.Message)`n$(Get-ToolProcessSnapshot)"
     }
     $lines = @(($r.Stdout + "`n" + $r.Stderr) -split "\r?\n" | Where-Object { $_ -ne '' })
@@ -596,12 +611,13 @@ function Invoke-Xcrun {
     return , $lines
 }
 
-# A devicectl query whose answer is the file --json-output writes; returns the JSON text.
+# A devicectl query whose answer is the file --json-output writes; returns the JSON text. -NoSnapshot is
+# Invoke-Xcrun's.
 function Invoke-DevicectlJson {
-    param([string[]]$DevicectlArgs, [int]$TimeoutSeconds = 60)
+    param([string[]]$DevicectlArgs, [int]$TimeoutSeconds = 60, [switch]$NoSnapshot)
     $tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'bn-devicectl-' + [guid]::NewGuid().ToString('N') + '.json')
     try {
-        Invoke-Xcrun (@('devicectl') + $DevicectlArgs + @('--json-output', $tmp)) $TimeoutSeconds | Out-Null
+        Invoke-Xcrun (@('devicectl') + $DevicectlArgs + @('--json-output', $tmp)) $TimeoutSeconds -NoSnapshot:$NoSnapshot | Out-Null
         return [System.IO.File]::ReadAllText($tmp)
     }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }
@@ -616,17 +632,18 @@ function Get-TargetIdentity {
 
 # The pids of the bundle's running processes. Device: by install URL, see Get-AppPids. Simulator: the
 # app's launchd jobs with a pid, through perf-common.ps1's Select-RunningAppJobs. Plain pipeline output,
-# like Get-AppPids, so a caller wraps it as @(...). $TimeoutSeconds bounds the simulator's launchctl call.
+# like Get-AppPids, so a caller wraps it as @(...). $TimeoutSeconds bounds the simulator's launchctl call, and
+# -NoSnapshot goes to each xcrun call.
 function Get-RunningAppPids {
-    param([string]$Transport, [string]$Device, [string]$Bundle, [int]$TimeoutSeconds = 30)
+    param([string]$Transport, [string]$Device, [string]$Bundle, [int]$TimeoutSeconds = 30, [switch]$NoSnapshot)
     if ($Transport -eq 'simulator') {
-        $jobs = Select-RunningAppJobs (Invoke-Xcrun @('simctl', 'spawn', $Device, 'launchctl', 'list') $TimeoutSeconds) $Bundle
+        $jobs = Select-RunningAppJobs (Invoke-Xcrun @('simctl', 'spawn', $Device, 'launchctl', 'list') $TimeoutSeconds -NoSnapshot:$NoSnapshot) $Bundle
         foreach ($j in @($jobs)) { [int](($j.Trim() -split '\s+')[0]) }
         return
     }
-    $url = Get-AppUrl (Invoke-DevicectlJson @('device', 'info', 'apps', '--device', $Device, '--bundle-id', $Bundle)) $Bundle
+    $url = Get-AppUrl (Invoke-DevicectlJson @('device', 'info', 'apps', '--device', $Device, '--bundle-id', $Bundle) -NoSnapshot:$NoSnapshot) $Bundle
     if (-not $url) { throw "$Bundle is not installed on the device" }
-    Get-AppPids (Invoke-DevicectlJson @('device', 'info', 'processes', '--device', $Device)) $url
+    Get-AppPids (Invoke-DevicectlJson @('device', 'info', 'processes', '--device', $Device) -NoSnapshot:$NoSnapshot) $url
 }
 
 # Stops the bundle's app and confirms it is gone, on both transports. On a device --terminate-existing stops
@@ -673,15 +690,18 @@ function Start-ConsoleCapture {
     param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
     if ($Transport -eq 'simulator') { return Start-SimulatorCapture $Device $Bundle $EnvVars }
     $cmd = Get-CaptureCommand $Transport $Device $Bundle $EnvVars
+    $x = Get-XcrunCommand $cmd.Args
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $cmd.File
-    foreach ($a in $cmd.Args) { [void]$psi.ArgumentList.Add($a) }
+    $psi.FileName = $x.File
+    foreach ($a in $x.Args) { [void]$psi.ArgumentList.Add($a) }
     foreach ($k in $cmd.Env.Keys) {
         if ($null -eq $cmd.Env[$k]) { [void]$psi.Environment.Remove($k) }
         else { $psi.Environment[$k] = [string]$cmd.Env[$k] }
     }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
     $psi.RedirectStandardInput = $true
     $psi.UseShellExecute = $false
     $proc = [System.Diagnostics.Process]::Start($psi)
@@ -692,7 +712,8 @@ function Start-ConsoleCapture {
 # The simulator's capture: the app's two streams go to two host files, and the launch itself is one bounded
 # simctl call that returns with the pid. Nothing stays attached to the simulator. simctl creates the files, and
 # may replace a file already at the path, so none is created beforehand and the tails open them only once
-# the launch has returned, reading from the start; the tail also reopens a path that comes to name another file.
+# the launch has returned, reading from the start; the tail also reopens a path whose length says it holds
+# another file, see BnConsoleBuffer.Replaced for what that misses.
 function Start-SimulatorCapture {
     param([string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-sim-console-' + [guid]::NewGuid().ToString('N'))
@@ -728,6 +749,8 @@ function Read-ConsoleCapture {
 # block that interleave would ask for again. Each launchctl poll is bounded by what is left of the wait, at
 # most 30 s, rounded up to a whole second, rather than a fixed 30 s that could run well past the deadline; a
 # poll that fails or times out is unknown and changes nothing, so it neither fails the run nor ends the wait.
+# The poll takes no process snapshot at a timeout, since its error is dropped and the snapshot's own 10 s
+# would carry the wait past its deadline.
 function Wait-ConsoleCapture {
     param([object]$Cap, [scriptblock]$Test, [string]$What, [int]$Seconds)
     return , (Wait-ForLines {
@@ -738,7 +761,7 @@ function Wait-ConsoleCapture {
             if (-not $exited -and $Cap.Transport -eq 'simulator' -and $null -ne $pidProp -and $pidProp.Value) {
                 $polled = @()
                 $pollFailed = $false
-                try { $polled = @(Get-RunningAppPids 'simulator' $Cap.Device $Cap.Bundle ([math]::Min(30, $budget))) }
+                try { $polled = @(Get-RunningAppPids 'simulator' $Cap.Device $Cap.Bundle ([math]::Min(30, $budget)) -NoSnapshot) }
                 catch { $pollFailed = $true }
                 $state = Get-SimulatorAppState $pidProp.Value $polled $Cap.AppSeen $pollFailed
                 if ($state -eq 'running') { $Cap.AppSeen = $true }

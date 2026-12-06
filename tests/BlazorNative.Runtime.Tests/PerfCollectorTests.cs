@@ -46,6 +46,9 @@ public sealed class PerfCollectorTests
             Assert.True(run.ExitCode == 0, $"the probe exited with {run.ExitCode}:\n{run.Log}");
             string? line = run.Log.Split('\n').LastOrDefault(l => l.StartsWith("PROBE-RESULT: ", StringComparison.Ordinal));
             Assert.True(line is not null, $"the probe printed no PROBE-RESULT line:\n{run.Log}");
+            // ASCII on every OS, so the console encoding cannot change a character on its way here: Windows writes
+            // a redirected stdout in a code page that turned the click capture's U+2026 into a full stop.
+            Assert.True(line!.All(char.IsAscii), $"the probe's result line is not ASCII, so its encoding decides what arrives:\n{line}");
             using JsonDocument doc = JsonDocument.Parse(line!["PROBE-RESULT: ".Length..]);
             (JsonElement, string?)[] results = [.. doc.RootElement.EnumerateArray().Select(e =>
                 (e.GetProperty("value").Clone(), e.GetProperty("error").ValueKind == JsonValueKind.Null ? null : e.GetProperty("error").GetString()))];
@@ -722,8 +725,10 @@ public sealed class PerfCollectorTests
     }
 
     // Stop-Side on ios-device dot-sources the collector, whose parameters Transport, Device, Bundle and Side
-    // share their names, case-insensitively, with the function's locals. A fake xcrun first on PATH records
-    // what Stop-App really calls, so a stop that targets the wrong app or the wrong transport is seen.
+    // share their names, case-insensitively, with the function's locals. A fake xcrun, a pwsh script that
+    // BN_PERF_XCRUN puts in xcrun's place, records what Stop-App really calls, so a stop that targets the wrong
+    // app or the wrong transport is seen. A script run through pwsh works on every OS; a fake named xcrun on
+    // PATH cannot be started by Process.Start on Windows.
     [Fact]
     public async Task InterleaveIosDeviceStopSide_StopsTheNamedSidesBundleOnTheNamedTransport_AndNamesTheSideWhenItFails()
     {
@@ -731,41 +736,38 @@ public sealed class PerfCollectorTests
             $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-fake-xcrun-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $dir | Out-Null
             $log = Join-Path $dir 'calls.txt'
-            $fake = Join-Path $dir 'xcrun'
+            $fake = Join-Path $dir 'xcrun.ps1'
             # Failing, the fake answers info details with a planted identity and fails every other call with
             # output that names the phone, as a devicectl error may.
-            Set-Content -LiteralPath $fake -Value @(
-                '#!/bin/sh',
-                "echo `"`$*`" >> '$log'",
-                'if [ "${XFAIL:-0}" = 1 ]; then',
-                '  case "$*" in',
-                '    *"info details"*)',
-                '      prev=""; for a in "$@"; do if [ "$prev" = "--json-output" ]; then printf "%s" "$BN_FAKE_DETAILS" > "$a"; fi; prev="$a"; done',
-                '      exit 0 ;;',
-                '  esac',
-                '  echo "ERROR: no such app on Test Phone (2), 00008110-000000000000001E"',
+            Set-Content -LiteralPath $fake -Encoding utf8 -Value @(
+                '$a = @($args)',
+                "Add-Content -LiteralPath '$log' -Encoding utf8 -Value (`$a -join ' ')",
+                'if ($env:XFAIL -eq ''1'') {',
+                '  if (($a -join '' '') -like ''*info details*'') {',
+                '    for ($i = 1; $i -lt $a.Count; $i++) { if ($a[$i - 1] -eq ''--json-output'') { [System.IO.File]::WriteAllText($a[$i], $env:BN_FAKE_DETAILS) } }',
+                '    exit 0',
+                '  }',
+                '  ''ERROR: no such app on Test Phone (2), 00008110-000000000000001E''',
                 '  exit 1',
-                'fi',
+                '}',
                 'exit 0')
-            chmod +x $fake
-            $env:BN_FAKE_DETAILS = '{"result":{"identifier":"UDID-1","deviceProperties":{"name":"Test Phone (2)"},"hardwareProperties":{"udid":"00008110-000000000000001E"}}}' 
-            $oldPath = $env:PATH
+            $env:BN_FAKE_DETAILS = '{"result":{"identifier":"UDID-1","deviceProperties":{"name":"Test Phone (2)"},"hardwareProperties":{"udid":"00008110-000000000000001E"}}}'
             try {
-                $env:PATH = $dir + [System.IO.Path]::PathSeparator + $oldPath
+                $env:BN_PERF_XCRUN = ConvertTo-Json -Compress -InputObject @('pwsh', '-NoProfile', '-File', $fake)
                 $script:Platform = 'ios-device'; $script:Device = 'UDID-1'
                 $head = [pscustomobject]@{ Name = 'head'; Id = 'io.blazornative.bnhost' }
                 $base = [pscustomobject]@{ Name = 'v015'; Id = 'io.blazornative.bnhost.v015' }
                 $script:Transport = 'simulator'
                 Stop-Side $base
                 Stop-Side $head
-                $calls = @(Get-Content -LiteralPath $log)
+                $calls = @(Get-Content -LiteralPath $log -Encoding utf8)
                 $env:XFAIL = '1'
                 $script:Transport = 'device'
                 $err = ''
                 try { Stop-Side $base } catch { $err = $_.Exception.Message }
                 ,@($calls + @($err))
             }
-            finally { $env:PATH = $oldPath; $env:XFAIL = $null; $env:BN_FAKE_DETAILS = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
+            finally { $env:BN_PERF_XCRUN = $null; $env:XFAIL = $null; $env:BN_FAKE_DETAILS = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
             """;
         JsonElement[] r = await RunAsync("interleave", new Call("Invoke-Command", Block(Body)));
         string[] got = Strings(r[0]);
@@ -810,12 +812,19 @@ public sealed class PerfCollectorTests
     {
         (JsonElement Value, string? Error)[] r = await RunCatchingAsync("common",
             new Call("Invoke-BoundedProcess", "pwsh",
-                new[] { "-NoProfile", "-Command", "[Console]::Out.Write('out'); [Console]::Error.Write('err'); exit 3" }, 30));
+                new[] { "-NoProfile", "-Command", "[Console]::Out.Write('out'); [Console]::Error.Write('err'); exit 3" }, 30),
+            // Round 5: a child that writes UTF-8 bytes, as xcrun does, is decoded as UTF-8 on every OS. Left to
+            // the default, Windows decodes with the console's code page.
+            new Call("Invoke-BoundedProcess", "pwsh",
+                new[] { "-NoProfile", "-Command", "$b = [System.Text.Encoding]::UTF8.GetBytes('a' + [char]0x2026 + 'b'); $o = [Console]::OpenStandardOutput(); $o.Write($b, 0, $b.Length); $o.Flush(); $e = [Console]::OpenStandardError(); $e.Write($b, 0, $b.Length); $e.Flush()" }, 30));
 
         Assert.Null(r[0].Error);
         Assert.Equal(3, r[0].Value.GetProperty("ExitCode").GetInt32());
         Assert.Equal("out", r[0].Value.GetProperty("Stdout").GetString());
         Assert.Equal("err", r[0].Value.GetProperty("Stderr").GetString());
+        Assert.Null(r[1].Error);
+        Assert.Equal("a\u2026b", r[1].Value.GetProperty("Stdout").GetString());
+        Assert.Equal("a\u2026b", r[1].Value.GetProperty("Stderr").GetString());
     }
 
     // hold-stdout.ps1's launcher role starts a sleeper that inherits its stdout, and exits at once: the
@@ -1158,8 +1167,9 @@ public sealed class PerfCollectorTests
     private static string ClickCapture => Path.Combine(
         BnRepo.Root(), "tests", "BlazorNative.Runtime.Tests", "TestData", "ios-device-click-capture.txt");
 
-    /// <summary>The canned capture's lines, read the way C# reads them, CRLF or LF.</summary>
-    private static string[] CaptureLines() => File.ReadAllLines(ClickCapture);
+    /// <summary>The canned capture's lines, read as UTF-8, CRLF or LF. Line 5 holds U+2026, so a decode that is
+    /// not UTF-8 anywhere on the way, here, in the probe's read or in its result line, changes a line.</summary>
+    private static string[] CaptureLines() => File.ReadAllLines(ClickCapture, System.Text.Encoding.UTF8);
 
     /// <summary>Writes LF-terminated lines to a temp file the probe reads; the caller deletes it.</summary>
     private static string TempCapture(IEnumerable<string> lines)
@@ -1171,7 +1181,7 @@ public sealed class PerfCollectorTests
 
     /// <summary>A probe call that loads a capture file through Get-ConsoleLines and runs <paramref name="function"/> on it.</summary>
     private static Call OnCapture(string file, string function, string args) =>
-        new("Invoke-Command", Block($"{function} @(Get-ConsoleLines (Get-Content -Raw -LiteralPath '{file}')) {args}"));
+        new("Invoke-Command", Block($"{function} @(Get-ConsoleLines (Get-Content -Raw -Encoding utf8 -LiteralPath '{file}')) {args}"));
 
     private const string LatePost = "BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=11 t=21500000000 id=3";
     private const string LateEnter = "[BN|V|perf] BNPERF dispatch.enter seq=11 t=21500400000 id=3";
@@ -1375,7 +1385,11 @@ public sealed class PerfCollectorTests
             new Call("Invoke-Command", Block("Get-CaptureCommand device D1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true)")),
             new Call("Invoke-Command", Block("Get-CaptureCommand device D1 io.blazornative.bnhost (Get-DeviceLaunchEnv $false)")),
             new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $true) OUT ERR")),
-            new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $false) OUT ERR")));
+            new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $false) OUT ERR")),
+            // Round 5: BN_PERF_XCRUN puts an executable and its leading arguments in xcrun's place, and a value
+            // that is not a JSON array of non-empty strings is refused rather than run.
+            new Call("Invoke-Command", Block("$env:BN_PERF_XCRUN = '[\"pwsh\",\"-File\",\"f.ps1\"]'; try { Get-XcrunCommand (Get-CaptureCommand simulator S1 io.x (Get-DeviceLaunchEnv $true) OUT ERR).Args } finally { $env:BN_PERF_XCRUN = $null }")),
+            new Call("Invoke-Command", Block("$env:BN_PERF_XCRUN = '[\"pwsh\",1]'; try { Get-XcrunCommand @('simctl') | Out-Null; 'no error' } catch { $_.Exception.Message } finally { $env:BN_PERF_XCRUN = $null }")));
 
         string[] DeviceArgs(JsonElement c) => Strings(c.GetProperty("Args"));
         Dictionary<string, string?> EnvJson(JsonElement c) =>
@@ -1397,6 +1411,9 @@ public sealed class PerfCollectorTests
         Assert.Equal("PerfProbe", r[2].GetProperty("Env").GetProperty("SIMCTL_CHILD_BN_LAUNCH_COMPONENT").GetString());
         // A null entry is removed from the child's environment, so a level in the collector's own cannot leak in.
         Assert.Equal(JsonValueKind.Null, r[3].GetProperty("Env").GetProperty("SIMCTL_CHILD_BN_LOG_LEVEL").ValueKind);
+        Assert.Equal("pwsh", r[4].GetProperty("File").GetString());
+        Assert.Equal(["-File", "f.ps1", "simctl", "launch", "--terminate-running-process", "--stdout=OUT", "--stderr=ERR", "S1", "io.x"], DeviceArgs(r[4]));
+        Assert.Equal("BN_PERF_XCRUN must be a JSON array of non-empty strings, an executable first, not: [\"pwsh\",1]", r[5].GetString());
     }
 
     // Review Focus 1 at the capture: each stream's lines are assembled on their own, so a stdout chunk and a
@@ -1427,7 +1444,7 @@ public sealed class PerfCollectorTests
         string side = Path.Combine(Path.GetTempPath(), "bn-device-click-" + Guid.NewGuid().ToString("N"));
         string Scenario(string capture, bool failStop, bool timeout, string waitError = "timed out after 120s waiting for 10 of each dispatch mark") => string.Join("; ",
             "$script:stops = 0", $"$script:failStop = ${failStop.ToString().ToLowerInvariant()}", $"$script:waitThrows = '{(timeout ? waitError : "")}'",
-            $"$script:canned = @(Get-ConsoleLines (Get-Content -Raw -LiteralPath '{capture}'))",
+            $"$script:canned = @(Get-ConsoleLines (Get-Content -Raw -Encoding utf8 -LiteralPath '{capture}'))",
             $"try {{ Invoke-ClickRun '{side}' 3; 'no error' }} catch {{ $_.Exception.Message }}");
         try
         {
@@ -1947,8 +1964,8 @@ public sealed class PerfCollectorTests
             "  return [pscustomobject]@{ ExitCode = 0; Stdout = 'ok'; Stderr = '' }",
             "}",
             "'stubbed'");
-        string Case(string fail, bool psFails) =>
-            $"$global:XcrunFails = '{fail}'; $global:PsFails = ${psFails.ToString().ToLowerInvariant()}; try {{ Invoke-Xcrun @('simctl', 'spawn', 'S1', 'launchctl', 'list') 30; 'no error' }} catch {{ $_.Exception.Message }}";
+        string Case(string fail, bool psFails, bool noSnapshot = false) =>
+            $"$global:XcrunFails = '{fail}'; $global:PsFails = ${psFails.ToString().ToLowerInvariant()}; try {{ Invoke-Xcrun @('simctl', 'spawn', 'S1', 'launchctl', 'list') 30 -NoSnapshot:${noSnapshot.ToString().ToLowerInvariant()}; 'no error' }} catch {{ $_.Exception.Message }}";
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Select-ToolProcessLines", (object)ps),
             new Call("Invoke-Command", Block("(Select-ToolProcessLines @(1..50 | ForEach-Object { \"$_ 1 S 00:01 simctl list\" })).Count")),
@@ -1956,7 +1973,8 @@ public sealed class PerfCollectorTests
             new Call("Invoke-Command", Block(stub)),
             new Call("Invoke-Command", Block(Case("xcrun simctl spawn S1 launchctl list timed out after 30s", psFails: false))),
             new Call("Invoke-Command", Block(Case("xcrun simctl spawn S1 launchctl list timed out after 30s", psFails: true))),
-            new Call("Invoke-Command", Block(Case("cannot start xcrun", psFails: false))));
+            new Call("Invoke-Command", Block(Case("cannot start xcrun", psFails: false))),
+            new Call("Invoke-Command", Block(Case("xcrun simctl spawn S1 launchctl list timed out after 30s", psFails: false, noSnapshot: true))));
 
         string[] picked = Strings(r[0]);
         Assert.Equal(["42 1 S 00:10 xcrun", "43 1 S 00:10 BnHost", "44 1 Ss 01:02:03 com.apple.CoreSimulator.CoreSimulatorService",
@@ -1970,13 +1988,16 @@ public sealed class PerfCollectorTests
         Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s\nprocesses at the timeout:\n" + all, r[4].GetString());
         Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s\nprocesses at the timeout: unavailable: ps: not found", r[5].GetString());
         Assert.Equal("cannot start xcrun", r[6].GetString());
+        // Round 5: -NoSnapshot leaves a timeout's message as it is, with no ps call behind it.
+        Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s", r[7].GetString());
     }
 
-    // Re-review round 3: the simulator capture's wiring through a fake xcrun first on PATH. The launch gets
-    // the SIMCTL_CHILD_ environment, a null level removed even when the collector's own environment sets it;
-    // the app's output reaches the capture through the --stdout file; the pid is kept; the stop reads the tails
-    // to their end and removes the temp folder; a launch that prints no pid throws and leaves no folder. The
-    // pure end-of-app decision reads the launchd pids.
+    // Re-review round 3: the simulator capture's wiring through a fake xcrun, a pwsh script BN_PERF_XCRUN puts
+    // in xcrun's place, so it runs on every OS. The launch gets the SIMCTL_CHILD_ environment, a null level
+    // removed even when the collector's own environment sets it; the app's output reaches the capture through
+    // the --stdout file, which the fake deletes and creates anew; the pid is kept; the stop reads the tails to
+    // their end and removes the temp folder; a launch that prints no pid throws and leaves no folder. The pure
+    // end-of-app decision reads the launchd pids.
     [Fact]
     public async Task SimulatorStart_PassesTheEnvironment_KeepsThePid_AndCleansUp()
     {
@@ -1984,22 +2005,19 @@ public sealed class PerfCollectorTests
             $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-fake-simctl-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $dir | Out-Null
             $log = Join-Path $dir 'calls.txt'
-            $fake = Join-Path $dir 'xcrun'
-            Set-Content -LiteralPath $fake -Value @(
-                '#!/bin/sh',
-                "echo `"`$*`" >> '$log'",
-                'case "$*" in',
-                '  *" launch "*)',
-                "    env | grep '^SIMCTL_CHILD_' | sort >> '$log'",
-                '    for a in "$@"; do case "$a" in --stdout=*) f="${a#--stdout=}"; rm -f "$f"; printf "hello from the app\n" > "$f" ;; esac; done',
-                '    if [ -n "$FAKE_NOPID" ]; then echo "launch said nothing useful"; else eval "last=\${$#}"; echo "$last: 1"; fi ;;',
-                'esac',
+            $fake = Join-Path $dir 'xcrun.ps1'
+            Set-Content -LiteralPath $fake -Encoding utf8 -Value @(
+                '$a = @($args)',
+                "Add-Content -LiteralPath '$log' -Encoding utf8 -Value (`$a -join ' ')",
+                'if (($a -join '' '') -like ''* launch *'') {',
+                "  @(Get-ChildItem env: | Where-Object { `$_.Name -like 'SIMCTL_CHILD_*' } | Sort-Object Name | ForEach-Object { `"`$(`$_.Name)=`$(`$_.Value)`" }) | Add-Content -LiteralPath '$log' -Encoding utf8",
+                '  foreach ($x in $a) { if ($x -like ''--stdout=*'') { $f = $x.Substring(9); Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue; [System.IO.File]::WriteAllText($f, "hello from the app`n") } }',
+                '  if ($env:FAKE_NOPID) { ''launch said nothing useful'' } else { "$($a[-1]): 1" }',
+                '}',
                 'exit 0')
-            chmod +x $fake
-            $oldPath = $env:PATH
             $tmp = [System.IO.Path]::GetTempPath()
             try {
-                $env:PATH = $dir + [System.IO.Path]::PathSeparator + $oldPath
+                $env:BN_PERF_XCRUN = ConvertTo-Json -Compress -InputObject @('pwsh', '-NoProfile', '-File', $fake)
                 $env:SIMCTL_CHILD_BN_LOG_LEVEL = 'Verbose'
                 $before = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'bn-sim-console-*').Count
                 $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $false)
@@ -2012,9 +2030,9 @@ public sealed class PerfCollectorTests
                 $err = ''
                 try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) | Out-Null } catch { $err = $_.Exception.Message }
                 $after = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'bn-sim-console-*').Count
-                [pscustomobject]@{ Log = @(Get-Content -LiteralPath $log); Lines = $lines; AppPid = $cap.AppPid; DirGone = -not (Test-Path -LiteralPath $capDir); Ended = $ended; Error = $err; Leftover = $after - $before }
+                [pscustomobject]@{ Log = @(Get-Content -LiteralPath $log -Encoding utf8); Lines = $lines; AppPid = $cap.AppPid; DirGone = -not (Test-Path -LiteralPath $capDir); Ended = $ended; Error = $err; Leftover = $after - $before }
             }
-            finally { $env:PATH = $oldPath; $env:FAKE_NOPID = $null; $env:SIMCTL_CHILD_BN_LOG_LEVEL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
+            finally { $env:BN_PERF_XCRUN = $null; $env:FAKE_NOPID = $null; $env:SIMCTL_CHILD_BN_LOG_LEVEL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
             """;
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Invoke-Command", Block(Body)),
@@ -2049,8 +2067,9 @@ public sealed class PerfCollectorTests
     {
         const string Stubs = """
             function script:Get-RunningAppPids {
-                param([string]$Transport, [string]$Device, [string]$Bundle, [int]$TimeoutSeconds = 30)
+                param([string]$Transport, [string]$Device, [string]$Bundle, [int]$TimeoutSeconds = 30, [switch]$NoSnapshot)
                 $global:PollTimeouts.Add($TimeoutSeconds)
+                $global:PollSnapshots.Add(-not $NoSnapshot)
                 $global:Polls++
                 $step = $(if ($global:Polls -le $global:Steps.Count) { $global:Steps[$global:Polls - 1] } else { $global:Steps[-1] })
                 if ($step -eq 'fail') { throw 'xcrun simctl spawn S1 launchctl list timed out after 1s' }
@@ -2060,23 +2079,27 @@ public sealed class PerfCollectorTests
             """;
         static string WaitCase(string steps, int seconds) => string.Join("\n",
             "$global:Steps = @(" + steps + "); $global:Polls = 0; $global:Stops = 0",
-            "$global:PollTimeouts = New-Object System.Collections.Generic.List[int]",
+            "$global:PollTimeouts = New-Object System.Collections.Generic.List[int]; $global:PollSnapshots = New-Object System.Collections.Generic.List[bool]",
             "$buf = [pscustomobject]@{ }",
             "$buf | Add-Member -MemberType ScriptMethod -Name Stop -Value { $global:Stops++ }",
             "$buf | Add-Member -MemberType ScriptMethod -Name WaitPumps -Value { param($ms) $true }",
             "$buf | Add-Member -MemberType ScriptMethod -Name Snapshot -Value { \"app said hi`n\" }",
             "$cap = [pscustomobject]@{ Process = $null; Buffer = $buf; Transport = 'simulator'; Device = 'S1'; Bundle = 'io.blazornative.bnhost'; AppPid = 7; AppSeen = $false }",
             $"$err = $null; try {{ Wait-ConsoleCapture $cap {{ param($l) $false }} 'the marks' {seconds} | Out-Null }} catch {{ $err = $_.Exception.Message }}",
-            "[pscustomobject]@{ Error = $err; Stops = $global:Stops; Polls = $global:Polls; Seen = $cap.AppSeen; Timeouts = $global:PollTimeouts.ToArray() }");
+            "[pscustomobject]@{ Error = $err; Stops = $global:Stops; Polls = $global:Polls; Seen = $cap.AppSeen; Timeouts = $global:PollTimeouts.ToArray(); Snapshots = $global:PollSnapshots.ToArray() }");
 
         // The real launchctl poll passes its bound to xcrun; the stubs below then replace the poll.
         const string RealPoll = """
             function script:Invoke-Xcrun {
-                param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail)
+                param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail, [switch]$NoSnapshot)
                 $global:PollBound = $TimeoutSeconds
+                $global:PollNoSnapshot = [bool]$NoSnapshot
                 , @("PID`tStatus`tLabel", "412`t0`tUIKitApplication:io.blazornative.bnhost[1a2b][rb-legacy]")
             }
-            [pscustomobject]@{ Pids = @(Get-RunningAppPids simulator S1 io.blazornative.bnhost 3); Bound = $global:PollBound }
+            $pids = @(Get-RunningAppPids simulator S1 io.blazornative.bnhost 3 -NoSnapshot)
+            $passed = $global:PollNoSnapshot
+            [void]@(Get-RunningAppPids simulator S1 io.blazornative.bnhost 3)
+            [pscustomobject]@{ Pids = $pids; Bound = $global:PollBound; NoSnapshot = $passed; Default = $global:PollNoSnapshot }
             """;
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Invoke-Command", Block(RealPoll)),
@@ -2110,6 +2133,13 @@ public sealed class PerfCollectorTests
         // The poll is bounded by what it is given, not a fixed 30 s.
         Assert.Equal(3, r[0].GetProperty("Bound").GetInt32());
         Assert.Equal([412], r[0].GetProperty("Pids").EnumerateArray().Select(p => p.GetInt32()).ToArray());
+        // Round 5: the wait's poll asks for no process snapshot, whose own 10 s would carry a timed-out poll
+        // past the deadline, and the real poll hands that on to xcrun; other callers keep the snapshot.
+        Assert.Equal(2, r[2].GetProperty("Snapshots").GetArrayLength());
+        Assert.All(r[2].GetProperty("Snapshots").EnumerateArray(), s => Assert.False(s.GetBoolean(), "the wait's poll must pass -NoSnapshot"));
+        Assert.All(r[4].GetProperty("Snapshots").EnumerateArray(), s => Assert.False(s.GetBoolean(), "the wait's poll must pass -NoSnapshot"));
+        Assert.True(r[0].GetProperty("NoSnapshot").GetBoolean(), "Get-RunningAppPids must hand -NoSnapshot to xcrun");
+        Assert.False(r[0].GetProperty("Default").GetBoolean());
         // The pure decision: a failed poll is unknown whatever the pids and the seen flag say.
         Assert.Equal("unknown", r[6].GetString());
         Assert.Equal("unknown", r[7].GetString());
@@ -2120,9 +2150,36 @@ public sealed class PerfCollectorTests
     [Fact]
     public async Task Q1Violations_PrintOneRedactedLineEach()
     {
+        // Round 5: the call site. Invoke-Q1 with the transport stubbed and stderr captured: a mark at the default
+        // level and a timed-out Verbose wait each reach stderr as their own redacted line before the throw.
+        const string Q1Run = """
+            $script:Transport = 'device'; $script:Device = 'DEV-123'; $script:Bundle = 'io.blazornative.bnhost'; $script:Q1Clicks = 0; $script:Ctx = $null
+            function script:Stop-App { }
+            function script:Start-ConsoleCapture { [pscustomobject]@{ Process = $null; Buffer = $null; Transport = 'device'; Device = 'DEV-123'; Bundle = 'io.blazornative.bnhost' } }
+            function script:Wait-ConsoleQuiet { $true }
+            function script:Get-RunningAppPids { 412 }
+            function script:Read-ConsoleCapture { , [string[]]@('BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5 on dev-123') }
+            function script:Wait-ConsoleCapture { throw "timed out after 60s waiting for boot.content on dev-123`nlast line" }
+            function script:Write-RedactedLines { }
+            function script:Stop-ConsoleCapture { }
+            $old = [Console]::Error
+            $sw = New-Object System.IO.StringWriter
+            [Console]::SetError($sw)
+            try { try { Invoke-Q1 'OUT' 'head'; $err = 'no error' } catch { $err = $_.Exception.Message } }
+            finally { [Console]::SetError($old) }
+            [pscustomobject]@{ Stderr = @($sw.ToString() -split '\r?\n' | Where-Object { $_ -ne '' }); Error = $err }
+            """;
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Invoke-Command", Block("$script:Device = 'DEV-123'; $script:Ctx = $null; ,(Get-Q1ViolationLines @(\"timed out after 60s waiting for boot.start on dev-123`nlast console line\", 'no BNPERF boot.start at Verbose'))")),
-            new Call("Invoke-Command", Block("(Get-Q1ViolationLines @(1..23 | ForEach-Object { \"violation $_\" }))")));
+            new Call("Invoke-Command", Block("(Get-Q1ViolationLines @(1..23 | ForEach-Object { \"violation $_\" }))")),
+            new Call("Invoke-Command", Block(Q1Run)));
+
+        Assert.Equal(["ios-device-collect: q1: BNPERF line at the default level: BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5 on <device>",
+            "ios-device-collect: q1: timed out after 60s waiting for boot.content on <device> | last line",
+            "ios-device-collect: q1: no BNPERF boot.content at Verbose",
+            "ios-device-collect: q1: no BNPERF frame.recv at Verbose",
+            "ios-device-collect: q1: no BNPERF frame.applied at Verbose"], Strings(r[2].GetProperty("Stderr")));
+        Assert.Equal("q1 failed with 5 violation(s)", r[2].GetProperty("Error").GetString());
 
         Assert.Equal(["ios-device-collect: q1: timed out after 60s waiting for boot.start on <device> | last console line",
             "ios-device-collect: q1: no BNPERF boot.start at Verbose"], Strings(r[0]));
