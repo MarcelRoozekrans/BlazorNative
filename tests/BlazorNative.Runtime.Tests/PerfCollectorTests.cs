@@ -1065,9 +1065,9 @@ public sealed class PerfCollectorTests
     private static Call OnCapture(string file, string function, string args) =>
         new("Invoke-Command", Block($"{function} @(Get-ConsoleLines (Get-Content -Raw -LiteralPath '{file}')) {args}"));
 
-    private const string LatePost = "BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=35 t=21500000000 id=3";
-    private const string LateEnter = "[BN|V|perf] BNPERF dispatch.enter seq=21 t=21500400000 id=3";
-    private const string LateHandler = "[BN|V|perf] BNPERF dispatch.handler seq=22 t=21500900000 id=3";
+    private const string LatePost = "BnHost[412:9a3] [io.blazornative:Perf] BNPERF dispatch.post seq=11 t=21500000000 id=3";
+    private const string LateEnter = "[BN|V|perf] BNPERF dispatch.enter seq=11 t=21500400000 id=3";
+    private const string LateHandler = "[BN|V|perf] BNPERF dispatch.handler seq=11 t=21500900000 id=3";
 
     // Review Focus 2: a stray or double tap is refused with the rerun command, never truncated or paired.
     [Fact]
@@ -1224,7 +1224,10 @@ public sealed class PerfCollectorTests
                 new Call("Write-RedactedLines", q1, Arr("quiet"), new { Name = name, Udid = udid, OutDir = good, FactsFile = badFacts }),
                 // "XXaa" redacts to "X<device-name>a", which still reads "Xa" once the placeholder is removed.
                 new Call("Write-RedactedLines", leak, Arr("XXaa"), new { Name = "Xa", Udid = udid, OutDir = good, FactsFile = facts }),
-                new Call("Write-RedactedLines", badQ1, Arr("quiet"), new { Name = name, Udid = udid, OutDir = bad, FactsFile = badFacts }));
+                new Call("Write-RedactedLines", badQ1, Arr("quiet"), new { Name = name, Udid = udid, OutDir = bad, FactsFile = badFacts }),
+                // Error text: before the identity is known only -Device is hidden, in any case; after, the name and UDID.
+                new Call("Invoke-Command", Block($"$script:Device = '{udid}'; Format-Redacted 'xcrun devicectl device info details --device {udid.ToLowerInvariant()} failed'")),
+                new Call("Invoke-Command", Block($"$script:Ctx = [pscustomobject]@{{ Name = '{name}'; Udid = '{udid}' }}; Format-Redacted \"capture ended`nBnHost on {name}`nudid {udid}\"")));
 
             Assert.Null(r[0].Error);
             Assert.Equal(["launched on <device-name>", "udid <udid> here", "BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5"], File.ReadAllLines(boot));
@@ -1236,6 +1239,8 @@ public sealed class PerfCollectorTests
             Assert.Contains("below 17", r[3].Error);
             Assert.False(File.Exists(badQ1));
             Assert.False(File.Exists(Path.Combine(bad, "device.txt")));
+            Assert.Equal("xcrun devicectl device info details --device <device> failed", r[4].Value.GetString());
+            Assert.Equal("capture ended\nBnHost on <device-name>\nudid <udid>", r[5].Value.GetString());
         }
         finally
         {
@@ -1291,5 +1296,79 @@ public sealed class PerfCollectorTests
         Assert.DoesNotContain("hal", text);
         Assert.DoesNotContain("dispatch.po", text);
         Assert.EndsWith("\n", text);
+    }
+
+    // Review Focus 2 through the click kind itself, with the transport stubbed: the refusal that names the rerun
+    // command survives a Stop-App failure in the finally, and a timeout says which marks were seen.
+    [Fact]
+    public async Task DeviceClickRun_KeepsTheRerunRefusal_WhenStoppingTheAppAlsoFails()
+    {
+        string extra = TempCapture([.. CaptureLines(), LatePost]);
+        string side = Path.Combine(Path.GetTempPath(), "bn-device-click-" + Guid.NewGuid().ToString("N"));
+        string Scenario(string capture, bool failStop, bool timeout) => string.Join("; ",
+            "$script:stops = 0", $"$script:failStop = ${failStop.ToString().ToLowerInvariant()}", $"$script:waitThrows = ${timeout.ToString().ToLowerInvariant()}",
+            $"$script:canned = @(Get-ConsoleLines (Get-Content -Raw -LiteralPath '{capture}'))",
+            $"try {{ Invoke-ClickRun '{side}' 3; 'no error' }} catch {{ $_.Exception.Message }}");
+        try
+        {
+            JsonElement[] r = await RunAsync("ios-device",
+                new Call("Invoke-Command", Block(string.Join("\n",
+                    "$script:Transport = 'device'; $script:Device = 'D1'; $script:Bundle = 'io.blazornative.bnhost'; $script:Clicks = 10; $script:Ctx = $null",
+                    "function script:Stop-App { $script:stops++; if ($script:stops -gt 1 -and $script:failStop) { throw 'io.blazornative.bnhost still running after terminate: pids 412' } }",
+                    "function script:Start-ConsoleCapture { [pscustomobject]@{ Process = $null; Buffer = $null; Transport = 'device'; Device = 'D1'; Bundle = 'io.blazornative.bnhost' } }",
+                    "function script:Wait-ConsoleCapture { if ($script:waitThrows) { throw 'timed out after 120s waiting for 10 of each dispatch mark' } }",
+                    "function script:Wait-ConsoleQuiet { $true }",
+                    "function script:Read-ConsoleCapture { , [string[]]$script:canned }",
+                    "function script:Write-RedactedLines { }",
+                    "'stubbed'"))),
+                new Call("Invoke-Command", Block(Scenario(extra, failStop: true, timeout: false))),
+                new Call("Invoke-Command", Block(Scenario(extra, failStop: false, timeout: false))),
+                new Call("Invoke-Command", Block(Scenario(ClickCapture, failStop: true, timeout: false))),
+                new Call("Invoke-Command", Block(Scenario(ClickCapture, failStop: false, timeout: false))),
+                new Call("Invoke-Command", Block(Scenario(extra, failStop: true, timeout: true))));
+
+            const string refusal = "click capture: 11 dispatch.post marks for 10 clicks; rerun this block with -Run 3 -Force";
+            const string stopFailed = "io.blazornative.bnhost still running after terminate: pids 412";
+            Assert.Equal($"{refusal}\nand stopping the app afterwards failed: {stopFailed}", r[1].GetString());
+            Assert.Equal(refusal, r[2].GetString());
+            Assert.Equal(stopFailed, r[3].GetString());
+            Assert.Equal("no error", r[4].GetString());
+            string timedOut = r[5].GetString()!;
+            Assert.StartsWith("click capture: timed out after 120s waiting for 10 of each dispatch mark; seen 11 dispatch.post", timedOut);
+            Assert.Contains("rerun this block with -Run 3 -Force", timedOut);
+            Assert.Contains($"and stopping the app afterwards failed: {stopFailed}", timedOut);
+        }
+        finally
+        {
+            File.Delete(extra);
+        }
+    }
+
+    // A doubled .NET mark, a missed tap and a missing last frame all time out; the counts tell them apart.
+    [Fact]
+    public async Task DeviceClickTimeout_ReportsEachPointsCount_AndTheRerunCommand()
+    {
+        string[] lines = CaptureLines();
+        string doubled = TempCapture(lines.SelectMany(l => l.Contains("BNPERF dispatch.enter ", StringComparison.Ordinal) ? new[] { l, l } : [l]));
+        int lastApplied = Array.FindLastIndex(lines, l => l.Contains("BNPERF frame.applied ", StringComparison.Ordinal));
+        string noFrame = TempCapture(lines.Where((_, i) => i != lastApplied));
+        const string reason = "'timed out after 120s waiting for 10 of each dispatch mark'";
+        try
+        {
+            JsonElement[] r = await RunAsync("ios-device",
+                OnCapture(doubled, "Format-ClickTimeout", "10 2 " + reason),
+                OnCapture(noFrame, "Format-ClickTimeout", "10 2 " + reason));
+
+            string twice = r[0].GetString()!;
+            Assert.StartsWith("click capture: timed out after 120s waiting for 10 of each dispatch mark; seen 10 dispatch.post, 20 dispatch.enter, 10 dispatch.handler, 11 frame.applied marks for 10 clicks; rerun this block with -Run 2 -Force\nlast console lines:\n", twice);
+            Assert.EndsWith("scene did become active", twice);
+            string frame = r[1].GetString()!;
+            Assert.Contains("seen 10 dispatch.post, 10 dispatch.enter, 10 dispatch.handler, 10 frame.applied marks for 10 clicks; the last click's frame.applied has not arrived; rerun this block with -Run 2 -Force", frame);
+        }
+        finally
+        {
+            File.Delete(doubled);
+            File.Delete(noFrame);
+        }
     }
 }

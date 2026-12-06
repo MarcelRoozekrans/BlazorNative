@@ -123,6 +123,34 @@ function Complete-ClickCapture {
     throw "click capture: no marks for $Clicks clicks; rerun this block with -Run $Run -Force"
 }
 
+# The message of a click block that never completed. A missed tap, a .NET mark seen twice and a last frame
+# still missing all time out alike, so the per-point counts say which it was, with the console's last lines.
+function Format-ClickTimeout {
+    param([string[]]$Lines, [int]$Clicks, [int]$Run, [string]$Reason)
+    $lines = @($Lines)
+    $counts = foreach ($point in 'dispatch.post', 'dispatch.enter', 'dispatch.handler', 'frame.applied') { "$(Get-MarkCount $lines $point) $point" }
+    $msg = "click capture: $(($Reason -split "`n")[0]); seen $($counts -join ', ') marks for $Clicks clicks"
+    if ((Test-ClickLogComplete $lines $Clicks) -and -not (Test-DeviceClickComplete $lines $Clicks)) {
+        $msg += "; the last click's frame.applied has not arrived"
+    }
+    $msg += "; rerun this block with -Run $Run -Force"
+    if ($lines.Count -gt 0) { $msg += "`nlast console lines:`n" + ((@($lines) | Select-Object -Last 10) -join "`n") }
+    return $msg
+}
+
+# An error message as it may be printed: the device's name and UDID replaced as in the files once the
+# collector knows them, and before that the -Device value, so a failing xcrun call cannot print it.
+function Format-Redacted {
+    param([string]$Text)
+    $ctx = Get-Variable -Name Ctx -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -ne $ctx) { return (Remove-DeviceIdentity @($Text -split "`n") $ctx.Name $ctx.Udid) -join "`n" }
+    $dev = Get-Variable -Name Device -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($dev -and ([string]$dev).Length -ge 2) {
+        return [regex]::Replace($Text, [regex]::Escape([string]$dev), '<device>', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+    return $Text
+}
+
 # A file URL or path without its scheme, so `file:///private/...` and `/private/...` compare alike.
 function ConvertTo-PlainPath {
     param([string]$Url)
@@ -462,14 +490,23 @@ function Wait-ConsoleQuiet {
     return $false
 }
 
-# Kills the capture's process tree, lets the pumps drain what was written, then stops the app.
+# Kills the capture's process tree, lets the pumps drain what was written, then stops the app. It runs in a
+# finally, where its own throw would replace the error in flight, such as the click refusal that names the
+# rerun command. So a Stop-App failure is appended to $InFlight's message, and thrown alone only when
+# nothing else failed.
 function Stop-ConsoleCapture {
-    param([object]$Cap)
+    param([object]$Cap, [object]$InFlight = $null)
     if ($null -eq $Cap) { return }
-    try { if (-not $Cap.Process.HasExited) { $Cap.Process.Kill($true) } } catch { }
-    try { [void]$Cap.Process.WaitForExit(10000) } catch { }
-    [void]$Cap.Buffer.WaitPumps(5000)
-    Stop-App $Cap.Transport $Cap.Device $Cap.Bundle
+    if ($null -ne $Cap.Process) {
+        try { if (-not $Cap.Process.HasExited) { $Cap.Process.Kill($true) } } catch { }
+        try { [void]$Cap.Process.WaitForExit(10000) } catch { }
+    }
+    if ($null -ne $Cap.Buffer) { [void]$Cap.Buffer.WaitPumps(5000) }
+    try { Stop-App $Cap.Transport $Cap.Device $Cap.Bundle }
+    catch {
+        if ($null -eq $InFlight) { throw }
+        throw "$($InFlight.Exception.Message)`nand stopping the app afterwards failed: $($_.Exception.Message)"
+    }
 }
 
 # ── Kinds ───────────────────────────────────────────────────────────────────
@@ -479,13 +516,15 @@ function Invoke-BootRun {
     $path = Get-RunLogPath $SideDir 'boot' $RunNumber
     Stop-App $script:Transport $script:Device $script:Bundle
     $cap = $null
+    $inFlight = $null
     try {
         $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
         $lines = Wait-ConsoleCapture $cap { param($l) Test-BootConsoleComplete $l } 'exactly one boot.start, then exactly one boot.content' 60
         Write-RedactedLines $path $lines $script:Ctx
         Write-Host "boot run $RunNumber -> $path"
     }
-    finally { Stop-ConsoleCapture $cap }
+    catch { $inFlight = $_; throw }
+    finally { Stop-ConsoleCapture $cap $inFlight }
 }
 
 function Invoke-ClickRun {
@@ -494,18 +533,23 @@ function Invoke-ClickRun {
     $n = $script:Clicks
     Stop-App $script:Transport $script:Device $script:Bundle
     $cap = $null
+    $inFlight = $null
     try {
         $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
         Write-Host "Tap `"Click`" $n times, waiting for the count to change each time"
-        [void](Wait-ConsoleCapture $cap { param($l) Test-DeviceClickComplete $l $n } `
-                "$n of each dispatch mark and the last click's frame.applied" ([math]::Max(120, 10 * $n)))
+        try {
+            [void](Wait-ConsoleCapture $cap { param($l) Test-DeviceClickComplete $l $n } `
+                    "$n of each dispatch mark and the last click's frame.applied" ([math]::Max(120, 10 * $n)))
+        }
+        catch { throw (Format-ClickTimeout (Read-ConsoleCapture $cap) $n $RunNumber $_.Exception.Message) }
         # Longer than the .NET marks' writer thread and console delay; a new line restarts it.
         [void](Wait-ConsoleQuiet $cap 5 30)
         $lines = Complete-ClickCapture (Read-ConsoleCapture $cap) $n $RunNumber
         Write-RedactedLines $path $lines $script:Ctx
         Write-Host "click run $RunNumber -> $path"
     }
-    finally { Stop-ConsoleCapture $cap }
+    catch { $inFlight = $_; throw }
+    finally { Stop-ConsoleCapture $cap $inFlight }
 }
 
 function Invoke-Q1 {
@@ -513,6 +557,7 @@ function Invoke-Q1 {
     $failures = New-Object System.Collections.Generic.List[string]
     Stop-App $script:Transport $script:Device $script:Bundle
     $cap = $null
+    $inFlight = $null
     try {
         $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $false)
         if ($script:Q1Clicks -gt 0) {
@@ -537,12 +582,13 @@ function Invoke-Q1 {
         foreach ($f in (Test-Q1Verbose $verbose)) { $failures.Add($f) }
 
         if ($failures.Count -gt 0) {
-            $failures | Select-Object -First 20 | ForEach-Object { Write-Error $_ -ErrorAction Continue }
+            $failures | Select-Object -First 20 | ForEach-Object { Write-Error (Format-Redacted $_) -ErrorAction Continue }
             throw "q1 failed with $($failures.Count) violation(s)"
         }
         Write-Host 'q1 passed: quiet at the default level, all four boot marks at Verbose'
     }
-    finally { Stop-ConsoleCapture $cap }
+    catch { $inFlight = $_; throw }
+    finally { Stop-ConsoleCapture $cap $inFlight }
 }
 
 # ── Main: skipped when dot-sourced ──────────────────────────────────────────
@@ -592,7 +638,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
     }
     catch {
-        [Console]::Error.WriteLine("ios-device-collect: $($_.Exception.Message)")
+        [Console]::Error.WriteLine("ios-device-collect: $(Format-Redacted $_.Exception.Message)")
         exit 1
     }
 }
