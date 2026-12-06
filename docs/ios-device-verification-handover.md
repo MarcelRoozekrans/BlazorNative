@@ -11,8 +11,8 @@ a device build needs is scripted, so this kit does not repeat the build steps.
 > **Caution: the first device run of these scripts is session 1.**
 > CI builds the iOS shell for the device unsigned and runs the collector against a simulator. It has
 > never signed an app, installed one with `devicectl`, or captured a console from a phone. So the
-> `devicectl` JSON shapes, the launch flag format, the console mirror line format and signing are
-> unproven until session 1 runs them. If a script fails on the phone, that is a finding: write down
+> `devicectl` JSON shapes, the launch flag format, the console mirror line format, the logging
+> profile and signing are unproven until session 1 runs them. If a script fails on the phone, that is a finding: write down
 > the message and send it with the bundle. The scripts print what to do about the failures they
 > expect.
 
@@ -74,6 +74,27 @@ for every flag.
 Both sides use 19.3's configuration: Debug shell, Release NativeAOT runtime. The first time the app
 runs, trust the developer certificate on the phone (Settings, General, VPN and Device Management).
 
+## Before session 1: install the debug logging profile
+
+The perf marks are written at the unified log's Debug level. `OS_ACTIVITY_DT_MODE`, which the collector
+sets, mirrors the app's log to the console, but it drops Debug records unless Debug is enabled for the
+app's subsystem, `io.blazornative`. On a Mac or a simulator `log config` enables it; a phone has no
+`log config`, so the kit ships a logging profile that does:
+[`scripts/ios-device/io.blazornative.debug-logging.mobileconfig`](../scripts/ios-device/io.blazornative.debug-logging.mobileconfig).
+It enables Debug for `io.blazornative` and nothing else, and it holds no personal data and no signing
+identity.
+
+1. Send the file from the Mac to the phone: in Finder, right-click it, Share, AirDrop, and pick the phone.
+   Mail or the Files app work too.
+2. On the phone, open Settings. "Profile Downloaded" shows near the top; if not, it is under
+   Settings > General > VPN & Device Management, as "BlazorNative debug logging".
+3. Tap Install. iOS asks for the phone's passcode, then shows the profile as "Not Signed"; that is
+   expected. Tap Install again.
+
+Install it before session 1 and keep it until session 2 is done. Session 1 checks early that it works.
+After session 2, remove it: Settings > General > VPN & Device Management > BlazorNative debug logging >
+Remove Profile.
+
 ## Reaching a page
 
 The app opens on the sample's home page, which lists the pages as buttons: Layout, Scroll, Image,
@@ -123,6 +144,24 @@ charging: battery
 Rename the phone for the sessions before you start, under Settings > General > About > Name, for
 example to `BnTest`, unless its name is already not part of the model. The collector refuses to
 record a model that contains the device name.
+
+Then check that the perf marks reach the Mac, before item 1, so a missing or ineffective logging
+profile shows in minutes and not in session 2. With the profile installed and the phone unlocked, run
+the collector's `q1` once against the head side. Add `-Bundle <your.id>` if you used `--bundle-id` for
+head:
+
+```sh
+pwsh scripts/perf/ios-device-collect.ps1 -Transport device -Device <id> -Side head -Kind q1 -Q1Clicks 0 \
+  -Out perf-ios-device-check -FactsFile facts.txt
+```
+
+It launches the app twice, about a minute each, and must end with
+`q1 passed: quiet at the default level, all four boot marks at Verbose`. If it reports
+`no BNPERF mark arrived at all at Verbose`, the profile is not installed or not yet in effect: check it
+under Settings > General > VPN & Device Management, restart the phone, and run the check again. If it
+still fails, or fails with any other message, write the message down and send it with the bundle with
+the `perf-ios-device-check/` folder; session 2 cannot measure without the marks. This is the first time
+the collector and the profile run on a phone.
 
 1. **Camera.** Open the Camera page. Tap "Take Photo" and capture a photo from the real sensor. Check
    that the system permission prompt appears, that the captured image comes back into the app as a
@@ -183,13 +222,14 @@ difference.*
 
 ### Q1, the quiet Release build
 
-The collector answers this in session 2 (its `q1` kind). If you have time in session 1 and want to
-look yourself, see section 8 of `website/docs/shells/ios.md` for how to see `Debug` and `Verbose`.
+The collector answers this in session 2 (its `q1` kind); the early check above runs the same `q1`
+once. If you have time in session 1 and want to look yourself, see section 8 of
+`website/docs/shells/ios.md` for how to see `Debug` and `Verbose`.
 
 ## Session 2 (90 minutes): the perf pass
 
-Needs both sides installed (see above), `facts.txt` with `charging: charging`, and the phone on a
-charger and unlocked. Set Auto-Lock to Never for the session (Settings > Display & Brightness >
+Needs both sides installed (see above), the logging profile still installed, `facts.txt` with
+`charging: charging`, and the phone on a charger and unlocked. Set Auto-Lock to Never for the session (Settings > Display & Brightness >
 Auto-Lock), since a locked phone ends a capture, and set it back afterwards. Do not use the phone
 between prompts. The collector prompts for the device facts once if you do not pass a facts file.
 
@@ -232,7 +272,7 @@ dotnet run --project tools/BlazorNative.PerfReport -- --input perf-ios-device --
 ```
 
 It must exit 0, with 30 click samples per side. If it refuses, send the folder and the message as
-they are. The full collector contract is in `scripts/perf/README.md`, under "iPhone collector".
+they are. Then remove the logging profile, as above. The full collector contract is in `scripts/perf/README.md`, under "iPhone collector".
 
 ## Redaction rules
 
@@ -256,7 +296,8 @@ Send it privately to the owner. Never attach it to a public issue or pull reques
   evidence;
 - the recordings and screenshots, unedited except for the blurring above;
 - `entitlements-head.txt`, `entitlements-v015.txt`, `head-meta.json` and `v015-meta.json`;
-- the `perf-ios-device/` folder and the PerfReport output;
+- the `perf-ios-device-check/` folder from session 1's early check, and the `perf-ios-device/` folder
+  and the PerfReport output from session 2;
 - the message of every script failure you hit, as printed.
 
 The owner passes the bundle to the agent that writes the record.
@@ -269,9 +310,12 @@ The owner passes the bundle to the agent that writes the record.
   resolved prefix. Check `entitlements-head.txt`, not the Swift code.
 - **A simulator slice on a device** is a silent failure. `build.sh check-archive <path>` tells them
   apart, because `lipo` prints `arm64` for both.
-- **`OS_ACTIVITY_DT_MODE` stands the stderr pump aside.** Without it, `Debug` and `Verbose` do not
-  reach the console on a device. The collector sets it; the reasoning is in section 8 of
-  `website/docs/shells/ios.md`.
+- **`Debug` and `Verbose` need two switches on a device.** `OS_ACTIVITY_DT_MODE` stands the stderr
+  pump aside and mirrors the log to the console, and the logging profile enables Debug for
+  `io.blazornative`, without which the mirror drops every Debug record, the perf marks included. The
+  collector sets the first; you install the second. The reasoning is in section 8 of
+  `website/docs/shells/ios.md`. Corrected on 2026-12-06: this kit first said the variable alone was
+  enough, which a simulator run disproved (phase 19.7, finding 22).
 - **Yoga is pinned and drift-tested.** Do not bump it while rebuilding for the device SDK.
 - **Do not commit signing material.** Team id, profile and certificate stay local.
 - **fd 2 is process-global.** If you add a crash reporter that claims stderr, the last writer wins

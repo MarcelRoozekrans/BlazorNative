@@ -369,9 +369,9 @@ inventory shape, which is why it has not happened yet.
 
 ## 8. Seeing `Debug` and `Verbose` on a real device
 
-**Without the one environment variable below, you cannot.** That is not a figure of
-speech — it was measured during the device-verification run on an iPhone 17 Pro Max, and
-it cost that run real time before anyone worked out why.
+**Without the environment variable and the logging profile below, you cannot.** That is
+not a figure of speech — it was measured during the device-verification run on an iPhone 17
+Pro Max, and it cost that run real time before anyone worked out why.
 
 Here is the whole chain. `BnLog` maps both `Debug` and `Verbose` onto `OSLogType.debug`,
 which the unified log **drops** unless the subsystem has been enabled for capture — and
@@ -390,12 +390,31 @@ nothing, even at Verbose.
 `BnStderrPump.install()` returns immediately without creating the pipe or touching fd 2,
 and the mirror reaches your console.
 
+**The mirror still drops `OSLogType.debug`.** It carries a debug record only when debug is
+enabled for the record's subsystem, the same condition the unified log applies everywhere
+else. A phone has no `log config`, but it takes an Apple logging configuration profile: a
+`.mobileconfig` with a `com.apple.system.logging` payload that sets the subsystem's level to
+Debug. The repository ships one for `io.blazornative`,
+`scripts/ios-device/io.blazornative.debug-logging.mobileconfig`; for your own subsystem,
+copy it and change the subsystem key, the identifiers and both UUIDs.
+
+:::note Corrected on 2026-12-06
+This section used to say the variable alone carried Debug and Verbose. A simulator run in
+phase 19.7 showed otherwise: with the variable and `BN_LOG_LEVEL=Verbose`, no Debug-level
+line arrived until `log config` had enabled debug for `io.blazornative` (finding 22 in
+`docs/plans/2026-12-06-phase-19.7-record.md`). No device run had measured Debug lines after
+the pump fix.
+:::
+
 The recipe, then:
 
-1. Set `OS_ACTIVITY_DT_MODE=YES` in the scheme's *Run → Arguments → Environment
+1. Install the logging profile on the phone: AirDrop it, open Settings, tap "Profile
+   Downloaded", Install, and enter the passcode. Remove it under Settings > General > VPN &
+   Device Management when you are done.
+2. Set `OS_ACTIVITY_DT_MODE=YES` in the scheme's *Run → Arguments → Environment
    Variables* — or pass it at launch. Set `BN_LOG_LEVEL` too, or the threshold is
    `warn` and there is nothing at these levels to see ([Logging](../logging.md)).
-2. Launch with the console attached:
+3. Launch with the console attached:
 
    ```bash
    xcrun devicectl device process launch \
@@ -404,20 +423,23 @@ The recipe, then:
      com.example.myapp
    ```
 
-3. Expect two kinds of line interleaved: the mirrored `os_log` entries — the shell's own
-   `io.blazornative` categories, at every level including Debug and Verbose — and
-   whatever the process writes to stdout and stderr directly.
+4. Expect two kinds of line interleaved: the mirrored `os_log` entries — the shell's own
+   `io.blazornative` categories, at Debug and Verbose only while the profile is installed,
+   and at Info and above without it — and whatever the process writes to stdout and stderr
+   directly.
 
 **What it costs.** With the pump standing aside, the .NET runtime's `Console.Error`
 output is no longer parsed into levelled, categorised unified-log entries; it arrives as
 plain console text. That is a fair trade for one debugging launch and a bad default,
 which is why it is opt-in.
 
-:::warning Without the variable, these two levels are invisible on a device
-The pump is installed, it owns fd 2, and `Debug`/`Verbose` reach neither the console nor
-a log collected off-device. `error`, `warn` and `info` are unaffected — they map onto
-`OSLogType` levels the unified log keeps. This applies to a real device only; on the
-simulator `xcrun simctl launch --console` and `log stream` both still work.
+:::warning Without both switches, these two levels are invisible on a device
+Without the variable the pump is installed, it owns fd 2, and `Debug`/`Verbose` reach
+neither the console nor a log collected off-device. Without debug enabled for the
+subsystem, by the profile on a device, the mirror drops them too. `error`, `warn` and
+`info` are unaffected — they map onto `OSLogType` levels the unified log keeps. On the
+simulator, `log config` enables the subsystem instead of a profile:
+`xcrun simctl spawn <udid> log config --subsystem io.blazornative --mode level:debug`.
 :::
 
 ---

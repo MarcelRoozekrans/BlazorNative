@@ -260,7 +260,13 @@ Kinds, one per call:
 
 Launch environment: `boot` and `click` pass `OS_ACTIVITY_DT_MODE=YES`, which mirrors the app's `os_log`
 records to the console, `BN_LOG_LEVEL=Verbose` (the name, never a digit) and
-`BN_LAUNCH_COMPONENT=PerfProbe`. The default-level `q1` launch leaves `BN_LOG_LEVEL` out entirely. On the
+`BN_LAUNCH_COMPONENT=PerfProbe`. The mirror drops a debug-level record, and every mark is one, unless debug
+is enabled for the `io.blazornative` subsystem (phase 19.7, finding 22). On a simulator the collector runs
+`xcrun simctl spawn <d> log config --subsystem io.blazornative --mode level:debug` before every launch, at the
+simulator's query bound, and leaves it on; a failure names that command. On a phone the kit's logging profile,
+`scripts/ios-device/io.blazornative.debug-logging.mobileconfig`, enables it, and the maintainer installs it
+before session 1. A `q1` whose Verbose launch shows no mark at all adds a violation that names this cause for
+the transport. The default-level `q1` launch leaves `BN_LOG_LEVEL` out entirely. On the
 simulator transport the variables go in as `SIMCTL_CHILD_` ones.
 
 Output is the layout above, `<Out>/<side>/boot-<n>.log`, `click-<n>.log` and `meta.json`, plus two files at the

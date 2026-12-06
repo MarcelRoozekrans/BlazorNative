@@ -149,6 +149,11 @@ lost device support, `devicectl --console` carries only fd 1 and 2 — and the l
 aside when the mirror is on, and the method is recorded at `website/docs/shells/ios.md` §8 with a
 pointer from `logging.md`.
 
+*Note, 2026-12-06 (phase 19.7, finding 22): the method was recorded, but no device run measured a
+Debug line after the fix, and the recorded method was incomplete. The mirror drops `OSLogType.debug`
+records unless debug is enabled for the subsystem, by a logging profile on a phone; a simulator run in
+phase 19.7 showed none with the variable alone. §8 and `logging.md` now say so.*
+
 ### 9. The four documentation landmines fixed, `$(AppIdentifierPrefix)` among them — **MET, and exceeded**
 
 Fourteen targets rather than four. `$(AppIdentifierPrefix)` is done, with a `codesign -d
