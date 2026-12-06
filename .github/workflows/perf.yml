@@ -825,12 +825,16 @@ jobs:
           ctl="$RUNNER_TEMP/controls"
           mkdir -p "$ctl"
 
-          expect_red() { # name, then the command
-            local name="$1"; shift
+          expect_red() { # name, the reason the output must contain, then the command
+            local name="$1" reason="$2"; shift 2
             if "$@" > "$ctl/$name.out" 2>&1; then
               echo "::error::control $name exited 0, it must fail"; cat "$ctl/$name.out"; return 1
             fi
-            echo "control $name: red as expected"; cat "$ctl/$name.out"
+            cat "$ctl/$name.out"
+            if ! grep -qF -- "$reason" "$ctl/$name.out"; then
+              echo "::error::control $name failed, but not for the expected reason: $reason"; return 1
+            fi
+            echo "control $name: red for the expected reason"
           }
 
           plant() { # file, then the keychain-access-groups array body
@@ -853,23 +857,20 @@ jobs:
 
           # (a) the unexpanded variable
           plant "$ctl/unexpanded.txt" '<string>$(AppIdentifierPrefix)io.blazornative.bnhost</string>'
-          expect_red unexpanded scripts/ios-device/build.sh check-entitlements "$ctl/unexpanded.txt" || fail=1
+          expect_red unexpanded 'still holds $(AppIdentifierPrefix)' scripts/ios-device/build.sh check-entitlements "$ctl/unexpanded.txt" || fail=1
           # (b) no keychain-access-groups
           plant "$ctl/nogroup.txt" ''
-          expect_red nogroup scripts/ios-device/build.sh check-entitlements "$ctl/nogroup.txt" || fail=1
+          expect_red nogroup 'has no keychain-access-groups key' scripts/ios-device/build.sh check-entitlements "$ctl/nogroup.txt" || fail=1
           # (c) a bare group with no team prefix
           plant "$ctl/bare.txt" '<string>io.blazornative.bnhost</string>'
-          expect_red bare scripts/ios-device/build.sh check-entitlements "$ctl/bare.txt" || fail=1
+          expect_red bare 'has no keychain-access-groups entry of the form' scripts/ios-device/build.sh check-entitlements "$ctl/bare.txt" || fail=1
 
           # (d) a simulator archive: lipo says arm64 for it too, only the Mach-O platform tells it apart.
           RID=iossimulator-arm64
           dotnet publish samples/BlazorNative.SampleApp -c Release -r "$RID" -tl:off -nologo
-          sim=$(find "samples/BlazorNative.SampleApp/bin/Release" -path "*/$RID/*" -name BlazorNative.Runtime.a | head -1)
+          sim=$(find "samples/BlazorNative.SampleApp/bin/Release" -path "*/$RID/*" -name BlazorNative.Runtime.a -print -quit)
           if [ -z "$sim" ]; then echo "::error::no simulator BlazorNative.Runtime.a was published"; exit 1; fi
-          expect_red simulator-archive scripts/ios-device/build.sh check-archive "$sim" || fail=1
-          if ! grep -q IOSSIMULATOR "$ctl/simulator-archive.out"; then
-            echo "::error::the simulator archive failed without naming IOSSIMULATOR"; fail=1
-          fi
+          expect_red simulator-archive IOSSIMULATOR scripts/ios-device/build.sh check-archive "$sim" || fail=1
 
           exit "$fail"
 
