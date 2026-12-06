@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Phase 19.2 interleaver: drives android-collect.ps1 or ios-collect.ps1 for HEAD and the v0.15.0 baseline,
+  Phase 19.2 interleaver: drives android-collect.ps1, ios-collect.ps1 or ios-device-collect.ps1 for HEAD and the v0.15.0 baseline,
   alternating the two sides one run at a time, on one device. perf.yml calls it.
 
 .DESCRIPTION
@@ -33,7 +33,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('android', 'ios')][string]$Platform,
+    [Parameter(Mandatory)][ValidateSet('android', 'ios', 'ios-device')][string]$Platform,
     # Comma-separated, because `pwsh -File` passes an array argument as one string: q1,boot,click.
     [Parameter(Mandatory)][string]$Phases,
     [Parameter(Mandatory)][string]$Out,
@@ -48,7 +48,14 @@ param(
     [string]$HeadProject,
     [string]$BaseProject,
     [string]$HeadDerivedData,
-    [string]$BaseDerivedData
+    [string]$BaseDerivedData,
+    # iOS device: -Device is the devicectl identifier, or the simulator's UDID with -Transport simulator.
+    [string]$Device,
+    [ValidateSet('device', 'simulator')][string]$Transport = 'device',
+    [string]$HeadBundle = 'io.blazornative.bnhost',
+    [string]$BaseBundle = 'io.blazornative.bnhost.v015',
+    [ValidateRange(0, [int]::MaxValue)][int]$Q1Clicks = 3,
+    [string]$FactsFile
 )
 
 Set-StrictMode -Version 2.0
@@ -95,6 +102,15 @@ function Stop-Side {
             $r = Invoke-BoundedProcess 'adb' @('-s', $Serial, 'shell', 'am', 'force-stop', $pkg) 30
             if ($r.ExitCode -ne 0) { throw "adb am force-stop $pkg failed with exit $($r.ExitCode): $($r.Stderr.Trim())" }
         }
+    }
+    elseif ($Platform -eq 'ios-device') {
+        # Stop-App is the collector's own: it terminates by pid and confirms the app is gone, or throws.
+        # Dot-sourcing the collector here would overwrite this function's variables with its parameters'
+        # defaults, so the values are taken first.
+        $sideName = $Side.Name; $bundle = $Side.Id; $transport = $Transport; $target = $Device
+        . (Join-Path $PSScriptRoot 'ios-device-collect.ps1')
+        try { Stop-App -Transport $transport -Device $target -Bundle $bundle }
+        catch { throw "stopping the $sideName side ($bundle) failed: $($_.Exception.Message)" }
     }
     else {
         # terminate exits non-zero when the app is not running, which is the state wanted, and a terminate
@@ -145,13 +161,17 @@ function Invoke-WithSideCleanup {
     if ($null -ne $stopError) { throw $stopError }
 }
 
-function Invoke-Collector {
-    param([object]$Side, [object]$Other, [string]$Kind, [int]$Run = -1)
-    Stop-Side $Other
+# The collector script and its arguments for one call; pure, so PerfCollectorTests can pin them.
+function Get-CollectorArgs {
+    param([object]$Side, [string]$Kind, [int]$Run = -1)
     $a = @('-Side', $Side.Name, '-Kind', $Kind, '-Out', $Out)
     if ($Platform -eq 'android') {
         $collector = Join-Path $PSScriptRoot 'android-collect.ps1'
         $a += @('-Serial', $Serial, '-Package', $Side.Id)
+    }
+    elseif ($Platform -eq 'ios-device') {
+        $collector = Join-Path $PSScriptRoot 'ios-device-collect.ps1'
+        $a += @('-Transport', $Transport, '-Device', $Device, '-Bundle', $Side.Id)
     }
     else {
         $collector = Join-Path $PSScriptRoot 'ios-collect.ps1'
@@ -159,6 +179,19 @@ function Invoke-Collector {
     }
     if ($Kind -ne 'q1') { $a += @('-Sdk', $Side.Meta.sdk, '-Commit', $Side.Meta.commit, '-Run', "$Run") }
     if ($Kind -eq 'click') { $a += @('-Clicks', "$Clicks") }
+    if ($Platform -eq 'ios-device') {
+        if ($Kind -eq 'q1') { $a += @('-Q1Clicks', "$Q1Clicks") }
+        if ($FactsFile) { $a += @('-FactsFile', $FactsFile) }
+    }
+    return [pscustomobject]@{ Collector = $collector; Args = $a }
+}
+
+function Invoke-Collector {
+    param([object]$Side, [object]$Other, [string]$Kind, [int]$Run = -1)
+    Stop-Side $Other
+    $call = Get-CollectorArgs $Side $Kind $Run
+    $collector = $call.Collector
+    $a = $call.Args
     $label = "$($Side.Name) $Kind$(if ($Run -ge 0) { " run $Run" })"
     Write-LoadSample $label
     Write-Host "::group::$label"
@@ -178,7 +211,14 @@ if ($MyInvocation.InvocationName -ne '.') {
                 if (-not (Get-Variable $n -ValueOnly)) { throw "-$n is required on ios" }
             }
         }
-        $ids = if ($Platform -eq 'android') { @('io.blazornative.shell', 'io.blazornative.shell.v015') } else { @('io.blazornative.bnhost', 'io.blazornative.bnhost.v015') }
+        if ($Platform -eq 'ios-device') {
+            if (-not $Device) { throw '-Device is required on ios-device' }
+            foreach ($pair in @(@('head', $HeadBundle), @('v015', $BaseBundle))) {
+                $idErr = Test-SideId $pair[0] $pair[1] 'Bundle'
+                if ($idErr) { throw $idErr }
+            }
+        }
+        $ids = if ($Platform -eq 'android') { @('io.blazornative.shell', 'io.blazornative.shell.v015') } elseif ($Platform -eq 'ios-device') { @($HeadBundle, $BaseBundle) } else { @('io.blazornative.bnhost', 'io.blazornative.bnhost.v015') }
         $head = [pscustomobject]@{ Name = 'head'; Id = $ids[0]; Meta = (Read-Meta $HeadMeta); Project = $HeadProject; DerivedData = $HeadDerivedData }
         $base = [pscustomobject]@{ Name = 'v015'; Id = $ids[1]; Meta = (Read-Meta $BaseMeta); Project = $BaseProject; DerivedData = $BaseDerivedData }
         $sides = @($head, $base)

@@ -678,6 +678,49 @@ public sealed class PerfCollectorTests
         Assert.StartsWith("io.x is still running after simctl terminate (exit 1 found nothing to terminate)", r[13].Error);
     }
 
+    // ── interleave.ps1's Get-CollectorArgs: the device platform, and the old two unchanged ──
+
+    [Fact]
+    public async Task InterleaveIosDevice_PassesTheDeviceTransportAndBundle_AndKeepsIosAndAndroidArgsUnchanged()
+    {
+        const string Setup =
+            "$script:Out = 'OUT'; $script:Clicks = 7; $script:Serial = 'SER'; $script:Udid = 'UD'; $script:Device = 'DEV'; "
+            + "$script:Transport = 'device'; $script:Q1Clicks = 3; $script:FactsFile = ''; "
+            + "$script:Meta = [pscustomobject]@{ sdk = '11.0.100'; commit = 'abc123' }; "
+            + "$script:Head = [pscustomobject]@{ Name = 'head'; Id = 'io.blazornative.bnhost'; Meta = $script:Meta; Project = 'P'; DerivedData = 'DD' }; "
+            + "$script:Base = [pscustomobject]@{ Name = 'v015'; Id = 'io.blazornative.bnhost.v015'; Meta = $script:Meta; Project = 'P'; DerivedData = 'DD' }; ";
+        static object Platform(string p, string extra = "") => Block($"$script:Platform = '{p}'; {extra}");
+        const string Base = "$script:Base";
+        const string Head = "$script:Head";
+        static object Call2(string side, string kind, int run) => Block($"$r = Get-CollectorArgs {side} '{kind}' {run}; @((Split-Path -Leaf $r.Collector), $r.Args)");
+
+        JsonElement[] r = await RunAsync("interleave",
+            new Call("Invoke-Command", Block(Setup)),
+            new Call("Invoke-Command", Platform("ios-device")),
+            new Call("Invoke-Command", Call2(Base, "boot", 2)),
+            new Call("Invoke-Command", Call2(Head, "click", 1)),
+            new Call("Invoke-Command", Call2(Base, "q1", -1)),
+            new Call("Invoke-Command", Platform("ios-device", "$script:Transport = 'simulator'; $script:Q1Clicks = 0; $script:FactsFile = 'facts.json'")),
+            new Call("Invoke-Command", Call2(Head, "q1", -1)),
+            new Call("Invoke-Command", Platform("ios")),
+            new Call("Invoke-Command", Call2(Head, "click", 1)),
+            new Call("Invoke-Command", Platform("android")),
+            new Call("Invoke-Command", Call2(Base, "boot", 2)),
+            new Call("Invoke-Command", Call2(Base, "q1", -1)));
+
+        static string[] Flat(JsonElement e) => [.. e.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Array ? string.Join(" ", x.EnumerateArray().Select(y => y.GetString())) : x.GetString()!)];
+
+        Assert.Equal(["ios-device-collect.ps1", "-Side v015 -Kind boot -Out OUT -Transport device -Device DEV -Bundle io.blazornative.bnhost.v015 -Sdk 11.0.100 -Commit abc123 -Run 2"], Flat(r[2]));
+        Assert.Equal("-Side head -Kind click -Out OUT -Transport device -Device DEV -Bundle io.blazornative.bnhost -Sdk 11.0.100 -Commit abc123 -Run 1 -Clicks 7", Flat(r[3])[1]);
+        Assert.Equal("-Side v015 -Kind q1 -Out OUT -Transport device -Device DEV -Bundle io.blazornative.bnhost.v015 -Q1Clicks 3", Flat(r[4])[1]);
+        Assert.Equal("-Side head -Kind q1 -Out OUT -Transport simulator -Device DEV -Bundle io.blazornative.bnhost -Q1Clicks 0 -FactsFile facts.json", Flat(r[6])[1]);
+
+        // The two older platforms: what Invoke-Collector built before the refactor.
+        Assert.Equal(["ios-collect.ps1", "-Side head -Kind click -Out OUT -Udid UD -Bundle io.blazornative.bnhost -Project P -DerivedData DD -Sdk 11.0.100 -Commit abc123 -Run 1 -Clicks 7"], Flat(r[8]));
+        Assert.Equal(["android-collect.ps1", "-Side v015 -Kind boot -Out OUT -Serial SER -Package io.blazornative.bnhost.v015 -Sdk 11.0.100 -Commit abc123 -Run 2"], Flat(r[10]));
+        Assert.Equal("-Side v015 -Kind q1 -Out OUT -Serial SER -Package io.blazornative.bnhost.v015", Flat(r[11])[1]);
+    }
+
     // ── Invoke-BoundedProcess: one deadline for the exit and both pipes ─────────
 
     // A null -EnvVars entry removes the variable from the child, so the collector's own environment cannot

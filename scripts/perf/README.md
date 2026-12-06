@@ -210,6 +210,68 @@ collection's error is the one reported. Click blocks are 5 clicks by default
 host writes `load=unavailable: no load average on Windows`. Any other `unavailable` reason is collapsed to one
 line of at most 200 characters, so every entry stays one line. The parser ignores files at the root of `<Out>`.
 
+### iPhone collector
+
+`scripts/perf/ios-device-collect.ps1` collects the same layout from a real iPhone, over
+`xcrun devicectl device process launch --console`, or from a simulator for a dry run with
+`-Transport simulator`. It needs pwsh 7, a Mac with Xcode 15 or later, and for the device transport an
+iPhone paired with the Mac that has the side's app installed under its own bundle id (see Side and app
+id). Its `-Sdk`, `-Commit`, run numbering and `-Force` rules are the other collectors', and `-Side v015`
+needs a bundle id ending in `.v015`. Every `xcrun` call has a deadline.
+
+The device transport's first run is session 1. The shapes of the JSON that `devicectl device info
+details`, `info apps` and `info processes` write, the flag format, and the console's mirror line format
+are taken from Xcode's help and from what `OS_ACTIVITY_DT_MODE` is documented to do. None of it has run
+against an iPhone yet, so none of it is proven until session 1 has run it.
+
+Kinds, one per call:
+
+- `boot` launches PerfProbe at Verbose and waits 60 s for exactly one `boot.start` and one `boot.content`.
+- `click` launches PerfProbe at Verbose and asks the operator to tap `Click` `-Clicks` times. A block is
+  accepted once every dispatch mark and the last click's `frame.applied` have arrived and a 5 s quiet window
+  has passed. Any surplus or missing mark refuses the block; nothing is truncated or paired.
+- `q1` launches at the default level, with `-Q1Clicks` taps (default 3, `0` skips the prompt) and a 20 s
+  quiet window, and asserts the console holds no `BNPERF` line and no .NET line below Warn, with a control
+  that the app ran. Then it launches at Verbose and asserts all four boot marks.
+
+Launch environment: `boot` and `click` pass `OS_ACTIVITY_DT_MODE=YES`, which mirrors the app's `os_log`
+records to the console, `BN_LOG_LEVEL=Verbose` (the name, never a digit) and
+`BN_LAUNCH_COMPONENT=PerfProbe`. The default-level `q1` launch leaves `BN_LOG_LEVEL` out entirely. On the
+simulator transport the variables go in as `SIMCTL_CHILD_` ones.
+
+Output is the layout above, `<Out>/<side>/boot-<n>.log`, `click-<n>.log` and `meta.json`, plus two files at the
+root of `<Out>`, which the parser ignores: `q1-<side>-default.txt` and `q1-<side>-verbose.txt`, and `device.txt`.
+`device.txt` records the model, iOS version, signing and charging state, typed in once at the first call or read
+from `-FactsFile`.
+
+Redaction: the collector reads the device's name and UDID before it writes anything, and every file it
+writes has both replaced by placeholders. A file that still holds either is refused, not written, and error
+messages are redacted too. The match is literal and the UDID is case-insensitive; an empty or one-character
+identity throws. Do not put a device name, UDID or team id in `-Sdk`, `-Commit` or `-FactsFile`.
+
+Failures name what to do:
+
+- `click capture: <reason>; seen N dispatch.post, ... marks for K clicks; rerun this block with -Run <n> -Force`:
+  a tap was missed or doubled, or the last frame did not arrive. Run that block again with the command shown.
+- `the console capture ended with exit <code> before <what>`: the app or the capture died, and the last
+  console lines follow. Check the device is unlocked and connected, then rerun.
+- `<bundle> still running after terminate`: the app would not stop. Close it on the phone and rerun.
+- `refusing to write <path>: it still holds the device name or UDID after redaction`: nothing was written
+  for that file; report it as a bug.
+
+Session 2 command, which interleaves both sides on one iPhone:
+
+```
+interleave.ps1 -Platform ios-device -Phases q1,boot,click -Runs 20 -Clicks 10
+```
+
+`interleave.ps1 -Platform ios-device -Device <id>` takes `-Transport device` (the default) or `simulator`,
+`-HeadBundle` and `-BaseBundle` (defaulting to the two bundle ids above, with `Test-SideId`'s `.v015` rule
+applied), `-Q1Clicks` and `-FactsFile`, and forwards them. That gives 21 boots per side, run 0 the warm-up,
+and click blocks 0 to 3 of 10 taps each, so `PerfReport` gets 30 click samples per side against
+`--min-runs 20`. Before every collector call it stops the other side's app with the collector's own
+`Stop-App`, which confirms the app is gone or throws, and a failed stop ends the run naming the side.
+
 ## Phone run
 
 `scripts/perf/phone-run.ps1` is the one-command pass for a real Android phone. It downloads the arm64 APKs
