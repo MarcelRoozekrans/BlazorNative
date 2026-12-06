@@ -2015,7 +2015,7 @@ public sealed class PerfCollectorTests
     [Fact]
     public async Task SimulatorStart_PassesTheEnvironment_KeepsThePid_AndCleansUp()
     {
-        string outRoot = Path.Combine(AppContext.BaseDirectory, "bn-sim-out-" + Guid.NewGuid().ToString("N"));
+        string outRoot = Path.Combine(BnRepo.TestBinaryDirectory(), "bn-sim-out-" + Guid.NewGuid().ToString("N"));
         // A colon in the capture's own path, as a Windows drive letter gives it.
         string root = OperatingSystem.IsWindows() ? outRoot : Path.Combine(outRoot, "out:colon");
         string body = """
