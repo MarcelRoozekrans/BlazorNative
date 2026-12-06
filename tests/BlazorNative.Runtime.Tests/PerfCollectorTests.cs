@@ -2007,11 +2007,18 @@ public sealed class PerfCollectorTests
     // Round 6: pwsh -File splits an argument that starts with a dash at its first colon, so a fake reading
     // $args saw --stdout=C on Windows, whose temp path has a drive colon, and the app's line never reached the
     // capture. The fake reads its arguments from the command line, and on other OSes the capture's temp folder
-    // gets a colon of its own through TMPDIR, so the trap is exercised everywhere. Real xcrun is not pwsh.
+    // gets a colon of its own, so the trap is exercised everywhere. Real xcrun is not pwsh.
+    // Round 8, finding 23: the capture's folder is a dot-folder of the run's -Out folder, never under
+    // GetTempPath(), where on macOS simctl created neither file and every capture read nothing. The fact's -Out
+    // folder sits under the test's own output folder, outside the temp folder, and holds the colon. A launch
+    // that leaves both files missing fails the start with a message naming the folder, and stops the app.
     [Fact]
     public async Task SimulatorStart_PassesTheEnvironment_KeepsThePid_AndCleansUp()
     {
-        const string Body = """
+        string outRoot = Path.Combine(AppContext.BaseDirectory, "bn-sim-out-" + Guid.NewGuid().ToString("N"));
+        // A colon in the capture's own path, as a Windows drive letter gives it.
+        string root = OperatingSystem.IsWindows() ? outRoot : Path.Combine(outRoot, "out:colon");
+        string body = """
             $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-fake-simctl-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $dir | Out-Null
             $log = Join-Path $dir 'calls.txt'
@@ -2026,22 +2033,17 @@ public sealed class PerfCollectorTests
                 "Add-Content -LiteralPath '$log' -Encoding utf8 -Value (`$a -join ' ')",
                 'if (($a -join '' '') -like ''* launch *'') {',
                 "  @(Get-ChildItem env: | Where-Object { `$_.Name -like 'SIMCTL_CHILD_*' } | Sort-Object Name | ForEach-Object { `"`$(`$_.Name)=`$(`$_.Value)`" }) | Add-Content -LiteralPath '$log' -Encoding utf8",
-                '  foreach ($x in $a) { if ($x -like ''--stdout=*'') { $f = $x.Substring(9); Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue; [System.IO.File]::WriteAllText($f, "hello from the app`n") } }',
+                '  foreach ($x in $a) { if ($x -like ''--stdout=*'' -and -not $env:FAKE_NOFILE) { $f = $x.Substring(9); Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue; [System.IO.File]::WriteAllText($f, "hello from the app`n") } }',
                 '  if ($env:FAKE_NOPID) { ''launch said nothing useful'' } else { "$($a[-1]): 1" }',
                 '}',
                 'exit 0')
-            $oldTmp = $env:TMPDIR
+            $root = '__ROOT__'
+            New-Item -ItemType Directory -Path $root | Out-Null
             try {
-                # A colon in the capture's own path, as a Windows drive letter gives it.
-                if (-not $IsWindows) {
-                    $env:TMPDIR = Join-Path $dir 'tmp:colon'
-                    New-Item -ItemType Directory -Path $env:TMPDIR | Out-Null
-                }
                 $tmp = [System.IO.Path]::GetTempPath()
                 $env:BN_PERF_XCRUN = ConvertTo-Json -Compress -InputObject @('pwsh', '-NoProfile', '-File', $fake)
                 $env:SIMCTL_CHILD_BN_LOG_LEVEL = 'Verbose'
-                $before = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'bn-sim-console-*').Count
-                $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $false)
+                $cap = Start-ConsoleCapture simulator S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $false) $root
                 $lines = [string[]]@()
                 for ($i = 0; $i -lt 30 -and $lines.Count -eq 0; $i++) { Start-Sleep -Milliseconds 100; $lines = Read-ConsoleCapture $cap }
                 $capDir = $cap.Dir
@@ -2049,17 +2051,42 @@ public sealed class PerfCollectorTests
                 $ended = $cap.Buffer.WaitPumps(0)
                 $env:FAKE_NOPID = '1'
                 $err = ''
-                try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) | Out-Null } catch { $err = $_.Exception.Message }
-                $after = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'bn-sim-console-*').Count
-                [pscustomobject]@{ Log = @(Get-Content -LiteralPath $log -Encoding utf8); Lines = $lines; AppPid = $cap.AppPid; DirGone = -not (Test-Path -LiteralPath $capDir); Ended = $ended; Error = $err; Leftover = $after - $before; ColonPath = $capDir.Contains(':') }
+                try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) $root | Out-Null } catch { $err = $_.Exception.Message }
+                $env:FAKE_NOPID = $null
+                $noRoot = ''
+                try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) '' | Out-Null } catch { $noRoot = $_.Exception.Message }
+                # Round 8: a launch that prints its pid but leaves both files missing, under a 1 s Files bound.
+                $calls = @(Get-Content -LiteralPath $log -Encoding utf8).Count
+                $env:FAKE_NOFILE = '1'
+                $global:R8Bounds = Get-TransportBounds simulator
+                $global:R8Bounds.Files = 1
+                function script:Get-TransportBounds { param([string]$Transport) $global:R8Bounds }
+                $missing = ''
+                try { Start-ConsoleCapture simulator S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) $root | Out-Null } catch { $missing = $_.Exception.Message }
+                $left = @(Get-ChildItem -LiteralPath $root -Force -Directory -Filter '.bn-sim-console-*').Count
+                [pscustomobject]@{
+                    Log = @(Get-Content -LiteralPath $log -Encoding utf8); Lines = $lines; AppPid = $cap.AppPid; DirGone = -not (Test-Path -LiteralPath $capDir); Ended = $ended; Error = $err; Leftover = $left; ColonPath = $capDir.Contains(':')
+                    Parent = [System.IO.Path]::GetDirectoryName($capDir); Leaf = [System.IO.Path]::GetFileName($capDir); Root = $root; UnderTemp = $capDir.StartsWith($tmp, [System.StringComparison]::Ordinal)
+                    NoRoot = $noRoot; Missing = $missing; MissingCalls = @(Get-Content -LiteralPath $log -Encoding utf8 | Select-Object -Skip $calls) }
             }
-            finally { $env:TMPDIR = $oldTmp; $env:BN_PERF_XCRUN = $null; $env:FAKE_NOPID = $null; $env:SIMCTL_CHILD_BN_LOG_LEVEL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
-            """;
-        JsonElement[] r = await RunAsync("ios-device",
-            new Call("Invoke-Command", Block(Body)),
+            finally { $env:BN_PERF_XCRUN = $null; $env:FAKE_NOPID = $null; $env:FAKE_NOFILE = $null; $env:SIMCTL_CHILD_BN_LOG_LEVEL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
+            """.Replace("__ROOT__", root.Replace("'", "''", StringComparison.Ordinal), StringComparison.Ordinal);
+        JsonElement[] r;
+        try
+        {
+            r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(body)),
             new Call("Get-SimulatorAppState", 7, new[] { "9", "7" }, false),
             new Call("Get-SimulatorAppState", 7, new[] { "9" }, true),
             new Call("Get-SimulatorAppState", 7, Array.Empty<string>(), false));
+        }
+        finally { if (Directory.Exists(outRoot)) Directory.Delete(outRoot, true); }
+
+        // Round 8, finding 23: the capture's folder is a dot-folder of the run's -Out folder, not the temp folder.
+        Assert.False(r[0].GetProperty("UnderTemp").GetBoolean(), "the simulator capture's folder must not be under GetTempPath()");
+        Assert.Equal(r[0].GetProperty("Root").GetString(), r[0].GetProperty("Parent").GetString());
+        Assert.Matches("^\\.bn-sim-console-[0-9a-f]{32}$", r[0].GetProperty("Leaf").GetString());
+        Assert.Equal("the simulator capture needs the run's -Out folder for its files", r[0].GetProperty("NoRoot").GetString());
 
         string[] log = Strings(r[0].GetProperty("Log"));
         // Round 7, finding 22: the launch follows the log config call that enables debug for the subsystem.
@@ -2075,6 +2102,13 @@ public sealed class PerfCollectorTests
         Assert.True(r[0].GetProperty("Ended").GetBoolean(), "the stop must read the tails to their end and stop them");
         Assert.True(r[0].GetProperty("DirGone").GetBoolean());
         Assert.StartsWith("simctl launch printed no pid for io.blazornative.bnhost", r[0].GetProperty("Error").GetString());
+        // Round 8: both files missing a second after a launch that printed its pid fails the start, naming the
+        // folder; the app is stopped, and the folder removed, which Leftover below counts too.
+        Assert.Matches("^simctl wrote no --stdout/--stderr file under .+[/\\\\]\\.bn-sim-console-[0-9a-f]{32} within 1 s of a launch that printed pid 1: "
+            + "the simulated app could not create them there, so the capture would read nothing$", r[0].GetProperty("Missing").GetString());
+        string[] missingCalls = Strings(r[0].GetProperty("MissingCalls"));
+        Assert.StartsWith("simctl launch ", missingCalls[1], StringComparison.Ordinal);
+        Assert.Contains(missingCalls, c => c.StartsWith("simctl terminate S1 io.blazornative.bnhost", StringComparison.Ordinal));
         Assert.Equal(0, r[0].GetProperty("Leftover").GetInt32());
 
         Assert.Equal("running", r[1].GetString());
@@ -2192,8 +2226,10 @@ public sealed class PerfCollectorTests
                 , @()
             }
             $global:Xc.Clear()
-            $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true)
+            $root = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-sim-root-' + [guid]::NewGuid().ToString('N'))
+            $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) $root
             Stop-ConsoleCapture $cap
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
             try { Get-TargetIdentity simulator S1 | Out-Null } catch { }
             [void]@(Get-RunningAppPids simulator S1 io.blazornative.bnhost)
             ,$global:Xc.ToArray()
@@ -2314,8 +2350,10 @@ public sealed class PerfCollectorTests
                 if ($XcrunArgs[1] -eq 'launch') { return , @("$($XcrunArgs[-1]): 5") }
                 , @()
             }
-            $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true)
+            $root = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-sim-root-' + [guid]::NewGuid().ToString('N'))
+            $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) $root
             Stop-ConsoleCapture $cap
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
             ,$global:Xc.ToArray()
             """;
         // The log config call fails: the error names the command and what it said, and nothing is launched.
@@ -2328,7 +2366,7 @@ public sealed class PerfCollectorTests
                 if ($XcrunArgs[1] -eq 'launch') { return , @("$($XcrunArgs[-1]): 5") }
                 , @()
             }
-            try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) | Out-Null; $err = 'no error' }
+            try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) 'OUT' | Out-Null; $err = 'no error' }
             catch { $err = $_.Exception.Message }
             [pscustomobject]@{ Error = $err; Calls = $global:Xc.ToArray() }
             """;
@@ -2452,4 +2490,86 @@ public sealed class PerfCollectorTests
         "false" => false,
         _ => throw new InvalidOperationException($"unexpected plist element <{e.Name.LocalName}>"),
     };
+
+    // Round 8, finding 23: a simulator launch into a folder the simulated app cannot write still prints its pid,
+    // and the capture then reads nothing. Wait-SimulatorCaptureFiles waits within its bound for either file and
+    // otherwise names the folder; each kind hands Start-ConsoleCapture the run's -Out folder for the files; and
+    // the simulator's Files bound is 30 s, while a device, which writes no file, has none.
+    [Fact]
+    public async Task SimulatorCaptureFiles_AreWaitedFor_AndEachKindPutsThemInTheOutFolder()
+    {
+        // Wait-SimulatorCaptureFiles on a real folder: none, only stderr, only stdout, and stdout appearing late.
+        const string Files = """
+            $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-sim-files-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            try {
+                $cap = [pscustomobject]@{ Dir = $dir; AppPid = 7 }
+                $none = ''
+                $clock = [System.Diagnostics.Stopwatch]::StartNew()
+                try { Wait-SimulatorCaptureFiles $cap 1 } catch { $none = $_.Exception.Message }
+                $noneSeconds = $clock.Elapsed.TotalSeconds
+                Set-Content -LiteralPath (Join-Path $dir 'stderr.txt') -Value 'x'
+                $errOnly = 'returned'
+                try { Wait-SimulatorCaptureFiles $cap 1 } catch { $errOnly = $_.Exception.Message }
+                Remove-Item -LiteralPath (Join-Path $dir 'stderr.txt')
+                Set-Content -LiteralPath (Join-Path $dir 'stdout.txt') -Value 'x'
+                $outOnly = 'returned'
+                try { Wait-SimulatorCaptureFiles $cap 1 } catch { $outOnly = $_.Exception.Message }
+                Remove-Item -LiteralPath (Join-Path $dir 'stdout.txt')
+                $job = Start-ThreadJob -ArgumentList (Join-Path $dir 'stdout.txt') -ScriptBlock { param($f) Start-Sleep -Milliseconds 1500; Set-Content -LiteralPath $f -Value 'x' }
+                $late = 'returned'
+                try { Wait-SimulatorCaptureFiles $cap 20 } catch { $late = $_.Exception.Message }
+                Wait-Job $job | Remove-Job
+                [pscustomobject]@{ None = $none; NoneSeconds = $noneSeconds; Dir = $dir; ErrOnly = $errOnly; OutOnly = $outOnly; Late = $late }
+            }
+            finally { Remove-Item -LiteralPath $dir -Recurse -Force }
+            """;
+        // The boot, click and both q1 launches with the capture stubbed, recording the folder each one passes.
+        const string Sites = """
+            $script:Transport = 'simulator'; $script:Device = 'S1'; $script:Bundle = 'io.blazornative.bnhost'; $script:Clicks = 1; $script:Q1Clicks = 0; $script:Ctx = $null
+            $global:Roots = New-Object System.Collections.Generic.List[string]
+            function script:Stop-App { }
+            function script:Stop-ConsoleCapture { }
+            function script:Start-ConsoleCapture {
+                param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars, [string]$CaptureRoot)
+                $global:Roots.Add($CaptureRoot)
+                [pscustomobject]@{ Process = $null; Buffer = $null; Transport = 'simulator'; Device = 'S1'; Bundle = 'io.blazornative.bnhost' }
+            }
+            function script:Wait-ConsoleCapture { , [string[]]@() }
+            function script:Wait-ConsoleQuiet { $true }
+            function script:Read-ConsoleCapture { , [string[]]@() }
+            function script:Complete-ClickCapture { , [string[]]@() }
+            function script:Assert-AppPidsFound { }
+            function script:Get-RunningAppPids { 412 }
+            function script:Write-RedactedLines { }
+            $out = Join-Path ([System.IO.Path]::GetTempPath()) 'bn-run-out'
+            Invoke-BootRun (Join-Path $out 'head') 0
+            Invoke-ClickRun (Join-Path $out 'v015') 0
+            $old = [Console]::Error; [Console]::SetError([System.IO.TextWriter]::Null)
+            try { try { Invoke-Q1 $out 'head' } catch { } } finally { [Console]::SetError($old) }
+            [pscustomobject]@{ Out = $out; Roots = $global:Roots.ToArray() }
+            """;
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(Files)),
+            new Call("Invoke-Command", Block(Sites)),
+            new Call("Get-TransportBounds", "simulator"),
+            new Call("Get-TransportBounds", "device"));
+
+        // Neither file within the bound: the message names the folder, the bound and the pid, after the bound.
+        string dir = r[0].GetProperty("Dir").GetString()!;
+        Assert.Equal($"simctl wrote no --stdout/--stderr file under {dir} within 1 s of a launch that printed pid 7: "
+            + "the simulated app could not create them there, so the capture would read nothing", r[0].GetProperty("None").GetString());
+        Assert.True(r[0].GetProperty("NoneSeconds").GetDouble() >= 1, "the wait must last its whole bound before it fails");
+        // Either file is enough, and one that appears during the wait ends it.
+        Assert.Equal("returned", r[0].GetProperty("ErrOnly").GetString());
+        Assert.Equal("returned", r[0].GetProperty("OutOnly").GetString());
+        Assert.Equal("returned", r[0].GetProperty("Late").GetString());
+        // Each launch's capture folder is the run's -Out folder: boot and click from their side folder's parent,
+        // and both q1 launches.
+        string outDir = r[1].GetProperty("Out").GetString()!;
+        Assert.Equal([outDir, outDir, outDir, outDir], Strings(r[1].GetProperty("Roots")));
+        // The Files bound: 30 s on a simulator, none on a device.
+        Assert.Equal(30, r[2].GetProperty("Files").GetInt32());
+        Assert.Equal(JsonValueKind.Null, r[3].GetProperty("Files").ValueKind);
+    }
 }

@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3392 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3394 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2512,7 +2512,8 @@ jobs:
       # 3382 -> 3384 (19.7 finding 20, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 58 -> 59 each. PerfCollectorTests +1: a failed q1 prints each violation as one redacted stderr line, at most 20 and then a count of the rest.
       # 3384 -> 3386 (19.7 finding 21, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 59 -> 60 each. PerfCollectorTests +1: the simulator's simctl calls are bounded at 90 s and the waits that poll through them at 180 s, while a device keeps its bounds.
       # 3386 -> 3392 (19.7 finding 22, +3 facts on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 60 -> 63 each. PerfCollectorTests +3: the simulator capture enables debug logging for io.blazornative before each launch and names the call when it fails, a q1 with no mark at all names the likely cause per transport, and the kit's logging profile enables Debug for the shell's subsystem.
-      - name: .NET tests (assert 3392 passed / 0 skipped)
+      # 3392 -> 3394 (19.7 finding 23, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 63 -> 64 each. PerfCollectorTests +1: a simulator launch whose --stdout and --stderr files are both still missing after the Files bound fails naming the folder, and each kind puts the capture folder in the run's -Out folder.
+      - name: .NET tests (assert 3394 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2530,8 +2531,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3392 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3392 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3394 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3394 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It

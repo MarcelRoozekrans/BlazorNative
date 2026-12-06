@@ -216,7 +216,13 @@ line of at most 200 characters, so every entry stays one line. The parser ignore
 `xcrun devicectl device process launch --console`, or from a simulator for a dry run with
 `-Transport simulator`. The simulator transport launches with `xcrun simctl launch
 --terminate-running-process --stdout=<file> --stderr=<file>`, which returns once it prints
-`<bundle>: <pid>`, and then tails the two files. simctl creates them and may replace a file already at
+`<bundle>: <pid>`, and then tails the two files. They go in `<Out>/.bn-sim-console-<guid>`, a dot-folder of
+the run's `-Out` folder that the stop removes. They do not go under the host's temp folder: on macOS that is the
+per-user `/var/folders/.../T`, and there simctl returned a pid but created neither file, so the capture read
+nothing (finding 23, CI runs 47695184957 and 47703058206). A launch whose two files are both still missing
+after 30 s fails with `simctl wrote no --stdout/--stderr file under <folder> ...`, and the app is stopped. A
+folder left behind by a killed collector would read to PerfReport as a side without `meta.json`, a failure that
+names it; delete it. simctl creates them and may replace a file already at
 the path, so none is created beforehand, and a tail waits for a missing file and rereads a file cut shorter.
 It also reopens a path whose file's length lies outside what the open handle could have reached by appending.
 That is a heuristic on lengths, not a test of identity: a replacement of the same length is missed until it

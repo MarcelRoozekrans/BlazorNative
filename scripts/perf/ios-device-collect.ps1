@@ -21,9 +21,13 @@
                --environment-variables <json> <bundle>
     simulator  xcrun simctl launch --terminate-running-process --stdout=<file> --stderr=<file> <d> <bundle>,
                with the environment passed as SIMCTL_CHILD_ variables. It returns once it prints
-               "<bundle>: <pid>", and the capture then tails the two host files, which simctl creates
-               and may replace, so a tail reopens a path whose length says it holds another file, a
-               heuristic that misses a replacement of the same length until it grows. No simctl client stays
+               "<bundle>: <pid>", and the capture then tails the two host files. They sit in a dot-folder
+               of the run's -Out folder, <Out>/.bn-sim-console-<guid>, which the stop removes, and not under
+               the host's temp folder: on macOS that is the per-user /var/folders/.../T, where simctl created
+               neither file in CI (finding 23). A launch whose two files are both still missing after the
+               Files bound fails, naming the folder. simctl creates the files and may replace them, so a tail
+               reopens a path whose length says it holds another file, a heuristic that misses a
+               replacement of the same length until it grows. No simctl client stays
                attached: in the CI dry run every simctl call hung once a long-lived
                `simctl launch --console-pty` had run, while ios-collect.ps1, which never attaches one,
                works on the same runners.
@@ -636,11 +640,12 @@ function New-FileConsoleBuffer {
 # Each wait that polls launchctl, the stop's confirmation and the mark and click waits, lasts 180 s, two whole
 # polls, so one poll that runs to its bound cannot use the wait up. A device keeps its earlier bounds: Query is
 # its devicectl JSON queries, and it has no Launch bound, since its capture is a long-lived devicectl process
-# that Stop-ConsoleCapture ends.
+# that Stop-ConsoleCapture ends. Files is how long a simulator launch that printed its pid may take to create
+# its --stdout or --stderr file before the capture fails, finding 23; a device writes no file and has none.
 function Get-TransportBounds {
     param([string]$Transport)
-    if ($Transport -eq 'simulator') { return [pscustomobject]@{ Launch = 90; Terminate = 90; Query = 90; StopGrace = 180; MarkWait = 180; ClickWait = 180 } }
-    return [pscustomobject]@{ Launch = $null; Terminate = 30; Query = 60; StopGrace = 10; MarkWait = 60; ClickWait = 120 }
+    if ($Transport -eq 'simulator') { return [pscustomobject]@{ Launch = 90; Terminate = 90; Query = 90; StopGrace = 180; MarkWait = 180; ClickWait = 180; Files = 30 } }
+    return [pscustomobject]@{ Launch = $null; Terminate = 30; Query = 60; StopGrace = 10; MarkWait = 60; ClickWait = 120; Files = $null }
 }
 
 # One bounded xcrun call, its command from perf-common.ps1's Get-XcrunCommand; throws on a non-zero exit
@@ -737,10 +742,18 @@ function Assert-AppPidsFound {
 }
 
 # Launches the app with its console attached and returns at once. Stdin is redirected and never written,
-# so the console cannot take the operator's answers to a prompt.
+# so the console cannot take the operator's answers to a prompt. $CaptureRoot is the run's -Out folder, where
+# a simulator capture keeps its two files; a device capture writes none. A simulator capture whose files do not
+# appear within the Files bound is stopped, the app with it, and the start throws Wait-SimulatorCaptureFiles's
+# error rather than returning a capture that would read nothing.
 function Start-ConsoleCapture {
-    param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
-    if ($Transport -eq 'simulator') { return Start-SimulatorCapture $Device $Bundle $EnvVars }
+    param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars, [string]$CaptureRoot)
+    if ($Transport -eq 'simulator') {
+        $cap = Start-SimulatorCapture $Device $Bundle $EnvVars $CaptureRoot
+        try { Wait-SimulatorCaptureFiles $cap (Get-TransportBounds 'simulator').Files }
+        catch { $missing = $_; Stop-ConsoleCapture $cap $missing; throw $missing }
+        return $cap
+    }
     $cmd = Get-CaptureCommand $Transport $Device $Bundle $EnvVars
     $x = Get-XcrunCommand $cmd.Args
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -774,14 +787,20 @@ function Enable-SimulatorDebugLogging {
 
 # The simulator's capture: the app's two streams go to two host files, and the launch itself is one bounded
 # simctl call that returns with the pid. Debug logging for the subsystem is enabled first, before every launch,
-# so a simulator that was restarted between runs still carries the marks. Nothing stays attached to the simulator. simctl creates the files, and
+# so a simulator that was restarted between runs still carries the marks. Nothing stays attached to the
+# simulator. The files go in $Root/.bn-sim-console-<guid>, $Root being the run's -Out folder, and the stop
+# removes that folder. Finding 23: under GetTempPath(), which on macOS is the host's per-user
+# /var/folders/.../T, simctl launch returned a pid and created neither file, so every capture read nothing; the
+# same launch under the runner's work folder wrote 26 KB with the marks. A dot-folder, so an upload or a scan
+# that skips hidden entries also skips a folder left by a killed run. simctl creates the files, and
 # may replace a file already at the path, so none is created beforehand and the tails open them only once
 # the launch has returned, reading from the start; the tail also reopens a path whose length says it holds
 # another file, see BnConsoleBuffer.Replaced for what that misses.
 function Start-SimulatorCapture {
-    param([string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
+    param([string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars, [string]$Root)
+    if (-not $Root) { throw 'the simulator capture needs the run''s -Out folder for its files' }
     Enable-SimulatorDebugLogging $Device
-    $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-sim-console-' + [guid]::NewGuid().ToString('N'))
+    $dir = Join-Path $Root ('.bn-sim-console-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
     $outFile = Join-Path $dir 'stdout.txt'
     $errFile = Join-Path $dir 'stderr.txt'
@@ -799,6 +818,23 @@ function Start-SimulatorCapture {
     }
     $buffer = New-FileConsoleBuffer $outFile $errFile
     return [pscustomobject]@{ Process = $null; Buffer = $buffer; Transport = 'simulator'; Device = $Device; Bundle = $Bundle; Dir = $dir; AppPid = $appPid; AppSeen = $false }
+}
+
+# Waits, for up to $Seconds, until a simulator launch has created its --stdout or --stderr file; throws when
+# neither exists by then. Finding 23: a launch into a folder the simulated app cannot write still returns its
+# pid, and the tails then wait on two missing files and read nothing, so q1's default launch looks quiet and its
+# Verbose launch times out with no mark. This names the cause in one run instead.
+function Wait-SimulatorCaptureFiles {
+    param([object]$Cap, [int]$Seconds)
+    $names = @('stdout.txt', 'stderr.txt')
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        foreach ($n in $names) { if (Test-Path -LiteralPath (Join-Path $Cap.Dir $n)) { return } }
+        if ($clock.Elapsed.TotalSeconds -ge $Seconds) {
+            throw "simctl wrote no --stdout/--stderr file under $($Cap.Dir) within $Seconds s of a launch that printed pid $($Cap.AppPid): the simulated app could not create them there, so the capture would read nothing"
+        }
+        Start-Sleep -Milliseconds 250
+    }
 }
 
 # The capture's whole lines so far.
@@ -899,7 +935,7 @@ function Invoke-BootRun {
     $cap = $null
     $inFlight = $null
     try {
-        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
+        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true) (Split-Path -Parent $SideDir)
         $lines = Wait-ConsoleCapture $cap { param($l) Test-BootConsoleComplete $l } 'exactly one boot.start, then exactly one boot.content' (Get-TransportBounds $script:Transport).MarkWait
         Assert-AppPidsFound $script:Transport $script:Device $script:Bundle
         Write-RedactedLines $path $lines $script:Ctx
@@ -917,7 +953,7 @@ function Invoke-ClickRun {
     $cap = $null
     $inFlight = $null
     try {
-        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
+        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true) (Split-Path -Parent $SideDir)
         Write-Host "Tap `"Click`" $n times, waiting for the count to change each time"
         try {
             [void](Wait-ConsoleCapture $cap { param($l) Test-DeviceClickComplete $l $n } `
@@ -945,7 +981,7 @@ function Invoke-Q1 {
     $cap = $null
     $inFlight = $null
     try {
-        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $false)
+        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $false) $OutDir
         if ($script:Q1Clicks -gt 0) {
             Write-Host "Tap `"Click`" $($script:Q1Clicks) times, waiting for the count to change each time"
             [void](Read-Host 'Press Enter when done')
@@ -960,7 +996,7 @@ function Invoke-Q1 {
         Stop-ConsoleCapture $cap
         $cap = $null
 
-        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true)
+        $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true) $OutDir
         $verbose = Read-ConsoleCapture $cap
         try { $verbose = Wait-ConsoleCapture $cap { param($l) (Test-Q1Verbose $l).Count -eq 0 } 'boot.start, boot.content, frame.recv and frame.applied at Verbose' (Get-TransportBounds $script:Transport).MarkWait }
         catch { $failures.Add($_.Exception.Message); $verbose = Read-ConsoleCapture $cap }

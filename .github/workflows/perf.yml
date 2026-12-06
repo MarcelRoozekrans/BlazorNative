@@ -1008,6 +1008,9 @@ jobs:
 
       - name: Check that no file holds the simulator's name or UDID
         # The screenshots are taken after this scan and are images, so they are not scanned.
+        # The simulator capture keeps the app's raw console in <Out>/.bn-sim-console-<guid>, finding 23, and
+        # removes it on stop; none may be left. A folder left by a killed collector is hidden, so neither this
+        # scan, which lists without -Force, nor upload-artifact, which skips hidden files by default, reads it.
         env:
           SIM_NAME: ${{ steps.sim.outputs.name }}
           SIM_UDID: ${{ steps.sim.outputs.udid }}
@@ -1018,6 +1021,8 @@ jobs:
             . ./scripts/perf/perf-common.ps1
             $files = @(Get-ChildItem -Path dryrun-out -Recurse -File)
             if ($files.Count -eq 0) { throw "no file was written, so the check scanned nothing" }
+            $left = @(Get-ChildItem -Force -Path dryrun-out/data -Directory -Filter ".bn-sim-console-*")
+            if ($left.Count -gt 0) { throw "the simulator capture left $($left.Count) folder(s) in dryrun-out/data" }
             # The detector must detect: a planted line holding each identity is refused.
             if (Test-DeviceIdentityFree @("x $env:SIM_NAME y") $env:SIM_NAME $env:SIM_UDID) { throw "control: the name was not detected" }
             if (Test-DeviceIdentityFree @("x $($env:SIM_UDID.ToLowerInvariant()) y") $env:SIM_NAME $env:SIM_UDID) { throw "control: the UDID was not detected" }
