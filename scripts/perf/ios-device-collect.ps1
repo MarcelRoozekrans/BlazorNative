@@ -314,11 +314,36 @@ function Get-SimctlLaunchPid {
 }
 
 # The lines of a `ps -axo pid,ppid,stat,etime,command` listing that concern the capture: simctl, devicectl,
-# the app and CoreSimulator, at most $Max lines of at most 300 characters each.
+# the app and CoreSimulator, at most $Max of them. Each is cut down to pid, ppid, stat, elapsed time and the
+# executable's base name: a command's path and arguments can hold the host account's home directory and
+# other simulators' UDIDs, which Format-Redacted does not know. A path with a space keeps its first word.
 function Select-ToolProcessLines {
     param([string[]]$Lines, [int]$Max = 40)
     $picked = @(@($Lines) | Where-Object { $_ -match 'simctl|devicectl|BnHost|CoreSimulator' } | Select-Object -First $Max)
-    return , [string[]]@($picked | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) + '...' } else { $_ } })
+    $out = foreach ($l in $picked) {
+        $m = [regex]::Match($l, '^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)')
+        if (-not $m.Success) { continue }
+        $exe = $m.Groups[5].Value
+        $base = $exe.Substring($exe.LastIndexOf('/') + 1)
+        '{0} {1} {2} {3} {4}' -f $m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value, $base
+    }
+    return , [string[]]@($out)
+}
+
+# Whether a simulator app the capture launched has ended, from the pids its launchd jobs hold now: running
+# while its pid is listed, ended once a pid seen running is gone, and starting before it was first seen. A
+# pid never seen is never called ended, so a job list the matcher cannot read leaves the wait to its timeout.
+function Get-SimulatorAppState {
+    param([int]$AppPid, [int[]]$RunningPids, [bool]$SeenBefore)
+    if (@($RunningPids) -contains $AppPid) { return 'running' }
+    if ($SeenBefore) { return 'ended' }
+    return 'starting'
+}
+
+# The collector's last words for a failure: the redacted line for stderr and the exit code.
+function Get-CollectorFailure {
+    param([string]$Kind, [string]$Message)
+    return [pscustomobject]@{ Text = "ios-device-collect: $(Format-Redacted $Message)"; Code = (Get-CollectorExitCode $Kind $Message) }
 }
 
 # A diagnostic for a timed-out tool call: the matching processes at that moment. Bounded, and never throws.
@@ -629,7 +654,8 @@ function Start-SimulatorCapture {
         $childEnv = @{}
         foreach ($k in $cmd.Env.Keys) { $childEnv[$k] = $cmd.Env[$k] }
         $said = Invoke-Xcrun $cmd.Args 60 -EnvVars $childEnv
-        if ($null -eq (Get-SimctlLaunchPid $said $Bundle)) { throw "simctl launch printed no pid for ${Bundle}:`n$($said -join "`n")" }
+        $appPid = Get-SimctlLaunchPid $said $Bundle
+        if ($null -eq $appPid) { throw "simctl launch printed no pid for ${Bundle}:`n$($said -join "`n")" }
     }
     catch {
         $buffer.Stop()
@@ -637,7 +663,7 @@ function Start-SimulatorCapture {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
         throw
     }
-    return [pscustomobject]@{ Process = $null; Buffer = $buffer; Transport = 'simulator'; Device = $Device; Bundle = $Bundle; Dir = $dir }
+    return [pscustomobject]@{ Process = $null; Buffer = $buffer; Transport = 'simulator'; Device = $Device; Bundle = $Bundle; Dir = $dir; AppPid = $appPid; AppSeen = $false }
 }
 
 # The capture's whole lines so far.
@@ -647,16 +673,26 @@ function Read-ConsoleCapture {
 }
 
 # Polls the capture until $Test accepts its lines, within $Seconds; throws naming $What, also when the
-# capture process ends first, with the console's last lines.
+# capture ends first, with the console's last lines. On a device the capture ends with devicectl's process.
+# On a simulator nothing stays attached, so the end is the launched pid leaving the app's launchd jobs, read
+# through Get-SimulatorAppState: a crash during a click block is reported as such, exit 1, not as a refused
+# block that interleave would ask for again.
 function Wait-ConsoleCapture {
     param([object]$Cap, [scriptblock]$Test, [string]$What, [int]$Seconds)
     return , (Wait-ForLines {
             param($budget)
             $exited = $null -ne $Cap.Process -and $Cap.Process.HasExited
+            $why = $(if ($exited) { "the console capture ended with exit $($Cap.Process.ExitCode)" } else { '' })
+            $pidProp = $Cap.PSObject.Properties['AppPid']
+            if (-not $exited -and $Cap.Transport -eq 'simulator' -and $null -ne $pidProp -and $pidProp.Value) {
+                $state = Get-SimulatorAppState $pidProp.Value @(Get-RunningAppPids 'simulator' $Cap.Device $Cap.Bundle) $Cap.AppSeen
+                if ($state -eq 'running') { $Cap.AppSeen = $true }
+                if ($state -eq 'ended') { $exited = $true; $why = "the app, pid $($pidProp.Value), exited"; $Cap.Buffer.Stop() }
+            }
             if ($exited) { [void]$Cap.Buffer.WaitPumps(2000) }
             $lines = Read-ConsoleCapture $Cap
             if ($exited -and -not (& $Test $lines)) {
-                throw "the console capture ended with exit $($Cap.Process.ExitCode) before $What`n$((@($lines) | Select-Object -Last 20) -join "`n")"
+                throw "$why before $What`n$((@($lines) | Select-Object -Last 20) -join "`n")"
             }
             return , $lines
         } $Test $What $Seconds)
@@ -844,7 +880,8 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
     }
     catch {
-        [Console]::Error.WriteLine("ios-device-collect: $(Format-Redacted $_.Exception.Message)")
-        exit (Get-CollectorExitCode $Kind $_.Exception.Message)
+        $failure = Get-CollectorFailure $Kind $_.Exception.Message
+        [Console]::Error.WriteLine($failure.Text)
+        exit $failure.Code
     }
 }

@@ -290,6 +290,29 @@ function Get-ResumeCommand {
     return $parts -join ' '
 }
 
+# What the script prints when it stops: the failure, and once collection began, how to go on. After q1 itself
+# failed the command drops q1, and when q1 was the only phase asked for, nothing remains, which it says.
+function Get-StopLines {
+    param([string]$Message, [bool]$Collecting, [string]$FailedPhase, [string]$ScriptPath, [System.Collections.IDictionary]$Bound)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("interleave: $Message")
+    if (-not $Collecting) { return , $lines.ToArray() }
+    if ($FailedPhase -eq 'q1') {
+        $rest = @(([string]$Bound['Phases'] -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'q1' })
+        if ($rest.Count -eq 0) {
+            $lines.Add('interleave: q1 itself failed and was the only phase asked for, so nothing remains to collect: send its message above with the bundle.')
+        }
+        else {
+            $lines.Add('interleave: q1 itself failed: send its message above with the bundle, then collect the rest without it.')
+            $lines.Add("interleave: to continue without q1, run: $(Get-ResumeCommand $ScriptPath $Bound 'q1')")
+        }
+    }
+    else {
+        $lines.Add("interleave: to continue where this stopped, run: $(Get-ResumeCommand $ScriptPath $Bound)")
+    }
+    return , $lines.ToArray()
+}
+
 # One argument for a POSIX shell: as it is when it holds only safe characters, else single-quoted.
 function Format-ShellArg {
     param([string]$Value)
@@ -349,19 +372,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         } { param($s) Stop-Side $s }
     }
     catch {
-        [Console]::Error.WriteLine("interleave: $($_.Exception.Message)")
-        if (Get-Variable -Name collecting -ValueOnly -ErrorAction SilentlyContinue) {
-            # Printed on the operator's own terminal only: the line repeats the -Device value as typed.
-            $self = [System.IO.Path]::GetRelativePath((Get-Location).Path, $PSCommandPath)
-            $failedPhase = Get-Variable -Name CurrentPhase -Scope Script -ValueOnly -ErrorAction SilentlyContinue
-            if ($failedPhase -eq 'q1') {
-                [Console]::Error.WriteLine('interleave: q1 itself failed: send its message above with the bundle, then collect the rest without it.')
-                [Console]::Error.WriteLine("interleave: to continue without q1, run: $(Get-ResumeCommand $self $PSBoundParameters 'q1')")
-            }
-            else {
-                [Console]::Error.WriteLine("interleave: to continue where this stopped, run: $(Get-ResumeCommand $self $PSBoundParameters)")
-            }
-        }
+        # Printed on the operator's own terminal only: a resume line repeats the -Device value as typed.
+        $self = [System.IO.Path]::GetRelativePath((Get-Location).Path, $PSCommandPath)
+        $began = [bool](Get-Variable -Name collecting -ValueOnly -ErrorAction SilentlyContinue)
+        $failedPhase = [string](Get-Variable -Name CurrentPhase -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
+        foreach ($l in (Get-StopLines $_.Exception.Message $began $failedPhase $self $PSBoundParameters)) { [Console]::Error.WriteLine($l) }
         exit 1
     }
 }

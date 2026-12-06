@@ -1545,7 +1545,12 @@ public sealed class PerfCollectorTests
                     + "Device = '0A0A0A0A-1111-4111-8111-111111111111'; Out = 'perf ios-device'; HeadMeta = \"it's/head-meta.json\"; Resume = [switch]$true })")),
                 // After q1 itself failed, the command drops it: -Resume never skips q1.
                 new Call("Invoke-Command", Block("Get-ResumeCommand 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 }) 'q1'")),
-                new Call("Invoke-Command", Block("Get-ResumeCommand 'i.ps1' ([ordered]@{ Phases = 'q1'; Runs = 20 }) 'q1'")));
+                new Call("Invoke-Command", Block("Get-ResumeCommand 'i.ps1' ([ordered]@{ Phases = 'q1'; Runs = 20 }) 'q1'")),
+                // What the entrypoint prints when it stops, per failed phase.
+                new Call("Invoke-Command", Block("Get-StopLines 'boom' $true 'q1' 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 })")),
+                new Call("Invoke-Command", Block("Get-StopLines 'boom' $true 'q1' 'i.ps1' ([ordered]@{ Phases = 'q1'; Runs = 20 })")),
+                new Call("Invoke-Command", Block("Get-StopLines 'boom' $true 'click' 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 })")),
+                new Call("Invoke-Command", Block("Get-StopLines 'boom' $false '' 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 })")));
 
             string[] resumed = Strings(r[2]);
             Assert.Equal(4, resumed.Length);
@@ -1563,6 +1568,11 @@ public sealed class PerfCollectorTests
                 r[5].GetString());
             Assert.Equal("pwsh -NoProfile -File i.ps1 -Phases boot,click -Runs 20 -Resume", r[6].GetString());
             Assert.Equal("pwsh -NoProfile -File i.ps1 -Phases q1 -Runs 20 -Resume", r[7].GetString());
+            Assert.Equal(["interleave: boom", "interleave: q1 itself failed: send its message above with the bundle, then collect the rest without it.",
+                "interleave: to continue without q1, run: pwsh -NoProfile -File i.ps1 -Phases boot,click -Runs 20 -Resume"], Strings(r[8]));
+            Assert.Equal(["interleave: boom", "interleave: q1 itself failed and was the only phase asked for, so nothing remains to collect: send its message above with the bundle."], Strings(r[9]));
+            Assert.Equal(["interleave: boom", "interleave: to continue where this stopped, run: pwsh -NoProfile -File i.ps1 -Phases q1,boot,click -Runs 20 -Resume"], Strings(r[10]));
+            Assert.Equal(["interleave: boom"], Strings(r[11]));
         }
         finally
         {
@@ -1836,9 +1846,16 @@ public sealed class PerfCollectorTests
             new Call("Get-CollectorExitCode", "click", "refusing to overwrite /x/head/click-4.log: the parser rejects duplicate run numbers."),
             new Call("Get-CollectorExitCode", "click", "the console capture ended with exit 1 before 10 of each dispatch mark"),
             new Call("Get-CollectorExitCode", "boot", "click capture: 11 dispatch.post marks for 10 clicks"),
-            new Call("Get-CollectorExitCode", "click", ""));
+            new Call("Get-CollectorExitCode", "click", ""),
+            // The entrypoint's last words: the redacted line and the code it exits with.
+            new Call("Invoke-Command", Block("$script:Device = 'DEV-123'; Get-CollectorFailure 'click' 'click capture: 11 dispatch.post marks on dev-123'")),
+            new Call("Invoke-Command", Block("Get-CollectorFailure 'click' 'refusing to overwrite x on DEV-123'")));
 
-        Assert.Equal([3, 3, 1, 1, 1, 1], r.Select(x => x.GetInt32()).ToArray());
+        Assert.Equal([3, 3, 1, 1, 1, 1], r[..6].Select(x => x.GetInt32()).ToArray());
+        Assert.Equal("ios-device-collect: click capture: 11 dispatch.post marks on <device>", r[6].GetProperty("Text").GetString());
+        Assert.Equal(3, r[6].GetProperty("Code").GetInt32());
+        Assert.Equal("ios-device-collect: refusing to overwrite x on <device>", r[7].GetProperty("Text").GetString());
+        Assert.Equal(1, r[7].GetProperty("Code").GetInt32());
     }
 
     // Finding 19: the simulator capture is one bounded `simctl launch` that prints "<bundle>: <pid>" and two
@@ -1889,13 +1906,16 @@ public sealed class PerfCollectorTests
     }
 
     // Finding 19: a tool call that times out says which simctl, devicectl, app and CoreSimulator processes
-    // were alive, bounded, so the next hang on CI explains itself. Other failures are left as they are.
+    // were alive, bounded, so the next hang on CI explains itself. Other failures are left as they are. Each
+    // kept line is cut to pid, ppid, stat, elapsed time and the executable's base name: a command's path and
+    // arguments can name the host account's home and another simulator's UDID, which redaction does not know.
     [Fact]
     public async Task XcrunTimeout_AppendsAFilteredProcessSnapshot()
     {
-        string longLine = " 44     1 S    00:10 /Applications/BnHost.app/BnHost " + new string('x', 400);
         string[] ps = ["  PID  PPID STAT ELAPSED COMMAND", "    1     0 Ss   01:00 /sbin/launchd",
-            "   42     1 S    00:10 xcrun simctl spawn S1 launchctl list", "   43     1 S    00:10 /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/bin/simctl", longLine];
+            "   42     1 S    00:10 xcrun simctl spawn S1 launchctl list",
+            "   43     1 S    00:10 /Users/alice/Library/Developer/CoreSimulator/Devices/9F1E2D3C-4B5A-4C6D-8E7F-0A1B2C3D4E5F/data/Containers/Bundle/Application/7A7A/BnHost.app/BnHost -NSDocumentRevisionsDebugMode YES",
+            "   44     1 Ss   01:02:03 /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator.CoreSimulatorService"];
         string stub = string.Join("\n",
             "function script:Invoke-BoundedProcess {",
             "  param([string]$File, [string[]]$ArgumentList, [int]$TimeoutSeconds = 30, [hashtable]$EnvVars = @{})",
@@ -1909,20 +1929,88 @@ public sealed class PerfCollectorTests
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Select-ToolProcessLines", (object)ps),
             new Call("Invoke-Command", Block("(Select-ToolProcessLines @(1..50 | ForEach-Object { \"$_ 1 S 00:01 simctl list\" })).Count")),
-            new Call("Invoke-Command", Block("$global:Ps = @('" + string.Join("', '", ps[..4]) + "')")),
+            new Call("Invoke-Command", Block("$global:Ps = @('" + string.Join("', '", ps) + "')")),
             new Call("Invoke-Command", Block(stub)),
             new Call("Invoke-Command", Block(Case("xcrun simctl spawn S1 launchctl list timed out after 30s", psFails: false))),
             new Call("Invoke-Command", Block(Case("xcrun simctl spawn S1 launchctl list timed out after 30s", psFails: true))),
             new Call("Invoke-Command", Block(Case("cannot start xcrun", psFails: false))));
 
         string[] picked = Strings(r[0]);
-        Assert.Equal(3, picked.Length);
-        Assert.Equal(ps[2], picked[0]);
-        Assert.Equal(ps[3], picked[1]);
-        Assert.Equal(303, picked[2].Length);
+        Assert.Equal(["42 1 S 00:10 xcrun", "43 1 S 00:10 BnHost", "44 1 Ss 01:02:03 com.apple.CoreSimulator.CoreSimulatorService"], picked);
+        string all = string.Join("\n", picked);
+        Assert.DoesNotContain("alice", all);
+        Assert.DoesNotContain("9F1E2D3C", all);
         Assert.Equal(40, r[1].GetInt32());
-        Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s\nprocesses at the timeout:\n" + ps[2] + "\n" + ps[3], r[4].GetString());
+        Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s\nprocesses at the timeout:\n" + all, r[4].GetString());
         Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s\nprocesses at the timeout: unavailable: ps: not found", r[5].GetString());
         Assert.Equal("cannot start xcrun", r[6].GetString());
+    }
+
+    // Re-review round 3: the simulator capture's wiring through a fake xcrun first on PATH. The launch gets
+    // the SIMCTL_CHILD_ environment, a null level removed even when the collector's own environment sets it;
+    // the app's output reaches the capture through the --stdout file; the pid is kept; the stop reads the tails
+    // to their end and removes the temp folder; a launch that prints no pid throws and leaves no folder. The
+    // pure end-of-app decision reads the launchd pids.
+    [Fact]
+    public async Task SimulatorStart_PassesTheEnvironment_KeepsThePid_AndCleansUp()
+    {
+        const string Body = """
+            $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-fake-simctl-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $log = Join-Path $dir 'calls.txt'
+            $fake = Join-Path $dir 'xcrun'
+            Set-Content -LiteralPath $fake -Value @(
+                '#!/bin/sh',
+                "echo `"`$*`" >> '$log'",
+                'case "$*" in',
+                '  *" launch "*)',
+                "    env | grep '^SIMCTL_CHILD_' | sort >> '$log'",
+                '    for a in "$@"; do case "$a" in --stdout=*) printf "hello from the app\n" >> "${a#--stdout=}" ;; esac; done',
+                '    if [ -n "$FAKE_NOPID" ]; then echo "launch said nothing useful"; else eval "last=\${$#}"; echo "$last: 1"; fi ;;',
+                'esac',
+                'exit 0')
+            chmod +x $fake
+            $oldPath = $env:PATH
+            $tmp = [System.IO.Path]::GetTempPath()
+            try {
+                $env:PATH = $dir + [System.IO.Path]::PathSeparator + $oldPath
+                $env:SIMCTL_CHILD_BN_LOG_LEVEL = 'Verbose'
+                $before = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'bn-sim-console-*').Count
+                $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $false)
+                $lines = [string[]]@()
+                for ($i = 0; $i -lt 30 -and $lines.Count -eq 0; $i++) { Start-Sleep -Milliseconds 100; $lines = Read-ConsoleCapture $cap }
+                $capDir = $cap.Dir
+                Stop-ConsoleCapture $cap
+                $ended = $cap.Buffer.WaitPumps(0)
+                $env:FAKE_NOPID = '1'
+                $err = ''
+                try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) | Out-Null } catch { $err = $_.Exception.Message }
+                $after = @(Get-ChildItem -LiteralPath $tmp -Directory -Filter 'bn-sim-console-*').Count
+                [pscustomobject]@{ Log = @(Get-Content -LiteralPath $log); Lines = $lines; AppPid = $cap.AppPid; DirGone = -not (Test-Path -LiteralPath $capDir); Ended = $ended; Error = $err; Leftover = $after - $before }
+            }
+            finally { $env:PATH = $oldPath; $env:FAKE_NOPID = $null; $env:SIMCTL_CHILD_BN_LOG_LEVEL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
+            """;
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(Body)),
+            new Call("Get-SimulatorAppState", 7, new[] { "9", "7" }, false),
+            new Call("Get-SimulatorAppState", 7, new[] { "9" }, true),
+            new Call("Get-SimulatorAppState", 7, Array.Empty<string>(), false));
+
+        string[] log = Strings(r[0].GetProperty("Log"));
+        Assert.StartsWith("simctl launch --terminate-running-process --stdout=", log[0]);
+        Assert.EndsWith(" S1 io.blazornative.bnhost", log[0]);
+        Assert.Equal(["SIMCTL_CHILD_BN_LAUNCH_COMPONENT=PerfProbe", "SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=YES"], log[1..3]);
+        Assert.StartsWith("simctl terminate S1 io.blazornative.bnhost", log[3]);
+        Assert.Contains("SIMCTL_CHILD_BN_LOG_LEVEL=Verbose", log[^4..]);
+        Assert.Equal(["hello from the app"], Strings(r[0].GetProperty("Lines")));
+        Assert.Equal(1, r[0].GetProperty("AppPid").GetInt32());
+        Assert.True(r[0].GetProperty("Ended").GetBoolean(), "the stop must read the tails to their end and stop them");
+        Assert.True(r[0].GetProperty("DirGone").GetBoolean());
+        Assert.StartsWith("simctl launch printed no pid for io.blazornative.bnhost", r[0].GetProperty("Error").GetString());
+        Assert.Equal(0, r[0].GetProperty("Leftover").GetInt32());
+
+        Assert.Equal("running", r[1].GetString());
+        Assert.Equal("ended", r[2].GetString());
+        Assert.Equal("starting", r[3].GetString());
     }
 }
