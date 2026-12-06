@@ -24,8 +24,16 @@
 #   build-ios-device
 #                  [head, v015] macos: scripts/ios-device/build.sh build --unsigned, then the
 #                  negative controls for check-archive and check-entitlements. Runs only when the
-#                  ios_device_kit input is true; then validate, build-ios and this job are the only
-#                  ones that run, every other job is skipped.
+#                  ios_device_kit input is true; then validate, build-ios, this job and device-kit-dryrun
+#                  are the only ones that run, every other job is skipped.
+#   device-kit-dryrun
+#                  macos: also only on an ios_device_kit dispatch. Runs the iPhone collector through
+#                  its simulator transport (q1 and boot, 2 runs, no click), the parser on the output,
+#                  and the identity check over every written file, then screenshots /layout, /scroll
+#                  and /image. It proves the quiet default launch, not quiet default-level clicks:
+#                  CI has no tap driver in the app process, so those are first observed in session 2.
+#                  It does not run click either; click's acceptance is the canned-capture replay in
+#                  PerfCollectorTests. Uploads device-kit-dryrun.
 #   emulator       installs both sides, q1 per side, alternating boot runs and click
 #                  blocks, the parser; uploads perf-android.
 #   simulator      the same on an iOS simulator; uploads perf-ios.
@@ -882,6 +890,159 @@ jobs:
           path: |
             device-out/*-meta.json
             device-out/*-build.log
+          if-no-files-found: warn
+
+  # ── iPhone device kit dry run: the collector's simulator transport, end to end ──
+  # The simulator's own apps (build-ios) stand in for the two device apps, under the same bundle ids.
+  # Limits: no tap driver exists in the app process, so -Q1Clicks 0 and no click phase. The default-level
+  # launch is proven quiet, default-level clicks are not (session 2). The screenshots are the reference
+  # images for the pages the kit's operator checks by eye: names come from the sample's pages table
+  # (samples/BlazorNative.SampleApp/SampleAppPages.cs): BnLayoutDemo, BnScrollDemo, BnImageDemo.
+  device-kit-dryrun:
+    needs: [validate, build-ios]
+    if: ${{ inputs.ios_device_kit }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      # At the same path as in build-ios, so the derived data's project path holds.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.baseline_sha }}
+          path: baseline
+
+      - name: Setup .NET SDK (global.json, for the parser)
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      - name: Download head's build
+        uses: actions/download-artifact@v8
+        with:
+          name: perf-ios-build-head
+          path: ${{ runner.temp }}/ios-build/head
+
+      - name: Download v015's build
+        uses: actions/download-artifact@v8
+        with:
+          name: perf-ios-build-v015
+          path: ${{ runner.temp }}/ios-build/v015
+
+      - name: Unpack both builds
+        run: |
+          set -euo pipefail
+          for side in head v015; do
+            tar -xzf "$RUNNER_TEMP/ios-build/$side/derived-data.tgz" -C "$RUNNER_TEMP"
+            ls "$RUNNER_TEMP/dd-$side/Build/Products/Debug-iphonesimulator/BnHost.app" > /dev/null
+          done
+
+      - name: Build the parser
+        run: dotnet build tools/BlazorNative.PerfReport -c Release -nologo
+
+      - name: Select an available iPhone simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j \
+            | jq -r '[.devices[][] | select(.name|test("^iPhone")) | .udid] | .[0] // empty')
+          if [ -z "$udid" ]; then
+            echo "No available iPhone simulator found" >&2
+            xcrun simctl list devices available || true
+            exit 1
+          fi
+          name=$(xcrun simctl list devices available -j \
+            | jq -r --arg u "$udid" '[.devices[][] | select(.udid==$u)] | .[0].name')
+          echo "Selected simulator: $name ($udid)"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Boot the simulator and install both apps
+        run: |
+          set -euo pipefail
+          udid="${{ steps.sim.outputs.udid }}"
+          if ! out=$(xcrun simctl boot "$udid" 2>&1); then
+            case "$out" in
+              *"current state: Booted"*) echo "Simulator $udid was already booted" ;;
+              *) echo "$out" >&2; echo "::error::xcrun simctl boot $udid failed" >&2; exit 1 ;;
+            esac
+          fi
+          xcrun simctl bootstatus "$udid" -b
+          for side in head v015; do
+            xcrun simctl install "$udid" "$RUNNER_TEMP/dd-$side/Build/Products/Debug-iphonesimulator/BnHost.app"
+          done
+          xcrun simctl listapps "$udid" | grep -o '"io\.blazornative[^"]*"' | sort -u
+
+      - name: Collect q1 and boot through the simulator transport
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          # Valid for Get-DeviceFactsError and free of the simulator's name and UDID.
+          printf '%s\n' 'model: Simulated device' 'ios: 18.0' 'signing: free' 'charging: charging' > "$RUNNER_TEMP/facts.txt"
+          mkdir -p dryrun-out/data
+          pwsh -NoProfile -File scripts/perf/interleave.ps1 -Platform ios-device -Transport simulator \
+            -Device "${{ steps.sim.outputs.udid }}" -Phases q1,boot -Runs 2 -Q1Clicks 0 -Out dryrun-out/data \
+            -HeadMeta "$RUNNER_TEMP/ios-build/head/meta.json" -BaseMeta "$RUNNER_TEMP/ios-build/v015/meta.json" \
+            -HeadBundle io.blazornative.bnhost -BaseBundle io.blazornative.bnhost.v015 \
+            -FactsFile "$RUNNER_TEMP/facts.txt"
+
+      # The parser runs unchanged: with no click-N.log it checks boot only, so it needs no flag for that.
+      - name: Parse (tools/BlazorNative.PerfReport)
+        run: |
+          set -euo pipefail
+          dotnet run --project tools/BlazorNative.PerfReport -c Release --no-build -- \
+            --input dryrun-out/data --out dryrun-out/report --min-runs 2
+          [ -f dryrun-out/report/summary.md ] && cat dryrun-out/report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Check that no file holds the simulator's name or UDID
+        env:
+          SIM_NAME: ${{ steps.sim.outputs.name }}
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          pwsh -NoProfile -Command '
+            $ErrorActionPreference = "Stop"
+            . ./scripts/perf/perf-common.ps1
+            $files = @(Get-ChildItem -Path dryrun-out -Recurse -File)
+            if ($files.Count -eq 0) { throw "no file was written, so the check scanned nothing" }
+            # The detector must detect: a planted line holding each identity is refused.
+            if (Test-DeviceIdentityFree @("x $env:SIM_NAME y") $env:SIM_NAME $env:SIM_UDID) { throw "control: the name was not detected" }
+            if (Test-DeviceIdentityFree @("x $($env:SIM_UDID.ToLowerInvariant()) y") $env:SIM_NAME $env:SIM_UDID) { throw "control: the UDID was not detected" }
+            $bad = @()
+            foreach ($f in $files) {
+              $lines = [string[]]@(Get-Content -LiteralPath $f.FullName)
+              if (-not (Test-DeviceIdentityFree $lines $env:SIM_NAME $env:SIM_UDID)) { $bad += $f.FullName }
+            }
+            Write-Host "scanned $($files.Count) files"
+            if ($bad.Count -gt 0) { throw "these files hold the simulator name or UDID: $($bad -join ", ")" }
+          '
+
+      - name: Take the reference screenshots
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          udid="${{ steps.sim.outputs.udid }}"
+          mkdir -p dryrun-out/screenshots
+          for page in layout:BnLayoutDemo scroll:BnScrollDemo image:BnImageDemo; do
+            shot="${page%%:*}"; component="${page##*:}"
+            SIMCTL_CHILD_BN_LAUNCH_COMPONENT="$component" xcrun simctl launch --terminate-running-process "$udid" io.blazornative.bnhost
+            sleep 15
+            xcrun simctl io "$udid" screenshot "dryrun-out/screenshots/$shot.png"
+            xcrun simctl terminate "$udid" io.blazornative.bnhost || true
+          done
+          ls -la dryrun-out/screenshots
+
+      - name: Upload device-kit-dryrun
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: device-kit-dryrun
+          path: dryrun-out
           if-no-files-found: warn
 
   # ── Android emulator: q1, interleaved boot and click, the parser ────────────
