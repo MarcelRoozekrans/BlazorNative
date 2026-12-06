@@ -20,8 +20,10 @@ required lane builds `iossimulator-arm64` **and** `ios-arm64` — the slice that
 A real device has been exercised once, by hand — an iPhone 17 Pro Max in September 2026 — and
 the shell needed no source change to build and run there. **Signing is still yours to
 arrange:** this repo builds unsigned, so a device build needs a Development Team, a
-provisioning profile and the team-prefixed keychain group. `docs/ios-device-verification-handover.md`
-is the written recipe. §8 below covers the one device-only thing that is not obvious: seeing
+provisioning profile and the team-prefixed keychain group. `scripts/ios-device/build.sh` does the
+device build, signing and install from your team id on the command line, and
+`docs/ios-device-verification-handover.md` is the kit for a real-iPhone session. Neither has
+been run against hardware by CI. §8 below covers the one device-only thing that is not obvious: seeing
 `Debug` and `Verbose` output at all.
 
 ---
@@ -398,7 +400,7 @@ The recipe, then:
    ```bash
    xcrun devicectl device process launch \
      --device <udid> --console \
-     --environment '{"OS_ACTIVITY_DT_MODE":"YES","BN_LOG_LEVEL":"Verbose"}' \
+     --environment-variables '{"OS_ACTIVITY_DT_MODE":"YES","BN_LOG_LEVEL":"Verbose"}' \
      com.example.myapp
    ```
 
