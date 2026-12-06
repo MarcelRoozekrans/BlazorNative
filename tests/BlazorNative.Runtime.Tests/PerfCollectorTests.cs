@@ -2174,18 +2174,18 @@ public sealed class PerfCollectorTests
             new Call("Invoke-Command", Block("(Get-Q1ViolationLines @(1..23 | ForEach-Object { \"violation $_\" }))")),
             new Call("Invoke-Command", Block(Q1Run)));
 
-        Assert.Equal(["ios-device-collect: q1: BNPERF line at the default level: BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5 on <device>",
-            "ios-device-collect: q1: timed out after 60s waiting for boot.content on <device> | last line",
-            "ios-device-collect: q1: no BNPERF boot.content at Verbose",
-            "ios-device-collect: q1: no BNPERF frame.recv at Verbose",
-            "ios-device-collect: q1: no BNPERF frame.applied at Verbose"], Strings(r[2].GetProperty("Stderr")));
-        Assert.Equal("q1 failed with 5 violation(s)", r[2].GetProperty("Error").GetString());
-
         Assert.Equal(["ios-device-collect: q1: timed out after 60s waiting for boot.start on <device> | last console line",
             "ios-device-collect: q1: no BNPERF boot.start at Verbose"], Strings(r[0]));
         string[] many = Strings(r[1]);
         Assert.Equal(21, many.Length);
         Assert.Equal("ios-device-collect: q1: violation 20", many[19]);
         Assert.Equal("ios-device-collect: q1: 3 more violation(s) not shown", many[20]);
+        // The call site: each violation of a real Invoke-Q1 run reaches stderr as its own line.
+        Assert.Equal(["ios-device-collect: q1: BNPERF line at the default level: BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5 on <device>",
+            "ios-device-collect: q1: timed out after 60s waiting for boot.content on <device> | last line",
+            "ios-device-collect: q1: no BNPERF boot.content at Verbose",
+            "ios-device-collect: q1: no BNPERF frame.recv at Verbose",
+            "ios-device-collect: q1: no BNPERF frame.applied at Verbose"], Strings(r[2].GetProperty("Stderr")));
+        Assert.Equal("q1 failed with 5 violation(s)", r[2].GetProperty("Error").GetString());
     }
 }
