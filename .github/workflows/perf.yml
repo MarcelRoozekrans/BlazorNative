@@ -21,6 +21,11 @@
 #                  nor simulator needs them) and the phone wrapper downloads perf-apk-arm64-head
 #                  and perf-apk-arm64-v015 (app.apk, test.apk, meta.json).
 #   build-ios      [head, v015] macos: publish, Yoga, XcodeGen and build-for-testing, as ios.yml.
+#   build-ios-device
+#                  [head, v015] macos: scripts/ios-device/build.sh build --unsigned, then the
+#                  negative controls for check-archive and check-entitlements. Runs only when the
+#                  ios_device_kit input is true; then validate, build-ios and this job are the only
+#                  ones that run, every other job is skipped.
 #   emulator       installs both sides, q1 per side, alternating boot runs and click
 #                  blocks, the parser; uploads perf-android.
 #   simulator      the same on an iOS simulator; uploads perf-ios.
@@ -55,6 +60,10 @@ on:
         description: .NET SDK for HEAD; empty means its global.json
         default: ''
         type: string
+      ios_device_kit:
+        description: Run only the iPhone device-kit legs (build-ios-device and its controls)
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -126,6 +135,7 @@ jobs:
   publish-so:
     name: publish-so ${{ matrix.side }}
     needs: validate
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -238,6 +248,7 @@ jobs:
   build-android:
     name: build-android ${{ matrix.side }}
     needs: [validate, publish-so]
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -330,6 +341,7 @@ jobs:
   publish-so-arm64:
     name: publish-so-arm64 ${{ matrix.side }}
     needs: validate
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -455,6 +467,7 @@ jobs:
   build-android-arm64:
     name: build-android-arm64 ${{ matrix.side }}
     needs: [validate, publish-so-arm64]
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -762,9 +775,118 @@ jobs:
           path: ${{ runner.temp }}/perf-ios
           if-no-files-found: error
 
+  # ── iPhone device kit: each side's ios-arm64 slice, built unsigned, plus the controls ──
+  build-ios-device:
+    name: build-ios-device ${{ matrix.side }}
+    if: ${{ inputs.ios_device_kit }}
+    needs: validate
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [head, v015]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      # The default checkout is shallow; build.sh's git worktree add needs the baseline commit.
+      - name: Fetch the baseline commit
+        run: git fetch --no-tags origin ${{ needs.validate.outputs.baseline_sha }}
+
+      # HEAD builds on 11.0.100, the baseline on its own 10.0.401; both pins resolve from these two.
+      - name: Setup .NET SDKs
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            11.0.x
+            10.0.x
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build ${{ matrix.side }} unsigned for ios-arm64
+        run: |
+          set -euo pipefail
+          scripts/ios-device/build.sh build --side "${{ matrix.side }}" --unsigned \
+            --baseline-ref "${{ needs.validate.outputs.baseline_sha }}" --out device-out
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Negative controls (every red must exit non-zero)
+        if: ${{ matrix.side == 'head' }}
+        run: |
+          set -uo pipefail
+          ctl="$RUNNER_TEMP/controls"
+          mkdir -p "$ctl"
+
+          expect_red() { # name, then the command
+            local name="$1"; shift
+            if "$@" > "$ctl/$name.out" 2>&1; then
+              echo "::error::control $name exited 0, it must fail"; cat "$ctl/$name.out"; return 1
+            fi
+            echo "control $name: red as expected"; cat "$ctl/$name.out"
+          }
+
+          plant() { # file, then the keychain-access-groups array body
+            printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+              '<key>application-identifier</key><string>ABCDE12345.io.blazornative.bnhost</string>' > "$1"
+            if [ -n "$2" ]; then
+              printf '%s\n' '<key>keychain-access-groups</key><array>' "$2" '</array>' >> "$1"
+            fi
+            printf '%s\n' '</dict></plist>' >> "$1"
+          }
+
+          fail=0
+          # Positive control: a resolved, team-prefixed group passes, so the reds below are not a broken script.
+          plant "$ctl/ok.txt" '<string>ABCDE12345.io.blazornative.bnhost</string>'
+          if scripts/ios-device/build.sh check-entitlements "$ctl/ok.txt"; then
+            echo "positive control: green as expected"
+          else
+            echo "::error::the positive control failed, check-entitlements is broken"; fail=1
+          fi
+
+          # (a) the unexpanded variable
+          plant "$ctl/unexpanded.txt" '<string>$(AppIdentifierPrefix)io.blazornative.bnhost</string>'
+          expect_red unexpanded scripts/ios-device/build.sh check-entitlements "$ctl/unexpanded.txt" || fail=1
+          # (b) no keychain-access-groups
+          plant "$ctl/nogroup.txt" ''
+          expect_red nogroup scripts/ios-device/build.sh check-entitlements "$ctl/nogroup.txt" || fail=1
+          # (c) a bare group with no team prefix
+          plant "$ctl/bare.txt" '<string>io.blazornative.bnhost</string>'
+          expect_red bare scripts/ios-device/build.sh check-entitlements "$ctl/bare.txt" || fail=1
+
+          # (d) a simulator archive: lipo says arm64 for it too, only the Mach-O platform tells it apart.
+          RID=iossimulator-arm64
+          dotnet publish samples/BlazorNative.SampleApp -c Release -r "$RID" -tl:off -nologo
+          sim=$(find "samples/BlazorNative.SampleApp/bin/Release" -path "*/$RID/*" -name BlazorNative.Runtime.a | head -1)
+          if [ -z "$sim" ]; then echo "::error::no simulator BlazorNative.Runtime.a was published"; exit 1; fi
+          expect_red simulator-archive scripts/ios-device/build.sh check-archive "$sim" || fail=1
+          if ! grep -q IOSSIMULATOR "$ctl/simulator-archive.out"; then
+            echo "::error::the simulator archive failed without naming IOSSIMULATOR"; fail=1
+          fi
+
+          exit "$fail"
+
+      - name: Upload device-kit output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-ios-device-${{ matrix.side }}
+          path: |
+            device-out/*-meta.json
+            device-out/*-build.log
+          if-no-files-found: warn
+
   # ── Android emulator: q1, interleaved boot and click, the parser ────────────
   emulator:
     needs: [validate, build-android]
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     defaults:
@@ -849,6 +971,7 @@ jobs:
   # ── iOS simulator: q1, interleaved boot and click, the parser ───────────────
   simulator:
     needs: [validate, build-ios]
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: macos-latest
     timeout-minutes: 150
     defaults:
