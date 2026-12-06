@@ -922,11 +922,18 @@ public sealed class PerfCollectorTests
         JsonElement[] r = await RunAsync("common",
             new Call("Get-ConsoleLines", "a\r\nb\n\nBNPERF boot.st"),
             new Call("Get-ConsoleLines", "a\n"),
-            new Call("Get-ConsoleLines", "BNPERF boot.st"));
+            new Call("Get-ConsoleLines", "BNPERF boot.st"),
+            new Call("Invoke-Command", Block("@(Get-ConsoleLines '').Count")),
+            new Call("Invoke-Command", Block("@(Get-ConsoleLines \"BNPERF boot.st\").Count")),
+            new Call("Invoke-Command", Block("@(Get-ConsoleLines \"a\n\").Count")));
 
         Assert.Equal(["a", "b"], Strings(r[0]));
         Assert.Equal(["a"], Strings(r[1]));
         Assert.Empty(Strings(r[2]));
+        // Called as @(...), no lines is an empty array and one line is one element, never a nested array.
+        Assert.Equal(0, r[3].GetInt32());
+        Assert.Equal(0, r[4].GetInt32());
+        Assert.Equal(1, r[5].GetInt32());
     }
 
     [Fact]
@@ -957,13 +964,16 @@ public sealed class PerfCollectorTests
             new Call("Test-Q1DefaultConsole", Arr(quiet, MirrorStart)),
             new Call("Test-Q1DefaultConsole", Arr(quiet, "[BN|I|BnRuntime] mounted")),
             new Call("Test-Q1DefaultConsole", Arr(quiet, "[BN|V|runtime] patch applied")),
-            new Call("Test-Q1DefaultConsole", Arr(quiet, "[BN|D|runtime] detail")));
+            new Call("Test-Q1DefaultConsole", Arr(quiet, "[BN|D|runtime] detail")),
+            new Call("Test-Q1DefaultConsole", Arr(quiet, "BnHost[412:9a3] cut BNPERF")));
 
         Assert.Empty(Strings(r[0]));
         Assert.Contains("BNPERF line at the default level", Assert.Single(Strings(r[1])));
         Assert.Contains("I .NET line at the default level", Assert.Single(Strings(r[2])));
         Assert.Contains("V .NET line at the default level", Assert.Single(Strings(r[3])));
         Assert.Contains("D .NET line at the default level", Assert.Single(Strings(r[4])));
+        // A bare BNPERF token at the end of a line is still a mark.
+        Assert.Contains("BNPERF line at the default level", Assert.Single(Strings(r[5])));
         // A raw stderr mark is both a mark and a V line, and each is its own failure.
         JsonElement[] raw = await RunAsync("common", new Call("Test-Q1DefaultConsole", (object)new[] { RawStderrMark }));
         Assert.Equal(2, Strings(raw[0]).Length);
@@ -985,13 +995,16 @@ public sealed class PerfCollectorTests
             new Call("Get-DeviceFactsError", "iPhone|13", "17.2", "free", "battery"),
             new Call("Get-DeviceFactsError", "iPhone \"13\"", "17.2", "free", "battery"),
             new Call("Get-DeviceFactsError", "iPhone\n13", "17.2", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone 13", "99999999999", "free", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone 13", "17.2", "FREE", "battery"),
+            new Call("Get-DeviceFactsError", "iPhone 13", "17.2", "free", "Battery"),
             new Call("Format-DeviceFacts", "iPhone 13", "17.2", "free", "battery"));
 
         Assert.Equal(JsonValueKind.Null, r[0].ValueKind);
         Assert.Equal(JsonValueKind.Null, r[1].ValueKind);
-        for (int i = 2; i <= 11; i++)
+        for (int i = 2; i <= 14; i++)
             Assert.True(r[i].ValueKind == JsonValueKind.String && r[i].GetString()!.Length > 0, $"row {i} must return an error");
-        Assert.Equal(["model: iPhone 13", "ios: 17.2", "signing: free", "charging: battery"], Strings(r[12]));
+        Assert.Equal(["model: iPhone 13", "ios: 17.2", "signing: free", "charging: battery"], Strings(r[15]));
     }
 
     [Fact]
@@ -1009,7 +1022,9 @@ public sealed class PerfCollectorTests
             new Call("Remove-DeviceIdentity", new[] { "nothing here" }, name, udid),
             new Call("Remove-DeviceIdentity", new[] { "a device is here, udid too" }, "device", udid),
             new Call("Test-DeviceIdentityFree", new[] { "a <device-name> is here <udid>" }, "device", "udid"),
-            new Call("Test-DeviceIdentityFree", new[] { "a device is here" }, "device", udid));
+            new Call("Test-DeviceIdentityFree", new[] { "a device is here" }, "device", udid),
+            // The UDID pass must not search the name pass's placeholder: name "device", UDID "ice".
+            new Call("Remove-DeviceIdentity", new[] { "my device ice ABC" }, "device", "ice"));
 
         Assert.False(r[0].GetBoolean());
         Assert.Equal([clean], Strings(r[1]));
@@ -1019,6 +1034,7 @@ public sealed class PerfCollectorTests
         Assert.Equal(["a <device-name> is here, udid too"], Strings(r[4]));
         Assert.True(r[5].GetBoolean());
         Assert.False(r[6].GetBoolean());
+        Assert.Equal(["my <device-name> <udid> ABC"], Strings(r[7]));
 
         (JsonElement Value, string? Error)[] thrown = await RunCatchingAsync("common",
             new Call("Remove-DeviceIdentity", new[] { "x" }, "", udid),

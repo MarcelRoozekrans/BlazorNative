@@ -320,15 +320,15 @@ function Get-LoadSample {
 # A console capture as lines: CR removed, split on LF, empty lines dropped. A capture killed mid-line leaves
 # a final fragment with no terminating newline, which may be half a BNPERF mark, and PerfReport fails a whole
 # run on a malformed mark, so that fragment is dropped, not kept.
+# Returns the lines as plain pipeline output, so a caller wraps it as @(Get-ConsoleLines ...): zero lines
+# is an empty result (Count 0), one line is a one-element array, never a nested array.
 function Get-ConsoleLines {
     param([string]$Text)
-    if ([string]::IsNullOrEmpty($Text)) { return , @() }
-    $t = $Text.Replace("`r", '')
-    $parts = @($t.Split("`n"))
+    if ([string]::IsNullOrEmpty($Text)) { return }
+    $parts = @($Text.Replace("`r", '').Split("`n"))
     # Split leaves the text after the last LF as the final element: empty when the text was terminated.
-    $complete = @($parts[0..($parts.Count - 2)] | Where-Object { $_.Length -gt 0 })
-    if ($parts.Count -le 1) { return , @() }
-    return , [string[]]$complete
+    if ($parts.Count -le 1) { return }
+    foreach ($part in $parts[0..($parts.Count - 2)]) { if ($part.Length -gt 0) { $part } }
 }
 
 # The boot console is complete with exactly one boot.start and exactly one boot.content, the start first.
@@ -347,7 +347,7 @@ function Test-Q1DefaultConsole {
     param([string[]]$Lines)
     $failures = New-Object System.Collections.Generic.List[string]
     foreach ($l in @($Lines)) {
-        if ($l.Contains('BNPERF ')) { $failures.Add("BNPERF line at the default level: $l") }
+        if ($l -match '\bBNPERF\b') { $failures.Add("BNPERF line at the default level: $l") }
         foreach ($level in 'I', 'D', 'V') {
             if ($l.Contains("[BN|$level|")) { $failures.Add("$level .NET line at the default level: $l") }
         }
@@ -365,9 +365,11 @@ function Get-DeviceFactsError {
         if ($v -match '[,|"\r\n]') { return "device fact '$k' holds a comma, pipe, double quote or newline" }
     }
     if ($IosVersion -notmatch '^\d+(\.\d+){0,2}$') { return "device fact 'ios' is not a version like 17.2: $IosVersion" }
-    if ([int](($IosVersion -split '\.')[0]) -lt 17) { return "device fact 'ios' is below 17: $IosVersion" }
-    if ($Signing -notin 'free', 'paid') { return "device fact 'signing' is not free or paid: $Signing" }
-    if ($Charging -notin 'charging', 'battery') { return "device fact 'charging' is not charging or battery: $Charging" }
+    $major = 0
+    if (-not [int]::TryParse(($IosVersion -split '\.')[0], [ref]$major)) { return "device fact 'ios' has a major version out of range: $IosVersion" }
+    if ($major -lt 17) { return "device fact 'ios' is below 17: $IosVersion" }
+    if ($Signing -cnotin 'free', 'paid') { return "device fact 'signing' is not free or paid: $Signing" }
+    if ($Charging -cnotin 'charging', 'battery') { return "device fact 'charging' is not charging or battery: $Charging" }
     return $null
 }
 
@@ -387,12 +389,11 @@ function Assert-DeviceIdentity {
 function Remove-DeviceIdentity {
     param([string[]]$Lines, [string]$DeviceName, [string]$Udid)
     Assert-DeviceIdentity $DeviceName $Udid
-    $name = [regex]::Escape($DeviceName)
-    $id = [regex]::Escape($Udid)
-    $out = foreach ($l in @($Lines)) {
-        $x = [regex]::Replace($l, $name, '<device-name>', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
-        [regex]::Replace($x, $id, '<udid>', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
-    }
+    # One pass over the original line, so a replacement is never searched again: the name is matched
+    # case-sensitively, the UDID case-insensitively, through one alternation of the two escaped literals.
+    $pattern = '(?<n>(?-i:' + [regex]::Escape($DeviceName) + '))|(?<u>(?i:' + [regex]::Escape($Udid) + '))'
+    $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) if ($m.Groups['n'].Success) { '<device-name>' } else { '<udid>' } }
+    $out = foreach ($l in @($Lines)) { [regex]::Replace($l, $pattern, $evaluator, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant) }
     return , [string[]]@($out)
 }
 
