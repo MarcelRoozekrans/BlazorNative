@@ -199,7 +199,7 @@ re-parses this table against the gates, so these numbers can't quietly go stale.
 
 | Surface | Command | Count | Asserted by |
 |---|---|---|---|
-| .NET | `dotnet test` | 3386 passed / 0 skipped | `ci.yml` → `build-test` — **required, gates the PR** |
+| .NET | `dotnet test` | 3392 passed / 0 skipped | `ci.yml` → `build-test` — **required, gates the PR** |
 | JVM (JNA + win-x64 .dll) | `gradlew testDebugUnitTest` | 217 | `ci.yml` → `build-test` — **required, gates the PR** |
 | Android (instrumented, AVD) | `gradlew connectedAndroidTest` | 280 | `android-instrumented.yml` — `emulator` leg — **required, gates the PR** (also nightly/dispatch) |
 | iOS (XCTest, simulator) | `xcodebuild test` | 318 | `ios.yml` — `device ios-arm64` and `simulator iossimulator-arm64` legs — **required, gates the PR** (also on-merge/dispatch) |

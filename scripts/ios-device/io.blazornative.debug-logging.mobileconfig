@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadIdentifier</key>
+	<string>io.blazornative.debug-logging</string>
+	<key>PayloadUUID</key>
+	<string>CD122366-F9C3-4E75-B6B1-B126BEED0CB5</string>
+	<key>PayloadDisplayName</key>
+	<string>BlazorNative debug logging</string>
+	<key>PayloadDescription</key>
+	<string>Enables Debug-level logging for the io.blazornative subsystem, so the BlazorNative shell's Debug and Verbose lines and its perf marks reach the devicectl console. Remove it after the session.</string>
+	<key>PayloadOrganization</key>
+	<string>BlazorNative</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.system.logging</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>io.blazornative.debug-logging.system-logging</string>
+			<key>PayloadUUID</key>
+			<string>38481DD7-46E1-4EBB-B3C9-C771EEE414D6</string>
+			<key>PayloadDisplayName</key>
+			<string>io.blazornative at Debug</string>
+			<key>Subsystems</key>
+			<dict>
+				<key>io.blazornative</key>
+				<dict>
+					<key>DEFAULT-OPTIONS</key>
+					<dict>
+						<key>Level</key>
+						<dict>
+							<key>Enable</key>
+							<string>Debug</string>
+						</dict>
+					</dict>
+				</dict>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

@@ -2062,10 +2062,12 @@ public sealed class PerfCollectorTests
             new Call("Get-SimulatorAppState", 7, Array.Empty<string>(), false));
 
         string[] log = Strings(r[0].GetProperty("Log"));
-        Assert.StartsWith("simctl launch --terminate-running-process --stdout=", log[0]);
-        Assert.EndsWith(" S1 io.blazornative.bnhost", log[0]);
-        Assert.Equal(["SIMCTL_CHILD_BN_LAUNCH_COMPONENT=PerfProbe", "SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=YES"], log[1..3]);
-        Assert.StartsWith("simctl terminate S1 io.blazornative.bnhost", log[3]);
+        // Round 7, finding 22: the launch follows the log config call that enables debug for the subsystem.
+        Assert.Equal("simctl spawn S1 log config --subsystem io.blazornative --mode level:debug", log[0]);
+        Assert.StartsWith("simctl launch --terminate-running-process --stdout=", log[1]);
+        Assert.EndsWith(" S1 io.blazornative.bnhost", log[1]);
+        Assert.Equal(["SIMCTL_CHILD_BN_LAUNCH_COMPONENT=PerfProbe", "SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=YES"], log[2..4]);
+        Assert.StartsWith("simctl terminate S1 io.blazornative.bnhost", log[4]);
         Assert.Contains("SIMCTL_CHILD_BN_LOG_LEVEL=Verbose", log[^4..]);
         Assert.True(r[0].GetProperty("ColonPath").GetBoolean(), "the capture's path must hold a colon, so the fake's argument reading is exercised");
         Assert.Equal(["hello from the app"], Strings(r[0].GetProperty("Lines")));
@@ -2242,8 +2244,9 @@ public sealed class PerfCollectorTests
         Assert.Equal([30, 60, 10, 60, 120],
             new[] { "Terminate", "Query", "StopGrace", "MarkWait", "ClickWait" }.Select(n => Bound(1, n)).ToArray());
         Assert.Equal(JsonValueKind.Null, r[1].GetProperty("Launch").ValueKind);
-        // The simulator's calls: the launch, the stop's terminate and job list, the device list, a default job list.
-        Assert.Equal(["simctl launch 90", "simctl terminate 90", "simctl spawn 90", "simctl list 90", "simctl spawn 90"], Strings(r[2]));
+        // The simulator's calls: round 7's log config, the launch, the stop's terminate and job list, the device
+        // list, a default job list.
+        Assert.Equal(["simctl spawn 90", "simctl launch 90", "simctl terminate 90", "simctl spawn 90", "simctl list 90", "simctl spawn 90"], Strings(r[2]));
         // The waits: boot, click (10 clicks, so the floor decides), then q1's Verbose launch.
         Assert.Equal([180, 180, 180], Ints(r[4]));
         Assert.Equal([60, 120, 60], Ints(r[5]));
@@ -2294,4 +2297,159 @@ public sealed class PerfCollectorTests
             "ios-device-collect: q1: no BNPERF frame.applied at Verbose"], Strings(r[2].GetProperty("Stderr")));
         Assert.Equal("q1 failed with 5 violation(s)", r[2].GetProperty("Error").GetString());
     }
+
+    // Round 7, finding 22: BnLog writes the BNPERF marks at OSLogType.debug, and the OS_ACTIVITY_DT_MODE mirror drops
+    // a debug record unless debug is enabled for the subsystem. Scratch run 47691341123: a Verbose simulator launch
+    // printed no mark, and all four boot marks once `log config --mode level:debug` had run. So the simulator capture
+    // enables it before each launch, bounded, without --persist and without a restore, and a failure names the call.
+    [Fact]
+    public async Task SimulatorDebugLogging_IsEnabledBeforeEachLaunch_Bounded_AndAFailureNamesTheCommand()
+    {
+        // Records every xcrun call of one start and stop as "<args> | <bound>".
+        const string StartStop = """
+            $global:Xc = New-Object System.Collections.Generic.List[string]
+            function script:Invoke-Xcrun {
+                param([string[]]$XcrunArgs, [int]$TimeoutSeconds = -1, [switch]$AllowFail, [hashtable]$EnvVars = @{}, [switch]$NoSnapshot)
+                $global:Xc.Add("$($XcrunArgs -join ' ') | $TimeoutSeconds")
+                if ($XcrunArgs[1] -eq 'launch') { return , @("$($XcrunArgs[-1]): 5") }
+                , @()
+            }
+            $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true)
+            Stop-ConsoleCapture $cap
+            ,$global:Xc.ToArray()
+            """;
+        // The log config call fails: the error names the command and what it said, and nothing is launched.
+        const string Failing = """
+            $global:Xc = New-Object System.Collections.Generic.List[string]
+            function script:Invoke-Xcrun {
+                param([string[]]$XcrunArgs, [int]$TimeoutSeconds = -1, [switch]$AllowFail, [hashtable]$EnvVars = @{}, [switch]$NoSnapshot)
+                $global:Xc.Add($XcrunArgs[1])
+                if ($XcrunArgs.Count -gt 3 -and $XcrunArgs[3] -eq 'log') { throw "xcrun spawn failed with exit 64`nlog: Operation not permitted" }
+                if ($XcrunArgs[1] -eq 'launch') { return , @("$($XcrunArgs[-1]): 5") }
+                , @()
+            }
+            try { Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) | Out-Null; $err = 'no error' }
+            catch { $err = $_.Exception.Message }
+            [pscustomobject]@{ Error = $err; Calls = $global:Xc.ToArray() }
+            """;
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(StartStop)),
+            new Call("Invoke-Command", Block(Failing)));
+
+        string[] calls = Strings(r[0]);
+        // First the log config call, at the simulator's Query bound, then the launch.
+        Assert.Equal("simctl spawn S1 log config --subsystem io.blazornative --mode level:debug | 90", calls[0]);
+        Assert.StartsWith("simctl launch ", calls[1], StringComparison.Ordinal);
+        // No restore: the start and the stop make exactly one log config call.
+        Assert.Single(calls, c => c.Contains(" log config ", StringComparison.Ordinal));
+        Assert.Equal("could not enable debug logging for io.blazornative, which the BNPERF marks need: "
+            + "xcrun simctl spawn S1 log config --subsystem io.blazornative --mode level:debug failed: "
+            + "xcrun spawn failed with exit 64\nlog: Operation not permitted", r[1].GetProperty("Error").GetString());
+        Assert.Equal(["spawn"], Strings(r[1].GetProperty("Calls")));
+    }
+
+    // Round 7, finding 22: a q1 whose Verbose launch shows no BNPERF mark at all names the likely cause for its
+    // transport, the logging profile on a phone and the log config step on a simulator, among its violations.
+    [Fact]
+    public async Task Q1NoMarks_NamesTheLikelyCausePerTransport()
+    {
+        const string DeviceHint = "no BNPERF mark arrived at all at Verbose. The marks are debug-level os_log records, which the console mirror drops unless debug is enabled for io.blazornative. "
+            + "On a phone the likely cause is that the logging profile scripts/ios-device/io.blazornative.debug-logging.mobileconfig is not installed, or not yet in effect: "
+            + "install it as the kit's 'Before session 1' says, check it under Settings > General > VPN & Device Management, restart the phone, and run q1 again.";
+        static string SimulatorHint(string device) => "no BNPERF mark arrived at all at Verbose. The marks are debug-level os_log records, which the console mirror drops unless debug is enabled for io.blazornative. "
+            + $"On a simulator the likely cause is the collector's log config step, xcrun simctl spawn {device} log config --subsystem io.blazornative --mode level:debug, "
+            + "which ran before the launch but did not take effect; check it by hand with --status.";
+        const string Mark = "BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=5";
+        // Invoke-Q1 with the transport stubbed: the console stays empty and the Verbose wait times out.
+        static string Q1Run(string transport) => $$"""
+            $script:Transport = '{{transport}}'; $script:Device = 'DEV-123'; $script:Bundle = 'io.blazornative.bnhost'; $script:Q1Clicks = 0; $script:Ctx = $null
+            function script:Stop-App { }
+            function script:Start-ConsoleCapture { [pscustomobject]@{ Process = $null; Buffer = $null; Transport = '{{transport}}'; Device = 'DEV-123'; Bundle = 'io.blazornative.bnhost' } }
+            function script:Wait-ConsoleQuiet { $true }
+            function script:Get-RunningAppPids { 412 }
+            function script:Read-ConsoleCapture { , [string[]]@() }
+            function script:Wait-ConsoleCapture { throw 'timed out after 180s waiting for boot marks' }
+            function script:Write-RedactedLines { }
+            function script:Stop-ConsoleCapture { }
+            $old = [Console]::Error
+            $sw = New-Object System.IO.StringWriter
+            [Console]::SetError($sw)
+            try { try { Invoke-Q1 'OUT' 'head'; $err = 'no error' } catch { $err = $_.Exception.Message } }
+            finally { [Console]::SetError($old) }
+            [pscustomobject]@{ Stderr = @($sw.ToString() -split '\r?\n' | Where-Object { $_ -ne '' }); Error = $err }
+            """;
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Get-NoMarksHint", "device", "D1", Arr("BnHost[412:9a3] [io.blazornative:Renderer] a Verbose line")),
+            new Call("Get-NoMarksHint", "simulator", "S1", Arr()),
+            new Call("Get-NoMarksHint", "simulator", "S1", Arr(Mark)),
+            new Call("Get-NoMarksHint", "device", "D1", Arr(Mark)),
+            new Call("Invoke-Command", Block(Q1Run("device"))),
+            new Call("Invoke-Command", Block(Q1Run("simulator"))));
+
+        Assert.Equal(DeviceHint, r[0].GetString());
+        Assert.Equal(SimulatorHint("S1"), r[1].GetString());
+        // One mark is enough to say the route works; a partial set is Test-Q1Verbose's to report.
+        Assert.Equal(JsonValueKind.Null, r[2].ValueKind);
+        Assert.Equal(JsonValueKind.Null, r[3].ValueKind);
+        // The call site: the hint is the last violation, redacted, after the wait's and the four missing points'.
+        string[] device = Strings(r[4].GetProperty("Stderr"));
+        Assert.Equal("ios-device-collect: q1: " + DeviceHint, device[^1]);
+        Assert.Equal(6, device.Length);
+        Assert.Equal("q1 failed with 6 violation(s)", r[4].GetProperty("Error").GetString());
+        Assert.Equal("ios-device-collect: q1: " + SimulatorHint("<device>"), Strings(r[5].GetProperty("Stderr"))[^1]);
+    }
+
+    // Round 7, finding 22: a phone has no `log config`, so the kit ships an Apple logging profile that enables Debug
+    // for the shell's subsystem. It is read as a plist: its payload enables Debug for the subsystem BnLog.swift logs
+    // under and the collector names, it is the file the collector's hint names, its identifiers are fixed and its two
+    // UUIDs distinct, and it holds no key beyond the ones listed, so no signing or personal data.
+    [Fact]
+    public async Task DebugLoggingProfile_EnablesDebugForTheShellsSubsystem_AndHoldsOnlyFixedKeys()
+    {
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block("$script:LogSubsystem")),
+            new Call("Invoke-Command", Block("$script:LoggingProfile")));
+        string subsystem = r[0].GetString()!;
+        string profilePath = Path.Combine(BnRepo.Root(), r[1].GetString()!);
+
+        string bnLog = File.ReadAllText(Path.Combine(BnRepo.Root(), "src", "BlazorNative.Apple", "BnHost", "BnLog.swift"));
+        System.Text.RegularExpressions.MatchCollection lets = System.Text.RegularExpressions.Regex.Matches(bnLog, "static let subsystem = \"([^\"]+)\"");
+        Assert.Single(lets);
+        Assert.Equal(lets[0].Groups[1].Value, subsystem);
+
+        var doc = System.Xml.Linq.XDocument.Load(profilePath);
+        Assert.Equal("plist", doc.Root!.Name.LocalName);
+        var root = (Dictionary<string, object>)PlistValue(doc.Root.Elements().Single());
+        Assert.Equal(["PayloadContent", "PayloadDescription", "PayloadDisplayName", "PayloadIdentifier", "PayloadOrganization",
+            "PayloadRemovalDisallowed", "PayloadType", "PayloadUUID", "PayloadVersion"], root.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("Configuration", root["PayloadType"]);
+        Assert.Equal("io.blazornative.debug-logging", root["PayloadIdentifier"]);
+        Assert.Equal(false, root["PayloadRemovalDisallowed"]);
+        var payload = (Dictionary<string, object>)Assert.Single((List<object>)root["PayloadContent"]);
+        Assert.Equal(["PayloadDisplayName", "PayloadIdentifier", "PayloadType", "PayloadUUID", "PayloadVersion", "Subsystems"],
+            payload.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("com.apple.system.logging", payload["PayloadType"]);
+        Assert.Equal("io.blazornative.debug-logging.system-logging", payload["PayloadIdentifier"]);
+        Assert.NotEqual(Guid.Parse((string)root["PayloadUUID"]), Guid.Parse((string)payload["PayloadUUID"]));
+
+        var subsystems = (Dictionary<string, object>)payload["Subsystems"];
+        Assert.Equal(new[] { subsystem }, subsystems.Keys);
+        var options = (Dictionary<string, object>)((Dictionary<string, object>)subsystems[subsystem])["DEFAULT-OPTIONS"];
+        var level = (Dictionary<string, object>)Assert.Single(options, o => o.Key == "Level").Value;
+        Assert.Equal(new Dictionary<string, object> { ["Enable"] = "Debug" }, level);
+    }
+
+    /// <summary>An XML plist value as .NET: dict, array, string, integer, true and false; any other element throws.</summary>
+    private static object PlistValue(System.Xml.Linq.XElement e) => e.Name.LocalName switch
+    {
+        "dict" => e.Elements().Chunk(2).ToDictionary(
+            p => p[0].Name.LocalName == "key" ? p[0].Value : throw new InvalidOperationException($"a dict entry without its key: {p[0]}"),
+            p => PlistValue(p.Length == 2 ? p[1] : throw new InvalidOperationException($"key {p[0].Value} has no value"))),
+        "array" => e.Elements().Select(PlistValue).ToList(),
+        "string" => e.Value,
+        "integer" => long.Parse(e.Value, System.Globalization.CultureInfo.InvariantCulture),
+        "true" => true,
+        "false" => false,
+        _ => throw new InvalidOperationException($"unexpected plist element <{e.Name.LocalName}>"),
+    };
 }

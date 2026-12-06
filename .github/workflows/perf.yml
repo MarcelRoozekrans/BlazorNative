@@ -855,6 +855,8 @@ jobs:
           }
 
           fail=0
+          # The kit's logging profile, finding 22, must be a property list the phone can read.
+          plutil -lint scripts/ios-device/io.blazornative.debug-logging.mobileconfig || fail=1
           # Positive control: a resolved, team-prefixed group passes, so the reds below are not a broken script.
           plant "$ctl/ok.txt" '<string>ABCDE12345.io.blazornative.bnhost</string>'
           if scripts/ios-device/build.sh check-entitlements "$ctl/ok.txt"; then

@@ -27,6 +27,13 @@
                attached: in the CI dry run every simctl call hung once a long-lived
                `simctl launch --console-pty` had run, while ios-collect.ps1, which never attaches one,
                works on the same runners.
+  Debug logging. The marks are os_log records at the debug level, and the OS_ACTIVITY_DT_MODE mirror drops a
+  debug record unless debug is enabled for the io.blazornative subsystem; DT mode alone carries none of them
+  (finding 22). On a simulator the collector enables it before every launch with
+  `xcrun simctl spawn <d> log config --subsystem io.blazornative --mode level:debug`, bounded, and leaves it
+  on; a failure names that command. A phone has no `log config`: the kit's logging profile,
+  scripts/ios-device/io.blazornative.debug-logging.mobileconfig, enables it, and must be installed before
+  session 1. A q1 whose Verbose launch shows no mark at all names that cause for the transport.
   Both streams feed one buffer that holds only whole lines; Wait-ConsoleCapture polls it, and
   Stop-ConsoleCapture ends the capture and stops the app with Stop-App: on a device the capture first, on a
   simulator the app first, then the tails. A simctl or devicectl call that times out appends a filtered,
@@ -83,6 +90,11 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $script:PerfComponent = 'PerfProbe'
+# The shell's unified-log subsystem, BnLog.subsystem, and the kit's logging profile that enables Debug for it on
+# a phone. The marks are written at OSLogType.debug, which the OS_ACTIVITY_DT_MODE mirror drops unless debug is
+# enabled for this subsystem: finding 22.
+$script:LogSubsystem = 'io.blazornative'
+$script:LoggingProfile = 'scripts/ios-device/io.blazornative.debug-logging.mobileconfig'
 
 . (Join-Path $PSScriptRoot 'perf-common.ps1')
 
@@ -305,6 +317,27 @@ function Get-CaptureCommand {
     }
     else { throw "unknown transport '$Transport'" }
     return [pscustomobject]@{ File = 'xcrun'; Args = [string[]]$a; Env = $childEnv }
+}
+
+# The simulator's `log config` call that enables debug for the shell's subsystem, without --persist: the mode
+# lasts until the simulator shuts down. Finding 22: BnLog writes the BNPERF marks at OSLogType.debug, and the
+# OS_ACTIVITY_DT_MODE mirror to stderr drops a debug record unless debug is enabled for its subsystem. In
+# scratch run 47691341123 a Verbose launch printed no mark without this call and all four boot marks with it.
+function Get-DebugLoggingArgs {
+    param([string]$Device)
+    return [string[]]@('simctl', 'spawn', $Device, 'log', 'config', '--subsystem', $script:LogSubsystem, '--mode', 'level:debug')
+}
+
+# The likely cause when a Verbose capture holds no BNPERF mark at all: debug is not enabled for the subsystem,
+# so the console mirror dropped every mark. $null when any mark arrived; a partial set is another failure.
+function Get-NoMarksHint {
+    param([string]$Transport, [string]$Device, [string[]]$Lines)
+    if ((Get-MarkPoints @($Lines)).Count -gt 0) { return $null }
+    $why = "no BNPERF mark arrived at all at Verbose. The marks are debug-level os_log records, which the console mirror drops unless debug is enabled for $($script:LogSubsystem)."
+    if ($Transport -eq 'device') {
+        return "$why On a phone the likely cause is that the logging profile $($script:LoggingProfile) is not installed, or not yet in effect: install it as the kit's 'Before session 1' says, check it under Settings > General > VPN & Device Management, restart the phone, and run q1 again."
+    }
+    return "$why On a simulator the likely cause is the collector's log config step, xcrun $((Get-DebugLoggingArgs $Device) -join ' '), which ran before the launch but did not take effect; check it by hand with --status."
 }
 
 # The pid `simctl launch` prints as `<bundle>: <pid>`, or $null when no line has that form for the bundle.
@@ -728,13 +761,26 @@ function Start-ConsoleCapture {
     return [pscustomobject]@{ Process = $proc; Buffer = $buffer; Transport = $Transport; Device = $Device; Bundle = $Bundle }
 }
 
+# Enables debug for the shell's subsystem on the simulator, so the DT-mode mirror carries the BNPERF marks.
+# Bounded by the simulator's Query bound. The mode is left on afterwards, not restored: it covers only the
+# shell's own subsystem and lasts until the simulator shuts down, as the kit's profile stays on a phone for
+# the session. A failure throws naming the command, rather than leaving q1 to time out with no mark.
+function Enable-SimulatorDebugLogging {
+    param([string]$Device)
+    $a = Get-DebugLoggingArgs $Device
+    try { Invoke-Xcrun $a (Get-TransportBounds 'simulator').Query | Out-Null }
+    catch { throw "could not enable debug logging for $($script:LogSubsystem), which the BNPERF marks need: xcrun $($a -join ' ') failed: $($_.Exception.Message)" }
+}
+
 # The simulator's capture: the app's two streams go to two host files, and the launch itself is one bounded
-# simctl call that returns with the pid. Nothing stays attached to the simulator. simctl creates the files, and
+# simctl call that returns with the pid. Debug logging for the subsystem is enabled first, before every launch,
+# so a simulator that was restarted between runs still carries the marks. Nothing stays attached to the simulator. simctl creates the files, and
 # may replace a file already at the path, so none is created beforehand and the tails open them only once
 # the launch has returned, reading from the start; the tail also reopens a path whose length says it holds
 # another file, see BnConsoleBuffer.Replaced for what that misses.
 function Start-SimulatorCapture {
     param([string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
+    Enable-SimulatorDebugLogging $Device
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-sim-console-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
     $outFile = Join-Path $dir 'stdout.txt'
@@ -920,6 +966,8 @@ function Invoke-Q1 {
         catch { $failures.Add($_.Exception.Message); $verbose = Read-ConsoleCapture $cap }
         Write-RedactedLines (Join-Path $OutDir "q1-$SideName-verbose.txt") $verbose $script:Ctx
         foreach ($f in (Test-Q1Verbose $verbose)) { $failures.Add($f) }
+        $hint = Get-NoMarksHint $script:Transport $script:Device $verbose
+        if ($hint) { $failures.Add($hint) }
 
         if ($failures.Count -gt 0) {
             foreach ($l in (Get-Q1ViolationLines $failures.ToArray())) { [Console]::Error.WriteLine($l) }
