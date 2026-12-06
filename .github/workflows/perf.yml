@@ -69,7 +69,7 @@ on:
         default: ''
         type: string
       ios_device_kit:
-        description: Run only the iPhone device-kit legs (build-ios-device and its controls)
+        description: Run only validate, build-ios, build-ios-device with its controls, and the device-kit-dryrun simulator dry run
         default: false
         type: boolean
 
@@ -1000,6 +1000,7 @@ jobs:
           exit 0
 
       - name: Check that no file holds the simulator's name or UDID
+        # The screenshots are taken after this scan and are images, so they are not scanned.
         env:
           SIM_NAME: ${{ steps.sim.outputs.name }}
           SIM_UDID: ${{ steps.sim.outputs.udid }}
