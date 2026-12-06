@@ -1707,6 +1707,7 @@ public sealed class PerfCollectorTests
             function script:Invoke-Xcrun {
                 param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail)
                 $global:X.Add(($XcrunArgs -join ' '))
+                if ($XcrunArgs[1] -eq 'terminate' -and $global:TerminateHangs) { throw "xcrun $($XcrunArgs -join ' ') timed out after 15s" }
                 if ($XcrunArgs[1] -eq 'spawn') {
                     $global:Lists++
                     if ($global:Lists -le $global:RunningFor) { return , @("PID`tStatus`tLabel", "412`t0`tUIKitApplication:io.blazornative.bnhost[1a2b][rb-legacy]") }
@@ -1716,8 +1717,8 @@ public sealed class PerfCollectorTests
             }
             'stubbed'
             """;
-        static string StopCase(int runningFor, int grace) => string.Join("; ",
-            $"$global:X.Clear(); $global:Lists = 0; $global:RunningFor = {runningFor}",
+        static string StopCase(int runningFor, int grace, bool hangs = false) => string.Join("; ",
+            $"$global:X.Clear(); $global:Lists = 0; $global:RunningFor = {runningFor}; $global:TerminateHangs = ${hangs.ToString().ToLowerInvariant()}",
             $"$err = $null; try {{ Stop-App simulator S1 io.blazornative.bnhost {grace} }} catch {{ $err = $_.Exception.Message }}",
             "[pscustomobject]@{ Calls = $global:X.ToArray(); Error = $err }");
         const string BootStubs = """
@@ -1735,10 +1736,26 @@ public sealed class PerfCollectorTests
             $"$err = $null; try {{ Invoke-BootRun '{side}' 0 }} catch {{ $err = $_.Exception.Message }}",
             "[pscustomobject]@{ Written = $global:Written; Error = $err }");
 
+        // A capture whose process records its kill, so the order against Stop-App is seen.
+        static string CaptureOrder(string transport) => string.Join("\n",
+            "$global:Order = New-Object System.Collections.Generic.List[string]",
+            "function script:Stop-App { $global:Order.Add('stop-app') }",
+            "$proc = [pscustomobject]@{ HasExited = $false }",
+            "$proc | Add-Member -MemberType ScriptMethod -Name Kill -Value { param($tree) $global:Order.Add('kill-capture') }",
+            "$proc | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }",
+            $"Stop-ConsoleCapture ([pscustomobject]@{{ Process = $proc; Buffer = $null; Transport = '{transport}'; Device = 'D1'; Bundle = 'io.blazornative.bnhost' }})",
+            ",$global:Order.ToArray()");
+
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Invoke-Command", Block(Xcrun)),
             new Call("Invoke-Command", Block(StopCase(runningFor: 1, grace: 5))),
             new Call("Invoke-Command", Block(StopCase(runningFor: 1000, grace: 1))),
+            // 3-4, finding 18: a terminate that times out decides nothing; the job list afterwards does.
+            new Call("Invoke-Command", Block(StopCase(runningFor: 0, grace: 5, hangs: true))),
+            new Call("Invoke-Command", Block(StopCase(runningFor: 1000, grace: 1, hangs: true))),
+            // 5-6: the order of the stop and the capture's kill, per transport. These replace Stop-App.
+            new Call("Invoke-Command", Block(CaptureOrder("simulator"))),
+            new Call("Invoke-Command", Block(CaptureOrder("device"))),
             new Call("Invoke-Command", Block(BootStubs)),
             new Call("Invoke-Command", Block(BootCase("device", ""))),
             new Call("Invoke-Command", Block(BootCase("device", "412"))),
@@ -1749,12 +1766,23 @@ public sealed class PerfCollectorTests
         Assert.Equal(["simctl terminate S1 io.blazornative.bnhost", "simctl spawn S1 launchctl list", "simctl spawn S1 launchctl list"], Strings(r[1].GetProperty("Calls")));
         Assert.StartsWith("io.blazornative.bnhost still running after terminate: pids 412", r[2].GetProperty("Error").GetString());
 
-        Assert.StartsWith("pid matcher found no process for a running app", r[4].GetProperty("Error").GetString());
-        Assert.Equal(0, r[4].GetProperty("Written").GetInt32());
-        Assert.Equal(JsonValueKind.Null, r[5].GetProperty("Error").ValueKind);
-        Assert.Equal(1, r[5].GetProperty("Written").GetInt32());
+        // Finding 18: the terminate timed out and the app is gone: stopped. Still running: the throw says both.
+        Assert.Equal(JsonValueKind.Null, r[3].GetProperty("Error").ValueKind);
+        Assert.Equal(["simctl terminate S1 io.blazornative.bnhost", "simctl spawn S1 launchctl list"], Strings(r[3].GetProperty("Calls")));
+        string hung = r[4].GetProperty("Error").GetString()!;
+        Assert.StartsWith("io.blazornative.bnhost still running after terminate: pids 412", hung);
+        Assert.Contains("timed out after 15s", hung);
+        // On the simulator the app is terminated while simctl's console is still attached, then the capture is
+        // killed; on a device the capture goes first, as before.
+        Assert.Equal(["stop-app", "kill-capture"], Strings(r[5]));
+        Assert.Equal(["kill-capture", "stop-app"], Strings(r[6]));
+
+        Assert.StartsWith("pid matcher found no process for a running app", r[8].GetProperty("Error").GetString());
+        Assert.Equal(0, r[8].GetProperty("Written").GetInt32());
+        Assert.Equal(JsonValueKind.Null, r[9].GetProperty("Error").ValueKind);
+        Assert.Equal(1, r[9].GetProperty("Written").GetInt32());
         // The simulator has no device pid lookup to control.
-        Assert.Equal(JsonValueKind.Null, r[6].GetProperty("Error").ValueKind);
-        Assert.Equal(1, r[6].GetProperty("Written").GetInt32());
+        Assert.Equal(JsonValueKind.Null, r[10].GetProperty("Error").ValueKind);
+        Assert.Equal(1, r[10].GetProperty("Written").GetInt32());
     }
 }

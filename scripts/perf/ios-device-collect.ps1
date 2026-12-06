@@ -22,7 +22,8 @@
     simulator  xcrun simctl launch --console-pty --terminate-running-process <d> <bundle>, with the
                environment passed as SIMCTL_CHILD_ variables
   Both streams feed one buffer that holds only whole lines; Wait-ConsoleCapture polls it, and
-  Stop-ConsoleCapture kills the capture's process tree and then stops the app with Stop-App. Everything
+  Stop-ConsoleCapture kills the capture's process tree and stops the app with Stop-App: on a device the
+  capture first, on a simulator the app first. Everything
   after the captured console, the line split, the completion checks and the writes, is shared.
 
   The device side is unproven until session 1. Nothing here has run against a real iPhone: the shapes of
@@ -461,14 +462,17 @@ function Get-RunningAppPids {
 
 # Stops the bundle's app and confirms it is gone, on both transports. On a device --terminate-existing stops
 # only the bundle being launched, and the capture's kill does not reach the app, so each pid under the app's
-# container is terminated. On a simulator `simctl terminate` exits non-zero when nothing runs, so its exit
-# does not decide. Either way the running pids are then read again until none is left, for up to
-# $GraceSeconds. Throws when the app is still running. The device check reads as gone when the pid matcher
+# container is terminated. On a simulator `simctl terminate` exits non-zero when nothing runs, and one that
+# timed out may still have ended the app (the CI dry run saw it time out), so neither its exit nor its
+# timeout decides, as in ios-collect.ps1 and interleave.ps1. Either way the running pids are then read again
+# until none is left, for up to $GraceSeconds. Throws when the app is still running, with what terminate said. The device check reads as gone when the pid matcher
 # never matches, so Invoke-BootRun controls it with Assert-AppPidsFound on an app that is certainly running.
 function Stop-App {
     param([string]$Transport, [string]$Device, [string]$Bundle, [int]$GraceSeconds = 10)
+    $said = ''
     if ($Transport -eq 'simulator') {
-        Invoke-Xcrun @('simctl', 'terminate', $Device, $Bundle) 15 -AllowFail | Out-Null
+        try { Invoke-Xcrun @('simctl', 'terminate', $Device, $Bundle) 15 -AllowFail | Out-Null }
+        catch { $said = " (simctl terminate: $($_.Exception.Message))" }
     }
     else {
         foreach ($p in @(Get-RunningAppPids $Transport $Device $Bundle)) {
@@ -479,7 +483,7 @@ function Stop-App {
     while ($true) {
         $left = @(Get-RunningAppPids $Transport $Device $Bundle)
         if ($left.Count -eq 0) { return }
-        if ($clock.Elapsed.TotalSeconds -ge $GraceSeconds) { throw "$Bundle still running after terminate: pids $($left -join ', ')" }
+        if ($clock.Elapsed.TotalSeconds -ge $GraceSeconds) { throw "$Bundle still running after terminate: pids $($left -join ', ')$said" }
         Start-Sleep -Milliseconds 500
     }
 }
@@ -552,23 +556,34 @@ function Wait-ConsoleQuiet {
     return $false
 }
 
-# Kills the capture's process tree, lets the pumps drain what was written, then stops the app. It runs in a
-# finally, where its own throw would replace the error in flight, such as the click refusal that names the
-# rerun command. So a Stop-App failure is appended to $InFlight's message, and thrown alone only when
-# nothing else failed.
+# Ends a capture: kills its process tree, lets the pumps drain what was written, and stops the app. On a
+# device the capture is killed first: devicectl's console does not reach the app, which Stop-App ends by pid.
+# On a simulator the app is stopped first, while `simctl launch --console-pty` still holds its console: the
+# app then exits, the console closes on its own, and the kill only ends what is left. Killing the launcher
+# first leaves the app writing to a terminal nobody reads, which may be why `simctl terminate` timed out in
+# the CI dry run; that cause is unproven, so Stop-App also no longer fails on a terminate timeout alone.
+# It runs in a finally, where its own throw would replace the error in flight, such as the click refusal that
+# names the rerun command. So a Stop-App failure is appended to $InFlight's message, and thrown alone only
+# when nothing else failed.
 function Stop-ConsoleCapture {
     param([object]$Cap, [object]$InFlight = $null)
     if ($null -eq $Cap) { return }
+    $stopError = $null
+    $appFirst = $Cap.Transport -eq 'simulator'
+    if ($appFirst) {
+        try { Stop-App $Cap.Transport $Cap.Device $Cap.Bundle } catch { $stopError = $_ }
+    }
     if ($null -ne $Cap.Process) {
         try { if (-not $Cap.Process.HasExited) { $Cap.Process.Kill($true) } } catch { }
         try { [void]$Cap.Process.WaitForExit(10000) } catch { }
     }
     if ($null -ne $Cap.Buffer) { [void]$Cap.Buffer.WaitPumps(5000) }
-    try { Stop-App $Cap.Transport $Cap.Device $Cap.Bundle }
-    catch {
-        if ($null -eq $InFlight) { throw }
-        throw "$($InFlight.Exception.Message)`nand stopping the app afterwards failed: $($_.Exception.Message)"
+    if (-not $appFirst) {
+        try { Stop-App $Cap.Transport $Cap.Device $Cap.Bundle } catch { $stopError = $_ }
     }
+    if ($null -eq $stopError) { return }
+    if ($null -eq $InFlight) { throw $stopError }
+    throw "$($InFlight.Exception.Message)`nand stopping the app afterwards failed: $($stopError.Exception.Message)"
 }
 
 # ── Kinds ───────────────────────────────────────────────────────────────────
