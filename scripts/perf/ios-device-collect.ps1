@@ -19,11 +19,16 @@
   The transport seam. Start-ConsoleCapture launches the app with its console attached and returns at once:
     device     xcrun devicectl device process launch --device <d> --console --terminate-existing
                --environment-variables <json> <bundle>
-    simulator  xcrun simctl launch --console-pty --terminate-running-process <d> <bundle>, with the
-               environment passed as SIMCTL_CHILD_ variables
+    simulator  xcrun simctl launch --terminate-running-process --stdout=<file> --stderr=<file> <d> <bundle>,
+               with the environment passed as SIMCTL_CHILD_ variables. It returns once it prints
+               "<bundle>: <pid>", and the capture tails the two host files. No simctl client stays
+               attached: in the CI dry run every simctl call hung once a long-lived
+               `simctl launch --console-pty` had run, while ios-collect.ps1, which never attaches one,
+               works on the same runners.
   Both streams feed one buffer that holds only whole lines; Wait-ConsoleCapture polls it, and
-  Stop-ConsoleCapture kills the capture's process tree and stops the app with Stop-App: on a device the
-  capture first, on a simulator the app first. Everything
+  Stop-ConsoleCapture ends the capture and stops the app with Stop-App: on a device the capture first, on a
+  simulator the app first, then the tails. A simctl or devicectl call that times out appends a filtered,
+  bounded `ps` snapshot to its error, so the failure explains itself. Everything
   after the captured console, the line split, the completion checks and the writes, is shared.
 
   The device side is unproven until session 1. Nothing here has run against a real iPhone: the shapes of
@@ -278,9 +283,10 @@ function Get-DeviceLaunchEnv {
     return $envVars
 }
 
-# The command a capture runs: File, Args and Env, where an Env entry of $null is removed from the child.
+# The command a capture runs: File, Args and Env, where an Env entry of $null is removed from the child. The
+# simulator's launch writes the app's two streams to -StdoutFile and -StderrFile and returns.
 function Get-CaptureCommand {
-    param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
+    param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars, [string]$StdoutFile = '', [string]$StderrFile = '')
     $childEnv = [ordered]@{}
     if ($Transport -eq 'device') {
         $set = [ordered]@{}
@@ -291,10 +297,40 @@ function Get-CaptureCommand {
     }
     elseif ($Transport -eq 'simulator') {
         foreach ($k in $EnvVars.Keys) { $childEnv["SIMCTL_CHILD_$k"] = $EnvVars[$k] }
-        $a = @('simctl', 'launch', '--console-pty', '--terminate-running-process', $Device, $Bundle)
+        $a = @('simctl', 'launch', '--terminate-running-process', "--stdout=$StdoutFile", "--stderr=$StderrFile", $Device, $Bundle)
     }
     else { throw "unknown transport '$Transport'" }
     return [pscustomobject]@{ File = 'xcrun'; Args = [string[]]$a; Env = $childEnv }
+}
+
+# The pid `simctl launch` prints as `<bundle>: <pid>`, or $null when no line has that form for the bundle.
+function Get-SimctlLaunchPid {
+    param([string[]]$Lines, [string]$Bundle)
+    foreach ($l in @($Lines)) {
+        $m = [regex]::Match([string]$l, '^\s*' + [regex]::Escape($Bundle) + ':\s*(\d+)\s*$')
+        if ($m.Success) { return [int]$m.Groups[1].Value }
+    }
+    return $null
+}
+
+# The lines of a `ps -axo pid,ppid,stat,etime,command` listing that concern the capture: simctl, devicectl,
+# the app and CoreSimulator, at most $Max lines of at most 300 characters each.
+function Select-ToolProcessLines {
+    param([string[]]$Lines, [int]$Max = 40)
+    $picked = @(@($Lines) | Where-Object { $_ -match 'simctl|devicectl|BnHost|CoreSimulator' } | Select-Object -First $Max)
+    return , [string[]]@($picked | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) + '...' } else { $_ } })
+}
+
+# A diagnostic for a timed-out tool call: the matching processes at that moment. Bounded, and never throws.
+# The error it is appended to goes through Format-Redacted before it is printed.
+function Get-ToolProcessSnapshot {
+    try {
+        $r = Invoke-BoundedProcess 'ps' @('-axo', 'pid,ppid,stat,etime,command') 10
+        $lines = Select-ToolProcessLines @($r.Stdout -split "\r?\n")
+        if ($lines.Count -eq 0) { return 'processes at the timeout: none matching simctl, devicectl, BnHost or CoreSimulator' }
+        return "processes at the timeout:`n" + ($lines -join "`n")
+    }
+    catch { return "processes at the timeout: unavailable: $($_.Exception.Message)" }
 }
 
 # The device facts from a file of `key: value` lines, the form Format-DeviceFacts writes.
@@ -388,10 +424,30 @@ public sealed class BnConsoleBuffer
     private readonly StringBuilder _text = new StringBuilder();
     private long _lines;
     private readonly Task[] _pumps;
+    private volatile bool _stopping;
 
     public BnConsoleBuffer(TextReader stdout, TextReader stderr)
     {
         _pumps = new[] { Pump(stdout), Pump(stderr) };
+    }
+
+    // Tails two files that another process appends to, until Stop is called and each is read to its end.
+    public BnConsoleBuffer(string stdoutPath, string stderrPath)
+    {
+        _pumps = new[] { Tail(stdoutPath), Tail(stderrPath) };
+    }
+
+    public void Stop() { _stopping = true; }
+
+    private void Take(char[] buf, int n, StringBuilder line)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            line.Append(buf[i]);
+            if (buf[i] != '\n') continue;
+            lock (_gate) { _text.Append(line); _lines++; }
+            line.Clear();
+        }
     }
 
     private async Task Pump(TextReader reader)
@@ -401,14 +457,27 @@ public sealed class BnConsoleBuffer
         try
         {
             int n;
-            while ((n = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false)) > 0)
+            while ((n = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false)) > 0) Take(buf, n, line);
+        }
+        catch (Exception) { }
+    }
+
+    private async Task Tail(string path)
+    {
+        var buf = new char[4096];
+        var line = new StringBuilder();
+        try
+        {
+            using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(fs, new UTF8Encoding(false), false))
             {
-                for (int i = 0; i < n; i++)
+                while (true)
                 {
-                    line.Append(buf[i]);
-                    if (buf[i] != '\n') continue;
-                    lock (_gate) { _text.Append(line); _lines++; }
-                    line.Clear();
+                    bool last = _stopping;
+                    int n = await reader.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false);
+                    if (n > 0) { Take(buf, n, line); continue; }
+                    if (last) break;
+                    await Task.Delay(100).ConfigureAwait(false);
                 }
             }
         }
@@ -429,12 +498,24 @@ function New-ConsoleBuffer {
     return [BnConsoleBuffer]::new($Stdout, $Stderr)
 }
 
+# A buffer that tails the two files a simulator launch writes; Stop it, then WaitPumps, to read them to the end.
+function New-FileConsoleBuffer {
+    param([string]$StdoutPath, [string]$StderrPath)
+    if (-not ('BnConsoleBuffer' -as [type])) { Add-Type -TypeDefinition $script:ConsoleBufferSource -Language CSharp }
+    return [BnConsoleBuffer]::new([string]$StdoutPath, [string]$StderrPath)
+}
+
 # ── Transport functions: unproven on a device until session 1 ───────────────
 
-# One bounded xcrun call; throws on a non-zero exit unless -AllowFail. Returns the output lines.
+# One bounded xcrun call; throws on a non-zero exit unless -AllowFail. Returns the output lines. A timeout
+# throws with a snapshot of the simctl, devicectl, app and CoreSimulator processes appended.
 function Invoke-Xcrun {
-    param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail)
-    $r = Invoke-BoundedProcess 'xcrun' $XcrunArgs $TimeoutSeconds
+    param([string[]]$XcrunArgs, [int]$TimeoutSeconds = 30, [switch]$AllowFail, [hashtable]$EnvVars = @{})
+    try { $r = Invoke-BoundedProcess 'xcrun' $XcrunArgs $TimeoutSeconds $EnvVars }
+    catch {
+        if ($_.Exception.Message -notlike '*timed out after*') { throw }
+        throw "$($_.Exception.Message)`n$(Get-ToolProcessSnapshot)"
+    }
     $lines = @(($r.Stdout + "`n" + $r.Stderr) -split "\r?\n" | Where-Object { $_ -ne '' })
     if ($r.ExitCode -ne 0 -and -not $AllowFail) { throw "xcrun $($XcrunArgs -join ' ') failed with exit $($r.ExitCode)`n$($lines -join "`n")" }
     return , $lines
@@ -515,6 +596,7 @@ function Assert-AppPidsFound {
 # so the console cannot take the operator's answers to a prompt.
 function Start-ConsoleCapture {
     param([string]$Transport, [string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
+    if ($Transport -eq 'simulator') { return Start-SimulatorCapture $Device $Bundle $EnvVars }
     $cmd = Get-CaptureCommand $Transport $Device $Bundle $EnvVars
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $cmd.File
@@ -532,6 +614,32 @@ function Start-ConsoleCapture {
     return [pscustomobject]@{ Process = $proc; Buffer = $buffer; Transport = $Transport; Device = $Device; Bundle = $Bundle }
 }
 
+# The simulator's capture: the app's two streams go to two host files, tailed from before the launch, and the
+# launch itself is one bounded simctl call that returns with the pid. Nothing stays attached to the simulator.
+function Start-SimulatorCapture {
+    param([string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars)
+    $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-sim-console-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $outFile = Join-Path $dir 'stdout.txt'
+    $errFile = Join-Path $dir 'stderr.txt'
+    foreach ($f in $outFile, $errFile) { [System.IO.File]::WriteAllText($f, '') }
+    $buffer = New-FileConsoleBuffer $outFile $errFile
+    try {
+        $cmd = Get-CaptureCommand 'simulator' $Device $Bundle $EnvVars $outFile $errFile
+        $childEnv = @{}
+        foreach ($k in $cmd.Env.Keys) { $childEnv[$k] = $cmd.Env[$k] }
+        $said = Invoke-Xcrun $cmd.Args 60 -EnvVars $childEnv
+        if ($null -eq (Get-SimctlLaunchPid $said $Bundle)) { throw "simctl launch printed no pid for ${Bundle}:`n$($said -join "`n")" }
+    }
+    catch {
+        $buffer.Stop()
+        [void]$buffer.WaitPumps(2000)
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    return [pscustomobject]@{ Process = $null; Buffer = $buffer; Transport = 'simulator'; Device = $Device; Bundle = $Bundle; Dir = $dir }
+}
+
 # The capture's whole lines so far.
 function Read-ConsoleCapture {
     param([object]$Cap)
@@ -544,7 +652,7 @@ function Wait-ConsoleCapture {
     param([object]$Cap, [scriptblock]$Test, [string]$What, [int]$Seconds)
     return , (Wait-ForLines {
             param($budget)
-            $exited = $Cap.Process.HasExited
+            $exited = $null -ne $Cap.Process -and $Cap.Process.HasExited
             if ($exited) { [void]$Cap.Buffer.WaitPumps(2000) }
             $lines = Read-ConsoleCapture $Cap
             if ($exited -and -not (& $Test $lines)) {
@@ -569,12 +677,10 @@ function Wait-ConsoleQuiet {
     return $false
 }
 
-# Ends a capture: kills its process tree, lets the pumps drain what was written, and stops the app. On a
-# device the capture is killed first: devicectl's console does not reach the app, which Stop-App ends by pid.
-# On a simulator the app is stopped first, while `simctl launch --console-pty` still holds its console: the
-# app then exits, the console closes on its own, and the kill only ends what is left. Killing the launcher
-# first leaves the app writing to a terminal nobody reads, which may be why `simctl terminate` timed out in
-# the CI dry run; that cause is unproven, so Stop-App also no longer fails on a terminate timeout alone.
+# Ends a capture and stops the app. On a device the capture's process tree is killed first and its pumps
+# drain: devicectl's console does not reach the app, which Stop-App ends by pid. On a simulator the app is
+# stopped first, so its last lines reach the two files, and the tails are then read to their end and
+# stopped; there is no capture process. Stop-App does not fail on a terminate timeout alone.
 # It runs in a finally, where its own throw would replace the error in flight, such as the click refusal that
 # names the rerun command. So a Stop-App failure is appended to $InFlight's message, and thrown alone only
 # when nothing else failed.
@@ -590,7 +696,12 @@ function Stop-ConsoleCapture {
         try { if (-not $Cap.Process.HasExited) { $Cap.Process.Kill($true) } } catch { }
         try { [void]$Cap.Process.WaitForExit(10000) } catch { }
     }
-    if ($null -ne $Cap.Buffer) { [void]$Cap.Buffer.WaitPumps(5000) }
+    if ($null -ne $Cap.Buffer) {
+        if ($appFirst) { $Cap.Buffer.Stop() }
+        [void]$Cap.Buffer.WaitPumps(5000)
+    }
+    $dirProp = $Cap.PSObject.Properties['Dir']
+    if ($null -ne $dirProp -and $dirProp.Value) { Remove-Item -LiteralPath $dirProp.Value -Recurse -Force -ErrorAction SilentlyContinue }
     if (-not $appFirst) {
         try { Stop-App $Cap.Transport $Cap.Device $Cap.Bundle } catch { $stopError = $_ }
     }

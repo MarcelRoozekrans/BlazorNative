@@ -1374,8 +1374,8 @@ public sealed class PerfCollectorTests
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Invoke-Command", Block("Get-CaptureCommand device D1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true)")),
             new Call("Invoke-Command", Block("Get-CaptureCommand device D1 io.blazornative.bnhost (Get-DeviceLaunchEnv $false)")),
-            new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $true)")),
-            new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $false)")));
+            new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $true) OUT ERR")),
+            new Call("Invoke-Command", Block("Get-CaptureCommand simulator S1 io.blazornative.bnhost.v015 (Get-DeviceLaunchEnv $false) OUT ERR")));
 
         string[] DeviceArgs(JsonElement c) => Strings(c.GetProperty("Args"));
         Dictionary<string, string?> EnvJson(JsonElement c) =>
@@ -1389,7 +1389,9 @@ public sealed class PerfCollectorTests
         Assert.Equal(new Dictionary<string, string?> { ["OS_ACTIVITY_DT_MODE"] = "YES", ["BN_LAUNCH_COMPONENT"] = "PerfProbe", ["BN_LOG_LEVEL"] = "Verbose" }, EnvJson(r[0]));
         Assert.Equal(new Dictionary<string, string?> { ["OS_ACTIVITY_DT_MODE"] = "YES", ["BN_LAUNCH_COMPONENT"] = "PerfProbe" }, EnvJson(r[1]));
 
-        Assert.Equal(["simctl", "launch", "--console-pty", "--terminate-running-process", "S1", "io.blazornative.bnhost.v015"], DeviceArgs(r[2]));
+        // The simulator launch returns at once and writes the app's streams to two files: no simctl client
+        // stays attached, since every simctl call hung after a --console-pty capture in the CI dry run.
+        Assert.Equal(["simctl", "launch", "--terminate-running-process", "--stdout=OUT", "--stderr=ERR", "S1", "io.blazornative.bnhost.v015"], DeviceArgs(r[2]));
         Assert.Equal("Verbose", r[2].GetProperty("Env").GetProperty("SIMCTL_CHILD_BN_LOG_LEVEL").GetString());
         Assert.Equal("YES", r[2].GetProperty("Env").GetProperty("SIMCTL_CHILD_OS_ACTIVITY_DT_MODE").GetString());
         Assert.Equal("PerfProbe", r[2].GetProperty("Env").GetProperty("SIMCTL_CHILD_BN_LAUNCH_COMPONENT").GetString());
@@ -1837,5 +1839,90 @@ public sealed class PerfCollectorTests
             new Call("Get-CollectorExitCode", "click", ""));
 
         Assert.Equal([3, 3, 1, 1, 1, 1], r.Select(x => x.GetInt32()).ToArray());
+    }
+
+    // Finding 19: the simulator capture is one bounded `simctl launch` that prints "<bundle>: <pid>" and two
+    // host files the collector tails, each stream's lines whole and an unterminated tail dropped.
+    [Fact]
+    public async Task SimulatorCapture_ParsesTheLaunchPid_AndTailsBothFilesAsWholeLines()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "bn-sim-tail-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string outFile = Path.Combine(dir, "stdout.txt");
+        string errFile = Path.Combine(dir, "stderr.txt");
+        File.WriteAllText(outFile, "");
+        File.WriteAllText(errFile, "");
+        string tail = string.Join("\n",
+            $"$b = New-FileConsoleBuffer '{outFile}' '{errFile}'",
+            $"[System.IO.File]::AppendAllText('{outFile}', \"one`ntw\")",
+            $"[System.IO.File]::AppendAllText('{errFile}', \"err`n\")",
+            "Start-Sleep -Milliseconds 600",
+            "$mid = $b.Snapshot()",
+            $"[System.IO.File]::AppendAllText('{outFile}', \"o`nBNPERF dispatch.po\")",
+            "Start-Sleep -Milliseconds 600",
+            "$b.Stop()",
+            "if (-not $b.WaitPumps(5000)) { throw 'the tails did not stop' }",
+            "[pscustomobject]@{ Mid = $mid; Text = $b.Snapshot(); Lines = @(Get-ConsoleLines $b.Snapshot()) }");
+        try
+        {
+            JsonElement[] r = await RunAsync("ios-device",
+                new Call("Get-SimctlLaunchPid", Arr("Launching...", "io.blazornative.bnhost: 4242"), "io.blazornative.bnhost"),
+                new Call("Get-SimctlLaunchPid", Arr("io.blazornative.bnhost.v015: 77"), "io.blazornative.bnhost"),
+                new Call("Get-SimctlLaunchPid", Arr("io.blazornative.bnhost: pending"), "io.blazornative.bnhost"),
+                new Call("Invoke-Command", Block(tail)));
+
+            Assert.Equal(4242, r[0].GetInt32());
+            Assert.Equal(JsonValueKind.Null, r[1].ValueKind);
+            Assert.Equal(JsonValueKind.Null, r[2].ValueKind);
+            // While the app runs, what it wrote is read; the half line is not.
+            string mid = r[3].GetProperty("Mid").GetString()!;
+            Assert.Contains("one\n", mid);
+            Assert.Contains("err\n", mid);
+            Assert.DoesNotContain("tw", mid);
+            Assert.Equal(["err", "one", "two"], Strings(r[3].GetProperty("Lines")).Order(StringComparer.Ordinal).ToArray());
+            Assert.DoesNotContain("dispatch.po", r[3].GetProperty("Text").GetString());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // Finding 19: a tool call that times out says which simctl, devicectl, app and CoreSimulator processes
+    // were alive, bounded, so the next hang on CI explains itself. Other failures are left as they are.
+    [Fact]
+    public async Task XcrunTimeout_AppendsAFilteredProcessSnapshot()
+    {
+        string longLine = " 44     1 S    00:10 /Applications/BnHost.app/BnHost " + new string('x', 400);
+        string[] ps = ["  PID  PPID STAT ELAPSED COMMAND", "    1     0 Ss   01:00 /sbin/launchd",
+            "   42     1 S    00:10 xcrun simctl spawn S1 launchctl list", "   43     1 S    00:10 /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/bin/simctl", longLine];
+        string stub = string.Join("\n",
+            "function script:Invoke-BoundedProcess {",
+            "  param([string]$File, [string[]]$ArgumentList, [int]$TimeoutSeconds = 30, [hashtable]$EnvVars = @{})",
+            "  if ($File -eq 'ps') { if ($global:PsFails) { throw 'ps: not found' }; return [pscustomobject]@{ ExitCode = 0; Stdout = ($global:Ps -join \"`n\"); Stderr = '' } }",
+            "  if ($global:XcrunFails) { throw $global:XcrunFails }",
+            "  return [pscustomobject]@{ ExitCode = 0; Stdout = 'ok'; Stderr = '' }",
+            "}",
+            "'stubbed'");
+        string Case(string fail, bool psFails) =>
+            $"$global:XcrunFails = '{fail}'; $global:PsFails = ${psFails.ToString().ToLowerInvariant()}; try {{ Invoke-Xcrun @('simctl', 'spawn', 'S1', 'launchctl', 'list') 30; 'no error' }} catch {{ $_.Exception.Message }}";
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Select-ToolProcessLines", (object)ps),
+            new Call("Invoke-Command", Block("(Select-ToolProcessLines @(1..50 | ForEach-Object { \"$_ 1 S 00:01 simctl list\" })).Count")),
+            new Call("Invoke-Command", Block("$global:Ps = @('" + string.Join("', '", ps[..4]) + "')")),
+            new Call("Invoke-Command", Block(stub)),
+            new Call("Invoke-Command", Block(Case("xcrun simctl spawn S1 launchctl list timed out after 30s", psFails: false))),
+            new Call("Invoke-Command", Block(Case("xcrun simctl spawn S1 launchctl list timed out after 30s", psFails: true))),
+            new Call("Invoke-Command", Block(Case("cannot start xcrun", psFails: false))));
+
+        string[] picked = Strings(r[0]);
+        Assert.Equal(3, picked.Length);
+        Assert.Equal(ps[2], picked[0]);
+        Assert.Equal(ps[3], picked[1]);
+        Assert.Equal(303, picked[2].Length);
+        Assert.Equal(40, r[1].GetInt32());
+        Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s\nprocesses at the timeout:\n" + ps[2] + "\n" + ps[3], r[4].GetString());
+        Assert.Equal("xcrun simctl spawn S1 launchctl list timed out after 30s\nprocesses at the timeout: unavailable: ps: not found", r[5].GetString());
+        Assert.Equal("cannot start xcrun", r[6].GetString());
     }
 }

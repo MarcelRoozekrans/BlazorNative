@@ -214,7 +214,12 @@ line of at most 200 characters, so every entry stays one line. The parser ignore
 
 `scripts/perf/ios-device-collect.ps1` collects the same layout from a real iPhone, over
 `xcrun devicectl device process launch --console`, or from a simulator for a dry run with
-`-Transport simulator`. It needs pwsh 7, a Mac with Xcode 15 or later, and for the device transport an
+`-Transport simulator`. The simulator transport launches with `xcrun simctl launch
+--terminate-running-process --stdout=<file> --stderr=<file>`, which returns once it prints
+`<bundle>: <pid>`, and tails the two files. No simctl client stays attached: in the CI dry run every
+simctl call hung after a capture through `simctl launch --console-pty`. A `simctl` or `devicectl` call
+that times out appends the matching `ps` lines, for simctl, devicectl, the app and CoreSimulator, to its
+error. It needs pwsh 7, a Mac with Xcode 15 or later, and for the device transport an
 iPhone paired with the Mac that has the side's app installed under its own bundle id (see Side and app
 id). Its `-Sdk`, `-Commit`, run numbering and `-Force` rules are the other collectors', and `-Side v015`
 needs a bundle id ending in `.v015`. Every `xcrun` call has a deadline.
