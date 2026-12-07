@@ -31,13 +31,13 @@
                attached: in the CI dry run every simctl call hung once a long-lived
                `simctl launch --console-pty` had run, while ios-collect.ps1, which never attaches one,
                works on the same runners.
-  Debug logging. The marks are os_log records at the debug level, and the OS_ACTIVITY_DT_MODE mirror drops a
-  debug record unless debug is enabled for the io.blazornative subsystem; DT mode alone carries none of them
-  (finding 22). On a simulator the collector enables it before every launch with
-  `xcrun simctl spawn <d> log config --subsystem io.blazornative --mode level:debug`, bounded, and leaves it
-  on; a failure names that command. A phone has no `log config`: the kit's logging profile,
-  scripts/ios-device/io.blazornative.debug-logging.mobileconfig, enables it, and must be installed before
-  session 1. A q1 whose Verbose launch shows no mark at all names that cause for the transport.
+  The marks' route. Under OS_ACTIVITY_DT_MODE the shell's BnPerfMark writes each mark straight to fd 2, one
+  `BNPERF ...` line per write, and no os_log record (finding 24, the owner's ruling of 2026-12-07). The os_log
+  copy could not be the route: it is a debug-level record, which the DT-mode mirror drops unless debug is
+  enabled for the io.blazornative subsystem (finding 22), and a phone has no way to enable it; the logging
+  profile tried first is macOS only. Both sides carry the write: HEAD from phase 19.7, v0.15.0 from the
+  backport's third commit. The .NET marks and lines were fd-2 text already. So the collector sets nothing up
+  on the target. A q1 whose Verbose launch shows no mark at all names the likely cause.
   Both streams feed one buffer that holds only whole lines; Wait-ConsoleCapture polls it, and
   Stop-ConsoleCapture ends the capture and stops the app with Stop-App: on a device the capture first, on a
   simulator the app first, then the tails. A simctl or devicectl call that times out appends a filtered,
@@ -47,8 +47,8 @@
 
   The device side is unproven until session 1. Nothing here has run against a real iPhone: the shapes of
   the JSON that `devicectl device info details`, `info apps` and `info processes` write are taken from
-  Xcode's devicectl help, and the console's mirror line format from the os_log mirror that
-  OS_ACTIVITY_DT_MODE turns on. Session 1 is their first run, and the kit says so.
+  Xcode's devicectl help, and that `devicectl --console` carries the app's fd 2 from what was measured on an
+  iPhone in September 2026, before the pump stood aside. Session 1 is their first run, and the kit says so.
 
   Kinds:
     boot   launch PerfProbe at Verbose, wait 60 s, 180 s on a simulator, for exactly one boot.start then one
@@ -59,8 +59,9 @@
            -Clicks of each dispatch point (Complete-ClickCapture); a surplus or missing mark refuses the
            block with the rerun command. Nothing is truncated or paired.
     q1     a default-level launch (no BN_LOG_LEVEL at all), -Q1Clicks taps (0 skips the prompt), a 20 s
-           quiet window, then Test-Q1DefaultConsole and a control that the app was running; then a
-           Verbose launch that must show boot.start, boot.content, frame.recv and frame.applied.
+           quiet window, then Test-Q1DefaultConsole and two controls, that the app was running and that the
+           console held at least one line; then a Verbose launch that must show boot.start, boot.content,
+           frame.recv and frame.applied.
 
   Redaction. Before anything is written the collector reads the target's name and UDID: from
   `devicectl device info details` on a device, from `simctl list devices --json` on a simulator. On a
@@ -94,11 +95,6 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $script:PerfComponent = 'PerfProbe'
-# The shell's unified-log subsystem, BnLog.subsystem, and the kit's logging profile that enables Debug for it on
-# a phone. The marks are written at OSLogType.debug, which the OS_ACTIVITY_DT_MODE mirror drops unless debug is
-# enabled for this subsystem: finding 22.
-$script:LogSubsystem = 'io.blazornative'
-$script:LoggingProfile = 'scripts/ios-device/io.blazornative.debug-logging.mobileconfig'
 
 . (Join-Path $PSScriptRoot 'perf-common.ps1')
 
@@ -323,25 +319,22 @@ function Get-CaptureCommand {
     return [pscustomobject]@{ File = 'xcrun'; Args = [string[]]$a; Env = $childEnv }
 }
 
-# The simulator's `log config` call that enables debug for the shell's subsystem, without --persist: the mode
-# lasts until the simulator shuts down. Finding 22: BnLog writes the BNPERF marks at OSLogType.debug, and the
-# OS_ACTIVITY_DT_MODE mirror to stderr drops a debug record unless debug is enabled for its subsystem. In
-# scratch run 47691341123 a Verbose launch printed no mark without this call and all four boot marks with it.
-function Get-DebugLoggingArgs {
-    param([string]$Device)
-    return [string[]]@('simctl', 'spawn', $Device, 'log', 'config', '--subsystem', $script:LogSubsystem, '--mode', 'level:debug')
-}
-
-# The likely cause when a Verbose capture holds no BNPERF mark at all: debug is not enabled for the subsystem,
-# so the console mirror dropped every mark. $null when any mark arrived; a partial set is another failure.
+# The likely cause when a Verbose capture holds no BNPERF mark at all; $null when any mark arrived, since a
+# partial set is Test-Q1Verbose's to report. Under OS_ACTIVITY_DT_MODE the shell writes its marks straight to
+# fd 2, finding 24, and .NET writes its Debug and Verbose lines there too. So when those .NET lines arrived, the
+# level and the console both work, and the likely cause is an app built before the shell's fd-2 mark write;
+# when they did not, the likely cause is the launch environment, which did not reach the app.
 function Get-NoMarksHint {
-    param([string]$Transport, [string]$Device, [string[]]$Lines)
+    param([string]$Transport, [string[]]$Lines)
     if ((Get-MarkPoints @($Lines)).Count -gt 0) { return $null }
-    $why = "no BNPERF mark arrived at all at Verbose. The marks are debug-level os_log records, which the console mirror drops unless debug is enabled for $($script:LogSubsystem)."
-    if ($Transport -eq 'device') {
-        return "$why On a phone the likely cause is that the logging profile $($script:LoggingProfile) is not installed, or not yet in effect: install it as the kit's 'Before session 1' says, check it under Settings > General > VPN & Device Management, restart the phone, and run q1 again."
+    $why = 'no BNPERF mark arrived at all at Verbose. Under OS_ACTIVITY_DT_MODE the shell writes each mark straight to fd 2, which the console carries.'
+    $dotnet = @(@($Lines) | Where-Object { $_.Contains('[BN|D|') -or $_.Contains('[BN|V|') }).Count -gt 0
+    if ($dotnet) {
+        $rebuild = $(if ($Transport -eq 'device') { 'with scripts/ios-device/build.sh, then run q1 again' } else { 'and run the dry run again' })
+        return "$why The app's .NET Debug or Verbose lines did arrive, so the level and the console work: the likely cause is an app built before the shell wrote its marks to fd 2. Rebuild the side, HEAD from phase 19.7 on and v015 from perf/v0.15.0-marks with its third 19.7 commit, $rebuild."
     }
-    return "$why On a simulator the likely cause is the collector's log config step, xcrun $((Get-DebugLoggingArgs $Device) -join ' '), which ran before the launch but did not take effect; check it by hand with --status."
+    $how = $(if ($Transport -eq 'device') { "devicectl's --environment-variables" } else { 'the SIMCTL_CHILD_ variables of simctl launch' })
+    return "$why No .NET Debug or Verbose line arrived either, so the likely cause is the launch environment: OS_ACTIVITY_DT_MODE=YES and BN_LOG_LEVEL=Verbose did not reach the app through $how."
 }
 
 # The pid `simctl launch` prints as `<bundle>: <pid>`, or $null when no line has that form for the bundle.
@@ -706,9 +699,13 @@ function Get-RunningAppPids {
 # timed out may still have ended the app (the CI dry run saw it time out), so neither its exit nor its
 # timeout decides, as in ios-collect.ps1 and interleave.ps1. Either way the running pids are then read again
 # until none is left, for up to $GraceSeconds, by default the transport's StopGrace. Throws when the app is
-# still running, with what terminate said. The terminate calls take the transport's Terminate bound. The
-# device check reads as gone when the pid matcher never matches, so Invoke-BootRun controls it with
-# Assert-AppPidsFound on an app that is certainly running.
+# still running, with what terminate said, or when the last poll failed, with what it said. The terminate calls
+# take the transport's Terminate bound. As in Wait-ConsoleCapture, a poll that fails or times out is unknown,
+# not a failure of the stop, and takes no process snapshot, whose own 10 s would carry the wait past its
+# grace; on a simulator each poll is bounded by the grace left, at most the Query bound, at least 1 s. A
+# device's poll keeps its devicectl queries' own Query bound: its StopGrace, 10 s, is shorter than one query,
+# and the device is unproven until session 1. The device check reads as gone when the pid matcher never
+# matches, so Invoke-BootRun controls it with Assert-AppPidsFound on an app that is certainly running.
 function Stop-App {
     param([string]$Transport, [string]$Device, [string]$Bundle, [int]$GraceSeconds = (Get-TransportBounds $Transport).StopGrace)
     $said = ''
@@ -724,9 +721,16 @@ function Stop-App {
     }
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        $left = @(Get-RunningAppPids $Transport $Device $Bundle)
-        if ($left.Count -eq 0) { return }
-        if ($clock.Elapsed.TotalSeconds -ge $GraceSeconds) { throw "$Bundle still running after terminate: pids $($left -join ', ')$said" }
+        $pollBound = [int][math]::Max(1, [math]::Ceiling([math]::Min($bounds.Query, $GraceSeconds - $clock.Elapsed.TotalSeconds)))
+        $left = $null
+        $pollError = ''
+        try { $left = @(Get-RunningAppPids $Transport $Device $Bundle $pollBound -NoSnapshot) }
+        catch { $pollError = $_.Exception.Message }
+        if ($null -ne $left -and $left.Count -eq 0) { return }
+        if ($clock.Elapsed.TotalSeconds -ge $GraceSeconds) {
+            if ($null -eq $left) { throw "$Bundle not confirmed stopped within $GraceSeconds s of terminate: the last poll failed: $pollError$said" }
+            throw "$Bundle still running after terminate: pids $($left -join ', ')$said"
+        }
         Start-Sleep -Milliseconds 500
     }
 }
@@ -774,21 +778,10 @@ function Start-ConsoleCapture {
     return [pscustomobject]@{ Process = $proc; Buffer = $buffer; Transport = $Transport; Device = $Device; Bundle = $Bundle }
 }
 
-# Enables debug for the shell's subsystem on the simulator, so the DT-mode mirror carries the BNPERF marks.
-# Bounded by the simulator's Query bound. The mode is left on afterwards, not restored: it covers only the
-# shell's own subsystem and lasts until the simulator shuts down, as the kit's profile stays on a phone for
-# the session. A failure throws naming the command, rather than leaving q1 to time out with no mark.
-function Enable-SimulatorDebugLogging {
-    param([string]$Device)
-    $a = Get-DebugLoggingArgs $Device
-    try { Invoke-Xcrun $a (Get-TransportBounds 'simulator').Query | Out-Null }
-    catch { throw "could not enable debug logging for $($script:LogSubsystem), which the BNPERF marks need: xcrun $($a -join ' ') failed: $($_.Exception.Message)" }
-}
-
 # The simulator's capture: the app's two streams go to two host files, and the launch itself is one bounded
-# simctl call that returns with the pid. Debug logging for the subsystem is enabled first, before every launch,
-# so a simulator that was restarted between runs still carries the marks. Nothing stays attached to the
-# simulator. The files go in $Root/.bn-sim-console-<guid>, $Root being the run's -Out folder, and the stop
+# simctl call that returns with the pid. Nothing stays attached to the simulator, and nothing is set up on it
+# first: the marks reach the --stderr file because the shell writes them to fd 2 under OS_ACTIVITY_DT_MODE,
+# finding 24. The files go in $Root/.bn-sim-console-<guid>, $Root being the run's -Out folder, and the stop
 # removes that folder. Finding 23: under GetTempPath(), which on macOS is the host's per-user
 # /var/folders/.../T, simctl launch returned a pid and created neither file, so every capture read nothing; the
 # same launch under the runner's work folder wrote 26 KB with the marks. A dot-folder, so an upload or a scan
@@ -799,7 +792,6 @@ function Enable-SimulatorDebugLogging {
 function Start-SimulatorCapture {
     param([string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars, [string]$Root)
     if (-not $Root) { throw 'the simulator capture needs the run''s -Out folder for its files' }
-    Enable-SimulatorDebugLogging $Device
     $dir = Join-Path $Root ('.bn-sim-console-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
     $outFile = Join-Path $dir 'stdout.txt'
@@ -823,7 +815,9 @@ function Start-SimulatorCapture {
 # Waits, for up to $Seconds, until a simulator launch has created its --stdout or --stderr file; throws when
 # neither exists by then. Finding 23: a launch into a folder the simulated app cannot write still returns its
 # pid, and the tails then wait on two missing files and read nothing, so q1's default launch looks quiet and its
-# Verbose launch times out with no mark. This names the cause in one run instead.
+# Verbose launch times out with no mark. This names the cause in one run instead. The message names the
+# folder by its leaf, .bn-sim-console-<guid>, inside the run's -Out folder: the full path would carry the
+# host's user and work folders into a CI log or a bundle.
 function Wait-SimulatorCaptureFiles {
     param([object]$Cap, [int]$Seconds)
     $names = @('stdout.txt', 'stderr.txt')
@@ -831,7 +825,7 @@ function Wait-SimulatorCaptureFiles {
     while ($true) {
         foreach ($n in $names) { if (Test-Path -LiteralPath (Join-Path $Cap.Dir $n)) { return } }
         if ($clock.Elapsed.TotalSeconds -ge $Seconds) {
-            throw "simctl wrote no --stdout/--stderr file under $($Cap.Dir) within $Seconds s of a launch that printed pid $($Cap.AppPid): the simulated app could not create them there, so the capture would read nothing"
+            throw "simctl wrote no --stdout/--stderr file under $(Split-Path -Leaf $Cap.Dir) in the run's -Out folder within $Seconds s of a launch that printed pid $($Cap.AppPid): the simulated app could not create them there, so the capture would read nothing"
         }
         Start-Sleep -Milliseconds 250
     }
@@ -992,6 +986,10 @@ function Invoke-Q1 {
         $default = Read-ConsoleCapture $cap
         Write-RedactedLines (Join-Path $OutDir "q1-$SideName-default.txt") $default $script:Ctx
         if ($running.Count -eq 0) { $failures.Add("control failed: $($script:Bundle) was not running at the end of the default launch") }
+        # The second control: the default console read something, so its quietness is a measurement and not an
+        # empty capture. The OS writes at least one UIKit line to the console at launch: the simulator dry run
+        # 47708968365 had it on both sides, and the September iPhone run saw it arrive over devicectl --console.
+        if (@($default).Count -eq 0) { $failures.Add("control failed: the default launch's console held no line at all, so its quietness proves nothing: the capture read nothing") }
         foreach ($f in (Test-Q1DefaultConsole $default)) { $failures.Add($f) }
         Stop-ConsoleCapture $cap
         $cap = $null
@@ -1002,7 +1000,7 @@ function Invoke-Q1 {
         catch { $failures.Add($_.Exception.Message); $verbose = Read-ConsoleCapture $cap }
         Write-RedactedLines (Join-Path $OutDir "q1-$SideName-verbose.txt") $verbose $script:Ctx
         foreach ($f in (Test-Q1Verbose $verbose)) { $failures.Add($f) }
-        $hint = Get-NoMarksHint $script:Transport $script:Device $verbose
+        $hint = Get-NoMarksHint $script:Transport $verbose
         if ($hint) { $failures.Add($hint) }
 
         if ($failures.Count -gt 0) {
