@@ -4,7 +4,7 @@
 #
 #   build-test (windows-latest) — the local verification procedure verbatim
 #   (setup.ps1 §1–7 documents the toolchain pins):
-#     build (analyzers ride it) → .NET tests (3394 passed / 0 skipped) →
+#     build (analyzers ride it) → .NET tests (3410 passed / 0 skipped) →
 #     three NativeAOT publishes of samples/BlazorNative.SampleApp — the
 #     publish head since Phase 8.0: the app owns PublishAot, the exports stay
 #     in Runtime via UnmanagedEntryPointsAssembly, and the artifact is
@@ -2514,7 +2514,8 @@ jobs:
       # 3386 -> 3392 (19.7 finding 22, +3 facts on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 60 -> 63 each. PerfCollectorTests +3: the simulator capture enables debug logging for io.blazornative before each launch and names the call when it fails, a q1 with no mark at all names the likely cause per transport, and the kit's logging profile enables Debug for the shell's subsystem.
       # 3392 -> 3394 (19.7 finding 23, +1 fact on each of two target frameworks, 2026-12-06): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 63 -> 64 each. PerfCollectorTests +1: a simulator launch whose --stdout and --stderr files are both still missing after the Files bound fails naming the folder, and each kind puts the capture folder in the run's -Out folder.
       # 3394 -> 3394 (19.7 round 9, net 0, 2026-12-07): measured with dotnet test of tests/BlazorNative.Runtime.Tests filtered to PerfCollectorTests on net10.0 and net11.0, 64 -> 64 each. PerfCollectorTests drops the log config fact and the logging profile fact, the shell now writing its marks to fd 2, and gains a q1 control that the default console held a line and a pin that the stop reads a failed poll as unknown and bounds it by the grace left.
-      - name: .NET tests (assert 3394 passed / 0 skipped)
+      # 3394 -> 3410 (19.7 round 12, +8 facts on each of two target frameworks, 2026-12-07): measured with dotnet test of the whole tests/BlazorNative.Runtime.Tests project, 1513 -> 1521 on net10.0 and on net11.0, PerfCollectorTests 64 -> 72. PerfCollectorTests +8: a click block is refused when a click lacks the frame PerfReport pairs with it, q1's quiet window is enforced, a redaction that changes a mark is refused, a run log appears only after the stop, a simulator capture removes the folders a killed run left, -Resume refuses another build's runs, and q1 stays in the resume command when its setup failed.
+      - name: .NET tests (assert 3410 passed / 0 skipped)
         run: |
           $log = Join-Path $env:RUNNER_TEMP "dotnet-test.log"
           dotnet test BlazorNative.sln -c Release --no-build --nologo -v minimal --collect "XPlat Code Coverage" --settings coverage.runsettings --results-directory TestResults 2>&1 | Tee-Object -FilePath $log
@@ -2532,8 +2533,8 @@ jobs:
           $passed  = ($results | ForEach-Object { [int]$_.Groups[2].Value } | Measure-Object -Sum).Sum
           $skipped = ($results | ForEach-Object { [int]$_.Groups[3].Value } | Measure-Object -Sum).Sum
           Write-Host "dotnet test totals across $($results.Count) projects: passed=$passed skipped=$skipped failed=$failed"
-          if ($failed -ne 0 -or $passed -ne 3394 -or $skipped -ne 0) {
-            throw ".NET test baseline drift: expected 3394 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
+          if ($failed -ne 0 -or $passed -ne 3410 -or $skipped -ne 0) {
+            throw ".NET test baseline drift: expected 3410 passed / 0 skipped / 0 failed, got $passed passed / $skipped skipped / $failed failed. Baseline changes must be deliberate — update ci.yml alongside the change."
           }
 
       # The coverage job below gates these reports and uploads them to Codecov. It

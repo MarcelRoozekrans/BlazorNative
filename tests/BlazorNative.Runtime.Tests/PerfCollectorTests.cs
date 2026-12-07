@@ -2040,7 +2040,7 @@ public sealed class PerfCollectorTests
             $root = '__ROOT__'
             New-Item -ItemType Directory -Path $root | Out-Null
             try {
-                $tmp = [System.IO.Path]::GetTempPath()
+                # No temp-folder check here: -Out is under the test's output folder, which is under /tmp when the checkout is.
                 $env:BN_PERF_XCRUN = ConvertTo-Json -Compress -InputObject @('pwsh', '-NoProfile', '-File', $fake)
                 $env:SIMCTL_CHILD_BN_LOG_LEVEL = 'Verbose'
                 $cap = Start-ConsoleCapture simulator S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $false) $root
@@ -2066,7 +2066,7 @@ public sealed class PerfCollectorTests
                 $left = @(Get-ChildItem -LiteralPath $root -Force -Directory -Filter '.bn-sim-console-*').Count
                 [pscustomobject]@{
                     Log = @(Get-Content -LiteralPath $log -Encoding utf8); Lines = $lines; AppPid = $cap.AppPid; DirGone = -not (Test-Path -LiteralPath $capDir); Ended = $ended; Error = $err; Leftover = $left; ColonPath = $capDir.Contains(':')
-                    Parent = [System.IO.Path]::GetDirectoryName($capDir); Leaf = [System.IO.Path]::GetFileName($capDir); Root = $root; UnderTemp = $capDir.StartsWith($tmp, [System.StringComparison]::Ordinal)
+                    Parent = [System.IO.Path]::GetDirectoryName($capDir); Leaf = [System.IO.Path]::GetFileName($capDir); Root = $root
                     NoRoot = $noRoot; Missing = $missing; MissingCalls = @(Get-Content -LiteralPath $log -Encoding utf8 | Select-Object -Skip $calls) }
             }
             finally { $env:BN_PERF_XCRUN = $null; $env:FAKE_NOPID = $null; $env:FAKE_NOFILE = $null; $env:SIMCTL_CHILD_BN_LOG_LEVEL = $null; Remove-Item -LiteralPath $dir -Recurse -Force }
@@ -2083,7 +2083,7 @@ public sealed class PerfCollectorTests
         finally { if (Directory.Exists(outRoot)) Directory.Delete(outRoot, true); }
 
         // Round 8, finding 23: the capture's folder is a dot-folder of the run's -Out folder, not the temp folder.
-        Assert.False(r[0].GetProperty("UnderTemp").GetBoolean(), "the simulator capture's folder must not be under GetTempPath()");
+        // Round 12: the parent check below is the whole check; a capture made under GetTempPath() fails it wherever the checkout is.
         Assert.Equal(r[0].GetProperty("Root").GetString(), r[0].GetProperty("Parent").GetString());
         Assert.Matches("^\\.bn-sim-console-[0-9a-f]{32}$", r[0].GetProperty("Leaf").GetString());
         Assert.Equal("the simulator capture needs the run's -Out folder for its files", r[0].GetProperty("NoRoot").GetString());
@@ -2583,5 +2583,358 @@ public sealed class PerfCollectorTests
         // The Files bound: 30 s on a simulator, none on a device.
         Assert.Equal(30, r[2].GetProperty("Files").GetInt32());
         Assert.Equal(JsonValueKind.Null, r[3].GetProperty("Files").ValueKind);
+    }
+
+    // ── Round 12: CodeRabbit's review of a029c24c ───────────────────────────────
+
+    // PerfReport pairs each click with one frame.recv after its dispatch.handler and before the next click's
+    // dispatch.post, and a frame.applied in [recv.t, next post.t); a click without them is a dropped sample. Its 5%
+    // limit is over a side's measured clicks, 30 in session 2, so two drops anywhere in a side fail the report after
+    // the session. So Complete-ClickCapture refuses a block in which any click would drop, naming the click, with
+    // the rerun command that makes it exit 3 and interleave ask for the block again. Each planted gap is one of
+    // PerfReport's drop reasons in Pairing.PairClicks; the last two pin the windows' lower bounds.
+    [Fact]
+    public async Task ClickFrames_RefuseAClickPerfReportWouldDrop_AndAcceptEveryPairedFrame()
+    {
+        string[] lines = CaptureLines();
+        string Without(params string[] marks) => TempCapture(lines.Where(l => !marks.Any(m => l.Contains(m, StringComparison.Ordinal))));
+        string Retimed(string mark, string from, string to) => TempCapture(lines.Select(l => l.Contains(mark, StringComparison.Ordinal) ? l.Replace(from, to, StringComparison.Ordinal) : l));
+        string[] files =
+        [
+            Without("BNPERF frame.recv seq=11 "),
+            Without("BNPERF frame.applied seq=3 "),
+            Without("BNPERF frame.recv seq=6 "),
+            // Click 2's applied and click 3's recv both gone: click 3's applied comes after click 3's post, so it is not click 2's.
+            Without("BNPERF frame.applied seq=3 ", "BNPERF frame.recv seq=4 "),
+            // A second frame.recv in click 3's window.
+            TempCapture(lines.SelectMany(l => l.Contains("BNPERF frame.applied seq=4 ", StringComparison.Ordinal)
+                ? new[] { l, "BnHost[412:9a3] [io.blazornative:Perf] BNPERF frame.recv seq=40 t=9600000000" } : [l])),
+            // The last handler carries another id, so click 10 has no handler of its own id.
+            TempCapture(lines.Select(l => l.Contains("BNPERF dispatch.handler seq=10 ", StringComparison.Ordinal) ? l.Replace("id=3", "id=4", StringComparison.Ordinal) : l)),
+            // Click 4's frame.recv stamped after its post but before its handler.
+            Retimed("BNPERF frame.recv seq=5 ", "t=11001500000", "t=11000500000"),
+            // Click 5's frame.applied stamped after its handler but before its frame.recv.
+            Retimed("BNPERF frame.applied seq=6 ", "t=12502100000", "t=12501000000"),
+        ];
+        try
+        {
+            (JsonElement Value, string? Error)[] r = await RunCatchingAsync("ios-device",
+                [OnCapture(ClickCapture, "Complete-ClickCapture", "10 4"), .. files.Select(f => OnCapture(f, "Complete-ClickCapture", "10 4"))]);
+
+            Assert.Null(r[0].Error);
+            Assert.Equal(lines.Where(l => l.Length > 0).ToArray(), Strings(r[0].Value));
+            string[] gaps =
+            [
+                "click 10: no frame.recv after its dispatch.handler and before the next click",
+                "click 2: no frame.applied for its frame.recv",
+                "click 5: no frame.recv after its dispatch.handler and before the next click",
+                "click 2: no frame.applied for its frame.recv",
+                "click 3: 2 frame.recv marks after its dispatch.handler and before the next click",
+                "click 10: no dispatch.handler with its id",
+                "click 4: no frame.recv after its dispatch.handler and before the next click",
+                "click 5: no frame.applied for its frame.recv",
+            ];
+            for (int i = 0; i < gaps.Length; i++)
+                Assert.True($"click capture: {gaps[i]}, so PerfReport would drop its sample; rerun this block with -Run 4 -Force" == r[i + 1].Error, $"case {i}: {r[i + 1].Error}");
+        }
+        finally
+        {
+            foreach (string f in files) File.Delete(f);
+        }
+    }
+
+    // q1's default-level quietness is the measurement, so a console that never goes quiet for 20 s within 60 s is a
+    // violation: it was read before it settled. The click block's quiet window is a drain, and its expiry is not
+    // a failure: DeviceRuns_PublishTheLogOnlyAfterTheStop_AndLeaveNoneWhenTheStopFails runs its clicks with an
+    // expired wait.
+    [Fact]
+    public async Task Q1DefaultQuiet_IsEnforced_AndANeverQuietConsoleIsAViolation()
+    {
+        static string Q1Run(bool quiet) => $$"""
+            $script:Transport = 'simulator'; $script:Device = 'S1'; $script:Bundle = 'io.blazornative.bnhost'; $script:Q1Clicks = 0; $script:Ctx = $null
+            function script:Stop-App { }
+            function script:Start-ConsoleCapture { [pscustomobject]@{ Process = $null; Buffer = $null; Transport = 'simulator'; Device = 'S1'; Bundle = 'io.blazornative.bnhost' } }
+            function script:Wait-ConsoleQuiet { param($Cap, $QuietSeconds, $MaxSeconds) $global:QuietArgs = "$QuietSeconds $MaxSeconds"; ${{quiet.ToString().ToLowerInvariant()}} }
+            function script:Get-RunningAppPids { 412 }
+            function script:Read-ConsoleCapture { , [string[]]@('2026-12-07 05:56:28.779689+0000 BnHost[5017:19983] [UIKit App Config] a line') }
+            function script:Wait-ConsoleCapture { , [string[]]@('BNPERF boot.start seq=1 t=1', 'BNPERF frame.recv seq=1 t=2', 'BNPERF frame.applied seq=1 t=3', 'BNPERF boot.content seq=1 t=4') }
+            function script:Write-RedactedLines { }
+            function script:Stop-ConsoleCapture { }
+            $old = [Console]::Error
+            $sw = New-Object System.IO.StringWriter
+            [Console]::SetError($sw)
+            try { try { Invoke-Q1 'OUT' 'head' 6>$null; $err = 'no error' } catch { $err = $_.Exception.Message } }
+            finally { [Console]::SetError($old) }
+            [pscustomobject]@{ Stderr = @($sw.ToString() -split '\r?\n' | Where-Object { $_ -ne '' }); Error = $err; Quiet = $global:QuietArgs }
+            """;
+        JsonElement[] r = await RunAsync("ios-device",
+            new Call("Invoke-Command", Block(Q1Run(quiet: false))),
+            new Call("Invoke-Command", Block(Q1Run(quiet: true))));
+
+        Assert.Equal(["ios-device-collect: q1: the default launch's console never went quiet: lines kept arriving for 60 s with no 20 s gap, "
+            + "so it was read before it settled; q1-head-default.txt shows what kept arriving"], Strings(r[0].GetProperty("Stderr")));
+        Assert.Equal("q1 failed with 1 violation(s)", r[0].GetProperty("Error").GetString());
+        Assert.Empty(Strings(r[1].GetProperty("Stderr")));
+        Assert.Equal("no error", r[1].GetProperty("Error").GetString());
+        Assert.Equal("20 60", r[1].GetProperty("Quiet").GetString());
+    }
+
+    // A phone named like a mark's token, or a -Device alias found in a t= value, would turn a mark into one
+    // PerfReport cannot read once redacted: a boot log without its boot.start, or a malformed mark. Such a file is
+    // refused, naming the rename, and nothing is written. Only the mark's own text, from BNPERF on, must survive:
+    // the os_log mirror's prefix names the process, BnHost, and a phone of that name is redacted there as anywhere.
+    [Fact]
+    public async Task DeviceWrite_RefusesARedactionThatChangesAMark_AndRedactsAroundIt()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "bn-device-mark-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        const string Boot = "BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=1000000000";
+        const string Enter = "[BN|V|perf] BNPERF dispatch.enter seq=1 t=6500412000 id=3";
+        string Write(string name, string alias, string[] lines) => string.Join("; ",
+            $"$ctx = [pscustomobject]@{{ Name = '{name}'; Udid = '00008110-000000000000001E'; Aliases = [string[]]@({alias}); OutDir = '{dir}'; FactsFile = '' }}",
+            $"$p = Join-Path '{dir}' ([guid]::NewGuid().ToString('N') + '.log')",
+            "$lines = [string[]]@(" + string.Join(", ", lines.Select(l => "'" + l.Replace("'", "''", StringComparison.Ordinal) + "'")) + ")",
+            "try { Write-RedactedFile $p $lines $ctx; $e = $null } catch { $e = $_.Exception.Message }",
+            "[pscustomobject]@{ Error = $e; Text = $(if (Test-Path -LiteralPath $p) { [System.IO.File]::ReadAllText($p) } else { $null }); Staged = (Test-Path -LiteralPath \"$p.tmp\") }");
+        try
+        {
+            JsonElement[] r = await RunAsync("ios-device",
+                new Call("Invoke-Command", Block(Write("boot", "", [Boot]))),
+                new Call("Invoke-Command", Block(Write("Test Phone", "'12'", [Enter]))),
+                new Call("Invoke-Command", Block(Write("BnHost", "", [Boot]))),
+                new Call("Invoke-Command", Block(Write("Test Phone", "", ["paired with Test Phone", Boot]))));
+
+            string refused = r[0].GetProperty("Error").GetString()!;
+            Assert.StartsWith("refusing to write " + dir, refused, StringComparison.Ordinal);
+            Assert.EndsWith(": redaction changed a BNPERF mark, which PerfReport then could not read: 'BnHost[412:9a3] [io.blazornative:Perf] BNPERF <device-name>.start seq=1 t=1000000000'. "
+                + "The phone's name or another of its identifiers, the -Device value included, occurs in the mark. Rename the phone under Settings > General > About > Name, "
+                + "for example to BnTest, or pass its CoreDevice identifier as -Device, then collect this run again.", refused, StringComparison.Ordinal);
+            Assert.EndsWith(": redaction changed a BNPERF mark, which PerfReport then could not read: '[BN|V|perf] BNPERF dispatch.enter seq=1 t=65004<device>000 id=3'. "
+                + "The phone's name or another of its identifiers, the -Device value included, occurs in the mark. Rename the phone under Settings > General > About > Name, "
+                + "for example to BnTest, or pass its CoreDevice identifier as -Device, then collect this run again.", r[1].GetProperty("Error").GetString(), StringComparison.Ordinal);
+            foreach (int i in new[] { 0, 1 })
+            {
+                Assert.Equal(JsonValueKind.Null, r[i].GetProperty("Text").ValueKind);
+                Assert.False(r[i].GetProperty("Staged").GetBoolean());
+            }
+            Assert.Equal(JsonValueKind.Null, r[2].GetProperty("Error").ValueKind);
+            Assert.Equal("<device-name>[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=1000000000\n", r[2].GetProperty("Text").GetString());
+            Assert.Equal(JsonValueKind.Null, r[3].GetProperty("Error").ValueKind);
+            Assert.Equal("paired with <device-name>\n" + Boot + "\n", r[3].GetProperty("Text").GetString());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // interleave's -Resume counts a run as collected by its <kind>-<n>.log alone, so a run that exits non-zero must
+    // leave none. A boot or click log is staged and moved into place only after the capture and the app have
+    // stopped: a run whose stop fails exits 1 with no log and no .tmp, and the run before it keeps its log. The
+    // click runs' quiet wait expires, as on a console that never goes quiet: a drain, so the block is still kept.
+    [Fact]
+    public async Task DeviceRuns_PublishTheLogOnlyAfterTheStop_AndLeaveNoneWhenTheStopFails()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bn-device-publish-" + Guid.NewGuid().ToString("N"));
+        string side = Path.Combine(root, "head");
+        Directory.CreateDirectory(side);
+        File.WriteAllText(Path.Combine(root, "device.txt"), "model: iPhone 13\n");
+        string body = $$"""
+            $script:Transport = 'device'; $script:Device = 'D1'; $script:Bundle = 'io.blazornative.bnhost'; $script:Clicks = 10; $script:Force = $false
+            $script:Ctx = [pscustomobject]@{ Name = 'Test Phone'; Udid = '00008110-000000000000001E'; Aliases = [string[]]@(); OutDir = '{{root}}'; FactsFile = '' }
+            function script:Stop-App { $script:stops++; if ($script:failStop -and $script:stops -gt 1) { throw 'io.blazornative.bnhost still running after terminate: pids 412' } }
+            function script:Start-ConsoleCapture { [pscustomobject]@{ Process = $null; Buffer = $null; Transport = 'device'; Device = 'D1'; Bundle = 'io.blazornative.bnhost' } }
+            function script:Wait-ConsoleCapture { , [string[]]$script:canned }
+            function script:Assert-AppPidsFound { }
+            function script:Wait-ConsoleQuiet { $false }
+            function script:Read-ConsoleCapture { , [string[]]$script:canned }
+            function Run([string]$Kind, [int]$N, [bool]$Fail) {
+                $script:stops = 0; $script:failStop = $Fail; $err = $null
+                try { if ($Kind -eq 'boot') { Invoke-BootRun '{{side}}' $N 6>$null } else { Invoke-ClickRun '{{side}}' $N 6>$null } } catch { $err = $_.Exception.Message }
+                [pscustomobject]@{ Error = $err; Files = @(Get-ChildItem -LiteralPath '{{side}}' -Force -Name | Sort-Object) }
+            }
+            $script:canned = @('BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.start seq=1 t=1000000000', 'BnHost[412:9a3] [io.blazornative:Perf] BNPERF boot.content seq=1 t=2400000000')
+            $b1 = Run 'boot' 1 $false
+            $b2 = Run 'boot' 2 $true
+            $script:canned = @(Get-ConsoleLines (Get-Content -Raw -Encoding utf8 -LiteralPath '{{ClickCapture}}'))
+            $c1 = Run 'click' 1 $false
+            $c2 = Run 'click' 2 $true
+            ,@($b1, $b2, $c1, $c2)
+            """;
+        try
+        {
+            JsonElement[] r = await RunAsync("ios-device", new Call("Invoke-Command", Block(body)));
+            JsonElement[] runs = [.. r[0].EnumerateArray()];
+            const string StopFailed = "io.blazornative.bnhost still running after terminate: pids 412";
+
+            Assert.Equal(JsonValueKind.Null, runs[0].GetProperty("Error").ValueKind);
+            Assert.Equal(["boot-1.log"], Strings(runs[0].GetProperty("Files")));
+            Assert.Equal(StopFailed, runs[1].GetProperty("Error").GetString());
+            Assert.Equal(["boot-1.log"], Strings(runs[1].GetProperty("Files")));
+            Assert.Equal(JsonValueKind.Null, runs[2].GetProperty("Error").ValueKind);
+            Assert.Equal(["boot-1.log", "click-1.log"], Strings(runs[2].GetProperty("Files")));
+            Assert.Equal(StopFailed, runs[3].GetProperty("Error").GetString());
+            Assert.Equal(["boot-1.log", "click-1.log"], Strings(runs[3].GetProperty("Files")));
+            Assert.Equal(CaptureLines().Where(l => l.Length > 0), File.ReadAllLines(Path.Combine(side, "click-1.log")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // A capture folder a killed collector left in -Out would read to PerfReport as a side without meta.json, which
+    // fails the report. The next simulator capture into that -Out folder removes every .bn-sim-console-* folder
+    // before it makes its own, and nothing else: another dot-folder and a side directory stay.
+    [Fact]
+    public async Task SimulatorStart_RemovesCaptureFoldersAKilledRunLeft_AndNothingElse()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bn-sim-orphans-" + Guid.NewGuid().ToString("N"));
+        foreach (string d in new[] { ".bn-sim-console-0123456789abcdef0123456789abcdef", ".bn-sim-console-fedcba9876543210fedcba9876543210", ".other", "head" })
+        {
+            Directory.CreateDirectory(Path.Combine(root, d));
+            File.WriteAllText(Path.Combine(root, d, "stderr.txt"), "x\n");
+        }
+        string body = $$"""
+            function script:Invoke-Xcrun { , [string[]]@('io.blazornative.bnhost: 7') }
+            $cap = Start-SimulatorCapture S1 io.blazornative.bnhost (Get-DeviceLaunchEnv $true) '{{root}}'
+            $left = @(Get-ChildItem -LiteralPath '{{root}}' -Force -Directory -Name)
+            $cap.Buffer.Stop(); [void]$cap.Buffer.WaitPumps(2000)
+            [pscustomobject]@{ Left = $left; Own = (Split-Path -Leaf $cap.Dir) }
+            """;
+        try
+        {
+            JsonElement[] r = await RunAsync("ios-device", new Call("Invoke-Command", Block(body)));
+            string own = r[0].GetProperty("Own").GetString()!;
+            Assert.Matches("^\\.bn-sim-console-[0-9a-f]{32}$", own);
+            Assert.Equal(new[] { ".other", own, "head" }.Order(StringComparer.Ordinal), Strings(r[0].GetProperty("Left")).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // -Resume skips a run by its log alone, before the collector compares the side's meta.json with -Sdk and
+    // -Commit, so it compares each side's meta.json in -Out with the build it is given first, and refuses another
+    // build. And the printed command drops q1 only when q1's collector ran and failed: Invoke-Collector records the
+    // failed kind only after the collector, so a stop that failed before it leaves q1 in.
+    [Fact]
+    public async Task InterleaveResume_RefusesAnotherBuildsRuns_AndRecordsOnlyAFailedCollectorsKind()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "bn-interleave-meta-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "head"));
+        File.WriteAllText(Path.Combine(root, "head", "meta.json"), "{ \"sdk\": \"11.0.100\", \"commit\": \"abc123\" }");
+        static string Other(string sdk, string commit) => $"Get-ResumeMetaError ([pscustomobject]@{{ Name = 'head'; Meta = [pscustomobject]@{{ sdk = '{sdk}'; commit = '{commit}' }} }})";
+        try
+        {
+            JsonElement[] r = await RunAsync("interleave",
+                new Call("Invoke-Command", Block(InterleaveStub)),
+                new Call("Invoke-Command", Block($"$script:Out = '{root}'; $script:Resume = $false; 'set'")),
+                new Call("Invoke-Command", Block("Get-ResumeMetaError $script:Head")),
+                new Call("Invoke-Command", Block("Get-ResumeMetaError $script:Base")),
+                new Call("Invoke-Command", Block(Other("11.0.100", "def456"))),
+                new Call("Invoke-Command", Block(Other("11.0.101", "abc123"))),
+                new Call("Invoke-Command", Block(string.Join("; ",
+                    "$script:FailedKind = $null; function script:Stop-Side { throw 'stopping the v015 side failed' }",
+                    "try { Invoke-Collector $script:Head $script:Base 'q1' } catch { }",
+                    "[string]$script:FailedKind + '|' + $global:Ran.Count"))),
+                new Call("Invoke-Command", Block(string.Join("; ",
+                    "$script:FailedKind = $null; function script:Stop-Side { }; $global:Codes.Enqueue(1)",
+                    "try { Invoke-Collector $script:Head $script:Base 'q1' } catch { }",
+                    "[string]$script:FailedKind + '|' + $global:Ran.Count"))));
+
+            Assert.Equal(JsonValueKind.Null, r[2].ValueKind);
+            Assert.Equal(JsonValueKind.Null, r[3].ValueKind);
+            string meta = Path.Combine(root, "head", "meta.json");
+            Assert.Equal($"-Resume refused: {meta} records sdk '11.0.100' and commit 'abc123', but the head side's build is now sdk '11.0.100' and commit 'def456'. "
+                + "-Resume continues only the build whose runs are already there; collect this build into a fresh -Out.", r[4].GetString());
+            Assert.Equal($"-Resume refused: {meta} records sdk '11.0.100' and commit 'abc123', but the head side's build is now sdk '11.0.101' and commit 'abc123'. "
+                + "-Resume continues only the build whose runs are already there; collect this build into a fresh -Out.", r[5].GetString());
+            Assert.Equal("|0", r[6].GetString());
+            Assert.Equal("q1|1", r[7].GetString());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // interleave.ps1 run whole, as the kit runs it, with a fake xcrun. A stop that fails before q1's collector runs
+    // keeps q1 in the printed command; a -Resume into an -Out whose side holds another build's meta.json is refused
+    // before any tool call, with no command to continue; and a q1 whose collector ran and failed is dropped from it.
+    // The fake answers a simulator's terminate and launchctl list when FAKE_STOP is ok and fails every other call.
+    private const string InterleaveMainFake = """
+        $dir = Join-Path ([System.IO.Path]::GetTempPath()) ('bn-interleave-main-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $log = Join-Path $dir 'calls.txt'
+        $fake = Join-Path $dir 'xcrun.ps1'
+        Set-Content -LiteralPath $fake -Encoding utf8 -Value @(
+            '$cl = [Environment]::GetCommandLineArgs()',
+            '$k = [Array]::IndexOf($cl, ''-File'')',
+            '$a = @($cl | Select-Object -Skip ($k + 2))',
+            "Add-Content -LiteralPath '$log' -Encoding utf8 -Value (`$a -join ' ')",
+            'if ($env:FAKE_STOP -eq ''ok'' -and $a[0] -eq ''simctl'' -and ($a[1] -eq ''terminate'' -or ($a[1] -eq ''spawn'' -and $a[3] -eq ''launchctl''))) { exit 0 }',
+            'Write-Output "the fake xcrun fails this call"',
+            'exit 1')
+        $meta = Join-Path $dir 'meta.json'
+        Set-Content -LiteralPath $meta -Encoding utf8 -Value '{ "sdk": "11.0.100", "commit": "abc123" }'
+        $xcrun = ConvertTo-Json -Compress -InputObject @('pwsh', '-NoProfile', '-File', $fake)
+        function Run-Interleave([string]$Stop, [string[]]$Extra) {
+            $out = Join-Path $dir ('out-' + [guid]::NewGuid().ToString('N'))
+            $calls = $(if (Test-Path -LiteralPath $log) { @(Get-Content -LiteralPath $log).Count } else { 0 })
+            if ($Extra -contains '-Resume') {
+                New-Item -ItemType Directory -Path (Join-Path $out 'head') | Out-Null
+                Set-Content -LiteralPath (Join-Path $out 'head/meta.json') -Encoding utf8 -Value '{ "sdk": "11.0.100", "commit": "old999" }'
+            }
+            $r = Invoke-BoundedProcess 'pwsh' (@('-NoProfile', '-File', '__INTERLEAVE__', '-Platform', 'ios-device', '-Out', $out, '-HeadMeta', $meta, '-BaseMeta', $meta) + $Extra) 50 @{ BN_PERF_XCRUN = $xcrun; FAKE_STOP = $Stop }
+            $after = $(if (Test-Path -LiteralPath $log) { @(Get-Content -LiteralPath $log).Count } else { 0 })
+            [pscustomobject]@{ Exit = $r.ExitCode; Stderr = @($r.Stderr -split '\r?\n' | Where-Object { $_ -ne '' }); Calls = $after - $calls }
+        }
+        """;
+
+    private static string InterleaveMain(string scenarios) =>
+        InterleaveMainFake.Replace("__INTERLEAVE__", Path.Combine(BnRepo.Root(), "scripts", "perf", "interleave.ps1").Replace("'", "''", StringComparison.Ordinal), StringComparison.Ordinal)
+        + "\ntry {\n" + scenarios + "\n}\nfinally { Remove-Item -LiteralPath $dir -Recurse -Force }";
+
+    [Fact]
+    public async Task InterleaveMain_KeepsQ1WhenItsSetupFailed_AndRefusesAResumeAcrossBuilds()
+    {
+        JsonElement[] r = await RunAsync("common", new Call("Invoke-Command", Block(InterleaveMain("""
+            $setup = Run-Interleave 'fail' @('-Transport', 'device', '-Device', 'D1', '-Phases', 'q1')
+            $resume = Run-Interleave 'fail' @('-Transport', 'device', '-Device', 'D1', '-Phases', 'q1,boot', '-Resume')
+            ,@($setup, $resume)
+            """))));
+        JsonElement[] runs = [.. r[0].EnumerateArray()];
+
+        // Stopping the other side failed before q1's collector ran, so the command keeps q1.
+        Assert.Equal(1, runs[0].GetProperty("Exit").GetInt32());
+        string[] setup = Strings(runs[0].GetProperty("Stderr"));
+        Assert.Contains(setup, l => l.StartsWith("interleave: stopping the v015 side (io.blazornative.bnhost.v015) failed", StringComparison.Ordinal));
+        Assert.Matches("^interleave: to continue where this stopped, run: pwsh -NoProfile -File \\S*interleave\\.ps1 .*-Phases q1 .*-Resume$", setup[^1]);
+        Assert.DoesNotContain(setup, l => l.Contains("q1 itself failed", StringComparison.Ordinal));
+
+        // Another build's meta.json in the side directory: refused before any tool call, with no resume command.
+        Assert.Equal(1, runs[1].GetProperty("Exit").GetInt32());
+        string[] resume = Strings(runs[1].GetProperty("Stderr"));
+        Assert.Single(resume);
+        Assert.Matches("^interleave: -Resume refused: .* records sdk '11\\.0\\.100' and commit 'old999', but the head side's build is now sdk '11\\.0\\.100' and commit 'abc123'\\.", resume[0]);
+        Assert.Equal(0, runs[1].GetProperty("Calls").GetInt32());
+    }
+
+    [Fact]
+    public async Task InterleaveMain_DropsQ1OnlyAfterItsCollectorFailed()
+    {
+        JsonElement[] r = await RunAsync("common", new Call("Invoke-Command", Block(InterleaveMain("""
+            ,@(Run-Interleave 'ok' @('-Transport', 'simulator', '-Device', 'S1', '-Phases', 'q1,boot'))
+            """))));
+        JsonElement run = r[0].EnumerateArray().Single();
+
+        // The stops succeed, and q1's collector fails at its first xcrun call, the simulator's identity.
+        Assert.Equal(1, run.GetProperty("Exit").GetInt32());
+        string[] lines = Strings(run.GetProperty("Stderr"));
+        Assert.Contains(lines, l => l.StartsWith("ios-device-collect: xcrun simctl list devices --json failed with exit 1", StringComparison.Ordinal));
+        Assert.Equal("interleave: q1 itself failed: send its message above with the bundle, then collect the rest without it.", lines[^2]);
+        Assert.Matches("^interleave: to continue without q1, run: pwsh -NoProfile -File \\S*interleave\\.ps1 .*-Phases boot .*-Resume$", lines[^1]);
     }
 }
