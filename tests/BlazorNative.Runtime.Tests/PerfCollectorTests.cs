@@ -2397,13 +2397,18 @@ public sealed class PerfCollectorTests
         Assert.Equal("ios-device-collect: q1: " + simulatorEnv, Strings(r[7].GetProperty("Stderr"))[^1]);
     }
 
-    // Round 9, review I2: q1's default launch passes as quiet only when its console read something. Test-Q1DefaultConsole
-    // passes an empty console, so Invoke-Q1 adds a control: an empty default console is a violation on both
-    // transports, and one line, the UIKit line the OS writes at launch, passes.
+    // Round 9, review I2: q1's default launch passes as quiet only when its console read something from the app.
+    // Test-Q1DefaultConsole passes an empty console, so Invoke-Q1 adds a control: an empty default console is a
+    // violation on both transports, and one line, the UIKit line the OS mirrors at launch, passes. Round 10, R9-1:
+    // on a device the console also holds devicectl's own lines, so there only a line with the os_log mirror's
+    // <process>[<pid>:<tid>] counts, and a console of devicectl's lines alone reds. The simulator's files hold
+    // only the app's streams, so any line still counts there. The UIKit line is the one the simulator dry runs
+    // measured; the devicectl lines are the canned capture's, which no phone has confirmed.
     [Fact]
     public async Task Q1DefaultControl_RedsAnEmptyDefaultConsole_OnBothTransports()
     {
         const string Control = "control failed: the default launch's console held no line at all, so its quietness proves nothing: the capture read nothing";
+        const string DeviceControl = "control failed: no line of the default launch's console came from the app, none holds the os_log mirror's <process>[<pid>:<tid>], so its quietness proves nothing: devicectl's own lines are not the app's";
         // Invoke-Q1 with the transport stubbed: the default console holds the given lines, and the Verbose wait
         // returns all four boot marks.
         static string Q1Run(string transport, string defaultLines) => $$"""
@@ -2423,19 +2428,23 @@ public sealed class PerfCollectorTests
             finally { [Console]::SetError($old) }
             [pscustomobject]@{ Stderr = @($sw.ToString() -split '\r?\n' | Where-Object { $_ -ne '' }); Error = $err }
             """;
-        const string OneLine = "'BnHost[412:9a3] [com.apple.UIKit:Default] a launch line'";
+        const string OneLine = "'2026-12-07 05:56:28.779689+0000 BnHost[5017:19983] [UIKit App Config] `UIScene` lifecycle will soon be required.'";
+        const string Devicectl = "'Acquired tunnel connection to device.', 'Enabling developer disk image services.', 'Acquired usage assertion.', "
+            + "'Launched application with io.blazornative.bnhost bundle identifier.', 'Waiting for the application to terminate'";
         JsonElement[] r = await RunAsync("ios-device",
             new Call("Invoke-Command", Block(Q1Run("device", ""))),
             new Call("Invoke-Command", Block(Q1Run("simulator", ""))),
-            new Call("Invoke-Command", Block(Q1Run("device", OneLine))),
-            new Call("Invoke-Command", Block(Q1Run("simulator", OneLine))));
+            new Call("Invoke-Command", Block(Q1Run("device", Devicectl))),
+            new Call("Invoke-Command", Block(Q1Run("device", Devicectl + ", " + OneLine))),
+            new Call("Invoke-Command", Block(Q1Run("simulator", OneLine))),
+            new Call("Invoke-Command", Block(Q1Run("simulator", "'a line in no mirror shape'"))));
 
-        foreach (int i in new[] { 0, 1 })
+        foreach ((int i, string control) in new[] { (0, DeviceControl), (1, Control), (2, DeviceControl) })
         {
-            Assert.Equal(["ios-device-collect: q1: " + Control], Strings(r[i].GetProperty("Stderr")));
+            Assert.Equal(["ios-device-collect: q1: " + control], Strings(r[i].GetProperty("Stderr")));
             Assert.Equal("q1 failed with 1 violation(s)", r[i].GetProperty("Error").GetString());
         }
-        foreach (int i in new[] { 2, 3 })
+        foreach (int i in new[] { 3, 4, 5 })
         {
             Assert.Empty(Strings(r[i].GetProperty("Stderr")));
             Assert.Equal("no error", r[i].GetProperty("Error").GetString());

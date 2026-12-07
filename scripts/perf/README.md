@@ -266,8 +266,10 @@ Kinds, one per call:
   has passed. Any surplus or missing mark refuses the block; nothing is truncated or paired.
 - `q1` launches at the default level, with `-Q1Clicks` taps (default 3, `0` skips the prompt) and a 20 s
   quiet window, and asserts the console holds no `BNPERF` line and no .NET line below Warn, with two
-  controls: that the app ran, and that the console held at least one line, so an empty capture cannot pass
-  as quiet. Then it launches at Verbose and asserts all four boot marks.
+  controls: that the app ran, and that the console held at least one line from the app, so an empty capture
+  cannot pass as quiet. On a device the console also holds `devicectl`'s own lines, so there only a line with
+  the `os_log` mirror's `<process>[<pid>:<tid>]` counts, the prefix of every mirror line the simulator dry runs
+  measured; on a simulator any line counts. Then it launches at Verbose and asserts all four boot marks.
 
 Launch environment: `boot` and `click` pass `OS_ACTIVITY_DT_MODE=YES`, `BN_LOG_LEVEL=Verbose` (the name,
 never a digit) and `BN_LAUNCH_COMPONENT=PerfProbe`. Under `OS_ACTIVITY_DT_MODE` the stderr pump stands aside

@@ -337,6 +337,20 @@ function Get-NoMarksHint {
     return "$why No .NET Debug or Verbose line arrived either, so the likely cause is the launch environment: OS_ACTIVITY_DT_MODE=YES and BN_LOG_LEVEL=Verbose did not reach the app through $how."
 }
 
+# The lines of a default console that came from the app. On a device the capture is devicectl's own stdout and
+# stderr, which hold devicectl's lines too, such as `Launched application with <bundle> bundle identifier.`, so
+# a console of devicectl's lines alone read nothing from the app. Under OS_ACTIVITY_DT_MODE the app's os_log
+# mirror names the process as `<process>[<pid>:<tid>]` followed by a space: every mirror line of the simulator
+# dry runs 47708968365 and 47758890876 had it, as in `2026-12-07 05:56:28.779689+0000 BnHost[5017:19983]
+# [UIKit App Config] ...`, and devicectl's lines name no pid. The mirror is written by the app's own process,
+# so a phone is expected to give the same prefix; session 1 is its first run there. The simulator's two files
+# hold only the app's streams, so every line counts there.
+function Get-AppConsoleLines {
+    param([string]$Transport, [string[]]$Lines)
+    if ($Transport -ne 'device') { return @($Lines) }
+    return @(@($Lines) | Where-Object { [string]$_ -match '(^|\s)[^\s\[\]]+\[\d+:[0-9a-fA-F]+\] ' })
+}
+
 # The pid `simctl launch` prints as `<bundle>: <pid>`, or $null when no line has that form for the bundle.
 function Get-SimctlLaunchPid {
     param([string[]]$Lines, [string]$Bundle)
@@ -986,10 +1000,14 @@ function Invoke-Q1 {
         $default = Read-ConsoleCapture $cap
         Write-RedactedLines (Join-Path $OutDir "q1-$SideName-default.txt") $default $script:Ctx
         if ($running.Count -eq 0) { $failures.Add("control failed: $($script:Bundle) was not running at the end of the default launch") }
-        # The second control: the default console read something, so its quietness is a measurement and not an
-        # empty capture. The OS writes at least one UIKit line to the console at launch: the simulator dry run
-        # 47708968365 had it on both sides, and the September iPhone run saw it arrive over devicectl --console.
-        if (@($default).Count -eq 0) { $failures.Add("control failed: the default launch's console held no line at all, so its quietness proves nothing: the capture read nothing") }
+        # The second control: the default console read something from the app, so its quietness is a measurement
+        # and not an empty capture. Under OS_ACTIVITY_DT_MODE the OS mirrors at least one UIKit line at launch: the
+        # simulator dry runs had it on both sides, and the September iPhone run saw one UIKit line arrive over
+        # devicectl --console. On a device devicectl's own lines do not count, see Get-AppConsoleLines.
+        if (@(Get-AppConsoleLines $script:Transport $default).Count -eq 0) {
+            if ($script:Transport -eq 'device') { $failures.Add("control failed: no line of the default launch's console came from the app, none holds the os_log mirror's <process>[<pid>:<tid>], so its quietness proves nothing: devicectl's own lines are not the app's") }
+            else { $failures.Add("control failed: the default launch's console held no line at all, so its quietness proves nothing: the capture read nothing") }
+        }
         foreach ($f in (Test-Q1DefaultConsole $default)) { $failures.Add($f) }
         Stop-ConsoleCapture $cap
         $cap = $null

@@ -153,9 +153,10 @@ It launches the app twice, about a minute each, and must end with
 before the marks went to stderr, so rebuild the side with `scripts/ios-device/build.sh`, or a launch
 environment that did not reach the app. Fix what it names and run the check again. If it still fails,
 or fails with any other message, write the message down and send it with the bundle with the
-`perf-ios-device-check/` folder; session 2 cannot measure without the marks. If it reports that the
-default launch's console held no line at all, the console carried nothing; send that too. This is the
-first time the collector runs on a phone.
+`perf-ios-device-check/` folder; session 2 cannot measure without the marks. If it reports that no line
+of the default launch's console came from the app, only `devicectl`'s own lines arrived; send that too,
+with the `q1-head-default.txt` the check wrote, since that file shows what the app's lines look like on a
+phone. This is the first time the collector runs on a phone.
 
 1. **Camera.** Open the Camera page. Tap "Take Photo" and capture a photo from the real sensor. Check
    that the system permission prompt appears, that the captured image comes back into the app as a
