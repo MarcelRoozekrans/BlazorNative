@@ -7,9 +7,17 @@
 // scripts/perf/README.md on main holds the line contract; main's
 // tools/BlazorNative.PerfReport parses it.
 //
-// BACKPORT: this is main's file, unchanged in code, on the measurement backport
-// branch. The unit tests and drift tests named below live on main only; this
-// branch keeps its own test counts as they were at the tag.
+// BACKPORT: this is main's file, unchanged in code apart from the fd-2 route below,
+// on the measurement backport branch. The unit tests and drift tests named below
+// live on main only; this branch keeps its own test counts as they were at the tag.
+//
+// The fd-2 route, phase 19.7, the same route as main's. Under OS_ACTIVITY_DT_MODE
+// the line is one write of `BNPERF ...` plus a newline straight to fd 2, INSTEAD of
+// the os_log record, so a device console carries it. `BnLog.verbose` is an
+// OSLogType.debug record, which the DT-mode mirror drops unless debug is enabled for
+// the subsystem, and a phone offers no way to enable it. Never both: with debug
+// enabled the mirror would print a second copy, and the collector requires exactly
+// one boot.start and one boot.content. The level gate is unchanged.
 //
 // The level gate is `BnLog.isEnabled(BnLogLevel.verbose)`, and it is the first
 // statement of [mark]. A mark below Verbose returns there, before the clock read
@@ -146,6 +154,16 @@ enum BnPerfMark {
         lock.unlock()
         let line = id != 0 ? "BNPERF \(point) seq=\(seq) t=\(t) id=\(id)" : "BNPERF \(point) seq=\(seq) t=\(t)"
         sink?(line)
-        BnLog.verbose(category, line, privacy: .safe)
+        // Read live with getenv, the read BnStderrPump.install() makes: the pump stood
+        // aside exactly when the variable is set, so fd 2 is then the console.
+        if getenv("OS_ACTIVITY_DT_MODE") != nil {
+            // One write per line, so lines from two threads cannot interleave.
+            let bytes = Array((line + "\n").utf8)
+            _ = bytes.withUnsafeBufferPointer { buf in
+                Darwin.write(STDERR_FILENO, buf.baseAddress, buf.count)
+            }
+        } else {
+            BnLog.verbose(category, line, privacy: .safe)
+        }
     }
 }
