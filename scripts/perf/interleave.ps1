@@ -32,12 +32,16 @@
   Any collector failure stops the script with exit 1, naming the side, kind and run, and prints the command
   that continues the collection: the same command with -Resume added. -Resume skips every boot or click run
   whose <kind>-<run>.log is already in <Out>/<side>, and keeps the alternation for the rest. A failed run
-  writes no log, so it is collected again. q1 writes no run log, so it runs again too.
+  writes no log, so it is collected again. q1 writes no run log, so it runs again too. A skipped run is never
+  shown to the collector, which is where a side's meta.json is compared with -Sdk and -Commit, so -Resume first
+  compares each side's meta.json in <Out> with -HeadMeta and -BaseMeta, and refuses to start when one names
+  another build: a rebuilt side is collected into a fresh -Out.
 
   On ios-device a refused click block, a stray, missed or doubled tap, is asked for again in place: the same
   block, with -Force, up to two more times, before the script stops. The collector marks that failure with
-  exit 3; any other exit is not retried. When q1 itself failed, the printed command also drops q1 from
-  -Phases, since a resume would run the failing q1 first again.
+  exit 3; any other exit is not retried. When q1's collector itself failed, the printed command also drops q1
+  from -Phases, since a resume would run the failing q1 first again; when the failure came before q1's collector
+  ran, such as stopping the other side, q1 stays.
 #>
 [CmdletBinding()]
 param(
@@ -227,6 +231,23 @@ function Test-RunCollected {
     return (Test-Path -LiteralPath (Join-Path (Join-Path $Out $Side.Name) ('{0}-{1}.log' -f $Kind, $Run)))
 }
 
+# Under -Resume, the error when <Out>/<side>/meta.json names a build other than the side's -HeadMeta or -BaseMeta,
+# or $null when it names the same one or does not exist yet. -Resume skips a run by its log alone, before the
+# collector compares meta.json, so a side rebuilt and reinstalled during a recovery would otherwise keep the old
+# build's runs under the old label beside the new build's q1 evidence.
+function Get-ResumeMetaError {
+    param([object]$Side)
+    $path = Join-Path (Join-Path $Out $Side.Name) 'meta.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $m = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    $names = @($m.PSObject.Properties.Name)
+    $sdk = $(if ($names -contains 'sdk') { [string]$m.sdk } else { '' })
+    $commit = $(if ($names -contains 'commit') { [string]$m.commit } else { '' })
+    if ([string]::Equals($sdk, [string]$Side.Meta.sdk, [System.StringComparison]::Ordinal) -and
+        [string]::Equals($commit, [string]$Side.Meta.commit, [System.StringComparison]::Ordinal)) { return $null }
+    return "-Resume refused: $path records sdk '$sdk' and commit '$commit', but the $($Side.Name) side's build is now sdk '$($Side.Meta.sdk)' and commit '$($Side.Meta.commit)'. -Resume continues only the build whose runs are already there; collect this build into a fresh -Out."
+}
+
 # The collector as a child process; the caller reads $LASTEXITCODE. Its own function, so PerfCollectorTests
 # can stand in for the process. The output is not captured, so the collector's prompts reach the operator.
 function Invoke-CollectorProcess {
@@ -261,6 +282,9 @@ function Invoke-Collector {
         if ($code -ne 3 -or $attempt -ge $retries) { break }
         Write-Host "$label was refused: interleave asks for this block again, retry $($attempt + 1) of ${retries}. Do not run the rerun command the collector printed yourself; tap Click when asked."
     }
+    # The kind whose collector ran and failed, for Get-StopLines: a failure before the collector, such as stopping
+    # the other side, leaves it unset, so a q1 that never ran is not dropped from the resume command.
+    $script:FailedKind = $Kind
     if ($code -eq 3 -and $retries -gt 0) {
         throw "$label failed with exit $code after $retries retries in place; to continue, run the same interleave.ps1 command again with -Resume added"
     }
@@ -292,8 +316,9 @@ function Get-ResumeCommand {
     return $parts -join ' '
 }
 
-# What the script prints when it stops: the failure, and once collection began, how to go on. After q1 itself
-# failed the command drops q1, and when q1 was the only phase asked for, nothing remains, which it says.
+# What the script prints when it stops: the failure, and once collection began, how to go on. $FailedPhase is the
+# kind whose collector ran and failed, empty for any other failure. After q1's collector failed the command drops
+# q1, and when q1 was the only phase asked for, nothing remains, which it says.
 function Get-StopLines {
     param([string]$Message, [bool]$Collecting, [string]$FailedPhase, [string]$ScriptPath, [System.Collections.IDictionary]$Bound)
     $lines = New-Object System.Collections.Generic.List[string]
@@ -342,11 +367,16 @@ if ($MyInvocation.InvocationName -ne '.') {
         $base = [pscustomobject]@{ Name = 'v015'; Id = $ids[1]; Meta = (Read-Meta $BaseMeta); Project = $BaseProject; DerivedData = $BaseDerivedData }
         $sides = @($head, $base)
         New-Item -ItemType Directory -Force -Path $Out | Out-Null
+        if ($Resume) {
+            foreach ($metaSide in $sides) {
+                $metaErr = Get-ResumeMetaError $metaSide
+                if ($metaErr) { throw $metaErr }
+            }
+        }
 
         $collecting = $true
         Invoke-WithSideCleanup $sides {
             foreach ($phase in @($Phases -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
-                $script:CurrentPhase = $phase
                 switch ($phase) {
                     'q1' {
                         Invoke-Collector $head $base 'q1'
@@ -377,7 +407,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         # Printed on the operator's own terminal only: a resume line repeats the -Device value as typed.
         $self = [System.IO.Path]::GetRelativePath((Get-Location).Path, $PSCommandPath)
         $began = [bool](Get-Variable -Name collecting -ValueOnly -ErrorAction SilentlyContinue)
-        $failedPhase = [string](Get-Variable -Name CurrentPhase -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
+        $failedPhase = [string](Get-Variable -Name FailedKind -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
         foreach ($l in (Get-StopLines $_.Exception.Message $began $failedPhase $self $PSBoundParameters)) { [Console]::Error.WriteLine($l) }
         exit 1
     }
