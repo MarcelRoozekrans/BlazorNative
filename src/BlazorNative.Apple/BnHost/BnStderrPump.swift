@@ -59,8 +59,9 @@
 // shell page.
 //
 // ONE READ OF THE VARIABLE (phase 19.7, round 10). [install]'s stand-aside and
-// BnPerfMark's choice of fd 2 both call [osActivityDtMode], so the two cannot
-// disagree about whether fd 2 is the console: a mark goes to fd 2 only when the
+// BnPerfMark's choice of fd 2 both call [osActivityDtMode]. The pump decides once,
+// at install, and the mark reads live, so they agree only because nothing in an app
+// sets or clears the variable after launch: then a mark goes to fd 2 only when the
 // pump left fd 2 alone.
 //
 // ⚠ IRREVERSIBLE AND PROCESS-GLOBAL (design R2). `dup2` over fd 2 cannot be
@@ -130,8 +131,9 @@ enum BnStderrPump {
 
     /// Is `OS_ACTIVITY_DT_MODE` set? The shell's ONE read of it: [install] stands
     /// aside on it, and BnPerfMark writes its marks to fd 2 on it, so a mark goes to
-    /// fd 2 exactly when the pump left fd 2 as the console. Nothing in the shell sets
-    /// or clears the variable, so in an app both callers get the same answer.
+    /// fd 2 when the pump left fd 2 as the console. [install] reads it once and the mark
+    /// reads it live, so they agree only because nothing in the shell sets or clears
+    /// the variable after launch; in an app both callers then get the same answer.
     ///
     /// Read live, on every call. `getenv` and not `ProcessInfo.processInfo.environment`:
     /// this reads live `environ`, which is what ProcessInfo reads underneath anyway,

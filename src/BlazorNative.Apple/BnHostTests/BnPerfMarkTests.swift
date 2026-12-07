@@ -14,7 +14,7 @@
 // BnPerfMark.consoleForTest and os_log's through BnLog.emitHookForTest, each kept to lines
 // written on the test's own thread. writeLine, the one fd-2 write, is read back through a
 // pipe. Both the route and the pump's stand-aside read the variable through
-// BnStderrPump.osActivityDtMode, so the two cannot disagree.
+// BnStderrPump.osActivityDtMode. The pump reads it once at install and the mark reads it live, so they agree only while nothing sets or clears it after launch, as in an app.
 //
 // DOES NOT COVER, and no other run does either: that the write goes to fd 2 and not
 // another descriptor, and that the line and its newline are one write call. A console run

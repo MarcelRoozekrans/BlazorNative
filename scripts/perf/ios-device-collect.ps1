@@ -60,7 +60,8 @@
            block with the rerun command. Nothing is truncated or paired.
     q1     a default-level launch (no BN_LOG_LEVEL at all), -Q1Clicks taps (0 skips the prompt), a 20 s
            quiet window, then Test-Q1DefaultConsole and two controls, that the app was running and that the
-           console held at least one line; then a Verbose launch that must show boot.start, boot.content,
+           console held at least one line from the app, on a device a line with the os_log mirror's
+           <process>[<pid>:<tid>] prefix and on a simulator any line; then a Verbose launch that must show boot.start, boot.content,
            frame.recv and frame.applied.
 
   Redaction. Before anything is written the collector reads the target's name and UDID: from

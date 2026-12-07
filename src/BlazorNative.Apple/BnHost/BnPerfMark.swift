@@ -32,8 +32,9 @@
 // its gate. BnPerfMarkTests drives both branches through [consoleForTest].
 //
 // The variable is read through `BnStderrPump.osActivityDtMode`, the same call the
-// pump's stand-aside makes (round 10), so a mark goes to fd 2 only when the pump
-// left fd 2 as the console. Not pinned by a test: that the write goes to fd 2
+// pump's stand-aside makes (round 10). The pump reads it once at install and the
+// mark reads it live, so a mark goes to fd 2 only when the pump left fd 2 as the
+// console as long as nothing sets or clears the variable after launch, as in an app. Not pinned by a test: that the write goes to fd 2
 // rather than another descriptor, and that the line and its newline are one write
 // call. Both rest on reading [writeToStderr] and [writeLine]; see BnPerfMarkTests'
 // header for why no console run checks them.

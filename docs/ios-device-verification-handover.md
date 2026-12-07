@@ -154,9 +154,10 @@ before the marks went to stderr, so rebuild the side with `scripts/ios-device/bu
 environment that did not reach the app. Fix what it names and run the check again. If it still fails,
 or fails with any other message, write the message down and send it with the bundle with the
 `perf-ios-device-check/` folder; session 2 cannot measure without the marks. If it reports that no line
-of the default launch's console came from the app, only `devicectl`'s own lines arrived; send that too,
-with the `q1-head-default.txt` the check wrote, since that file shows what the app's lines look like on a
-phone. This is the first time the collector runs on a phone.
+of the default launch's console came from the app, either only `devicectl`'s own lines arrived or the
+app's lines have a shape other than the simulator-measured `<process>[<pid>:<tid>]` prefix, and the check
+cannot tell which; send that too, with the `q1-head-default.txt` the check wrote, since that file shows
+which it was and what the app's lines look like on a phone. This is the first time the collector runs on a phone.
 
 1. **Camera.** Open the Camera page. Tap "Take Photo" and capture a photo from the real sensor. Check
    that the system permission prompt appears, that the captured image comes back into the app as a
