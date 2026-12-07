@@ -634,7 +634,7 @@ jobs:
             > ios-out/usernotifications.log 2>&1 || true
           echo "usernotifications.log: $(wc -l < ios-out/usernotifications.log) lines from ${start:-the last 30 min}"
 
-      - name: Assert XCTest baseline (318 passed / 0 failed)
+      - name: Assert XCTest baseline (322 passed / 0 failed)
         if: ${{ always() && matrix.runs_tests }}
         run: |
           log=ios-out/xcodebuild-test.log
@@ -1511,9 +1511,13 @@ jobs:
           # 315 -> 318 (19.6 #765, +3, 2026-12-03): BnGeolocationTests, begin's queued main hop does
           # not answer a request a callback already answered, and two controls: the hop still answers
           # its own request, and an overwritten request's hop still answers it.
-          if [ "$failed" -ne 0 ] || [ "$passed" -ne 318 ]; then
+          # 318 -> 322 (19.7 round 9, +4, 2026-12-07): BnPerfMarkTests, finding 24. Under OS_ACTIVITY_DT_MODE a mark
+          # goes to fd 2 and not to os_log; without it, to os_log and not to fd 2; under the variable a mark below
+          # Verbose writes nothing to fd 2; and the fd-2 write is the line and one newline. Expected, not yet
+          # measured on the ios lane.
+          if [ "$failed" -ne 0 ] || [ "$passed" -ne 322 ]; then
             grep -E "Test Case '.*' (passed|failed)" "$log" || true
-            echo "iOS XCTest baseline drift: expected 318 passed / 0 failed, got passed=$passed failed=$failed" >&2
+            echo "iOS XCTest baseline drift: expected 322 passed / 0 failed, got passed=$passed failed=$failed" >&2
             exit 1
           fi
 

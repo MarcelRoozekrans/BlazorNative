@@ -7,6 +7,14 @@
 // that point. DOES NOT COVER: the sysctl process-start read, which only runs on a device or
 // simulator and is not asserted here beyond not crashing; the placement of the marks in
 // BnRuntime and BnWidgetMapper, which the perf run measures.
+//
+// The route, phase 19.7 finding 24. Under OS_ACTIVITY_DT_MODE a mark goes to fd 2 and not to
+// os_log; without it, to os_log and not to fd 2. The tests set and clear the variable with
+// setenv and unsetenv and put it back as they found it, read fd 2's copy through
+// BnPerfMark.consoleForTest and os_log's through BnLog.emitHookForTest, each kept to lines
+// written on the test's own thread. writeLine, the one fd-2 write, is read back through a
+// pipe. DOES NOT COVER: that the write goes to fd 2 and not another descriptor, and that it
+// is one write call; a device console run is the test of both.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import XCTest
@@ -19,6 +27,9 @@ final class BnPerfMarkTests: XCTestCase {
     private let linesLock = NSLock()
     private var clockReads = 0
     private var testThread: Thread!
+    private var consoleLines: [String] = []
+    private var perfLogs: [(Int32, String)] = []
+    private var savedDtMode: String?
 
     override func setUp() {
         super.setUp()
@@ -37,11 +48,27 @@ final class BnPerfMarkTests: XCTestCase {
             }
             return 4242
         }
+        consoleLines = []
+        perfLogs = []
+        savedDtMode = getenv("OS_ACTIVITY_DT_MODE").map { String(cString: $0) }
+        // Both routes are read on this thread only, so a mark a leftover runtime thread
+        // writes cannot reach the assertions, and no test writes into the runner's stderr.
+        BnPerfMark.consoleForTest = { [unowned self] line in
+            guard Thread.current === self.testThread else { return }
+            self.linesLock.lock(); self.consoleLines.append(line); self.linesLock.unlock()
+        }
+        BnLog.emitHookForTest = { [unowned self] level, category, message in
+            guard Thread.current === self.testThread, category == BnPerfMark.category else { return }
+            self.linesLock.lock(); self.perfLogs.append((level, message)); self.linesLock.unlock()
+        }
     }
 
     override func tearDown() {
         BnPerfMark.sinkForTest = nil
         BnPerfMark.clockForTest = nil
+        BnPerfMark.consoleForTest = nil
+        BnLog.emitHookForTest = nil
+        if let saved = savedDtMode { setenv("OS_ACTIVITY_DT_MODE", saved, 1) } else { unsetenv("OS_ACTIVITY_DT_MODE") }
         BnLog.setLevelFromOrdinal(BnLogLevel.unset)
         super.tearDown()
     }
@@ -113,5 +140,62 @@ final class BnPerfMarkTests: XCTestCase {
         XCTAssertNotNil(t)
         XCTAssertGreaterThan(t ?? 0, 1_500_000_000 * 1_000_000_000, "the process start is a wall clock in ns")
         XCTAssertLessThanOrEqual(t ?? .max, clock_gettime_nsec_np(CLOCK_REALTIME))
+    }
+
+    // ── The route, finding 24 ────────────────────────────────────────────────
+
+    func testUnderDtModeAMarkGoesToFd2AndNotToOsLog() {
+        setenv("OS_ACTIVITY_DT_MODE", "YES", 1)
+        BnLog.setLevelFromOrdinal(BnLogLevel.verbose)
+        BnPerfMark.mark(point)
+        BnPerfMark.mark(point, id: 3)
+        XCTAssertEqual(consoleLines.count, 2,
+                       "under OS_ACTIVITY_DT_MODE each mark is written to fd 2 once, got \(consoleLines)")
+        XCTAssertEqual(consoleLines, lines, "fd 2 gets the line the sink sees, unchanged")
+        XCTAssertTrue(perfLogs.isEmpty,
+                      "under OS_ACTIVITY_DT_MODE a mark must not also be an os_log record: with debug "
+                      + "enabled the mirror would print it a second time, got \(perfLogs.map { $0.1 })")
+    }
+
+    func testWithoutDtModeAMarkGoesToOsLogAndNotToFd2() {
+        unsetenv("OS_ACTIVITY_DT_MODE")
+        BnLog.setLevelFromOrdinal(BnLogLevel.verbose)
+        BnPerfMark.mark(point)
+        XCTAssertTrue(consoleLines.isEmpty,
+                      "without OS_ACTIVITY_DT_MODE fd 2 is the stderr pump's pipe, so no mark is written "
+                      + "there, got \(consoleLines)")
+        XCTAssertEqual(perfLogs.count, 1, "without OS_ACTIVITY_DT_MODE a mark is one os_log record")
+        XCTAssertEqual(perfLogs.first?.0, BnLogLevel.verbose)
+        XCTAssertEqual(perfLogs.first?.1, lines.first)
+    }
+
+    func testUnderDtModeAMarkAtWarnWritesNothingToFd2() {
+        setenv("OS_ACTIVITY_DT_MODE", "YES", 1)
+        BnLog.setLevelFromOrdinal(BnLogLevel.warn)
+        BnPerfMark.mark(point)
+        BnPerfMark.mark(point, id: 7)
+        BnPerfMark.bootStart()
+        BnPerfMark.bootContentOnce(once: BnOnceFlag())
+        XCTAssertTrue(consoleLines.isEmpty,
+                      "the fd-2 write is behind the Verbose gate too, so the default level stays quiet "
+                      + "on the console, got \(consoleLines)")
+        XCTAssertTrue(perfLogs.isEmpty)
+    }
+
+    func testWriteLineIsTheLineAndOneNewline() {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&fds), 0)
+        BnPerfMark.writeLine("BNPERF unit.test seq=1 t=4242", toFd: fds[1])
+        close(fds[1])
+        var bytes: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 256)
+        while true {
+            let n = buffer.withUnsafeMutableBytes { read(fds[0], $0.baseAddress, $0.count) }
+            if n <= 0 { break }
+            bytes.append(contentsOf: buffer[0..<n])
+        }
+        close(fds[0])
+        XCTAssertEqual(String(decoding: bytes, as: UTF8.self), "BNPERF unit.test seq=1 t=4242\n",
+                       "a console line is the mark and exactly one newline")
     }
 }
