@@ -1573,7 +1573,11 @@ public sealed class PerfCollectorTests
                 new Call("Invoke-Command", Block("Get-StopLines 'boom' $true 'q1' 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 })")),
                 new Call("Invoke-Command", Block("Get-StopLines 'boom' $true 'q1' 'i.ps1' ([ordered]@{ Phases = 'q1'; Runs = 20 })")),
                 new Call("Invoke-Command", Block("Get-StopLines 'boom' $true 'click' 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 })")),
-                new Call("Invoke-Command", Block("Get-StopLines 'boom' $false '' 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 })")));
+                new Call("Invoke-Command", Block("Get-StopLines 'boom' $false '' 'i.ps1' ([ordered]@{ Phases = 'q1,boot,click'; Runs = 20 })")),
+                // Windows paths, the first as the runner prints its own from the repository root, BoundedScript's
+                // working directory: backslashes are outside Format-ShellArg's safe set, so the script is quoted.
+                new Call("Invoke-Command", Block("Get-StopLines 'boom' $true 'click' 'scripts\\perf\\interleave.ps1' ([ordered]@{ Phases = 'q1'; Runs = 20 })")),
+                new Call("Invoke-Command", Block("Get-StopLines 'boom' $true 'q1' 'D:\\a\\scripts\\perf\\interleave.ps1' ([ordered]@{ Phases = 'q1,boot'; Runs = 20 })")));
 
             string[] resumed = Strings(r[2]);
             Assert.Equal(4, resumed.Length);
@@ -1596,6 +1600,12 @@ public sealed class PerfCollectorTests
             Assert.Equal(["interleave: boom", "interleave: q1 itself failed and was the only phase asked for, so nothing remains to collect: send its message above with the bundle."], Strings(r[9]));
             Assert.Equal(["interleave: boom", "interleave: to continue where this stopped, run: pwsh -NoProfile -File i.ps1 -Phases q1,boot,click -Runs 20 -Resume"], Strings(r[10]));
             Assert.Equal(["interleave: boom"], Strings(r[11]));
+            string[] windowsWhere = Strings(r[12]);
+            Assert.Equal("interleave: to continue where this stopped, run: pwsh -NoProfile -File 'scripts\\perf\\interleave.ps1' -Phases q1 -Runs 20 -Resume", windowsWhere[^1]);
+            AssertResumeLine("to continue where this stopped", "q1", windowsWhere[^1]);
+            string[] windowsWithout = Strings(r[13]);
+            Assert.Equal("interleave: to continue without q1, run: pwsh -NoProfile -File 'D:\\a\\scripts\\perf\\interleave.ps1' -Phases boot -Runs 20 -Resume", windowsWithout[^1]);
+            AssertResumeLine("to continue without q1", "boot", windowsWithout[^1]);
         }
         finally
         {
@@ -2893,6 +2903,16 @@ public sealed class PerfCollectorTests
         }
         """;
 
+    // The resume line interleave.ps1 prints when it stops. The script is the path relative to the current directory,
+    // through Format-ShellArg: bare when every character is in its safe set, as on Unix, else single-quoted, as a
+    // Windows path is for its backslashes. A bare-word-only pattern was red on Windows in run 47896172698.
+    private static void AssertResumeLine(string lead, string phases, string line)
+    {
+        string pattern = $"^interleave: {lead}, run: pwsh -NoProfile -File (?:[^\\s']*interleave\\.ps1|'[^']*interleave\\.ps1') .*-Phases {phases} .*-Resume$";
+        // The whole line on failure: Assert.Matches cuts the value short, which hid this cause on Windows.
+        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(line, pattern), $"the resume line does not match {pattern}:\n{line}");
+    }
+
     private static string InterleaveMain(string scenarios) =>
         InterleaveMainFake.Replace("__INTERLEAVE__", Path.Combine(BnRepo.Root(), "scripts", "perf", "interleave.ps1").Replace("'", "''", StringComparison.Ordinal), StringComparison.Ordinal)
         + "\ntry {\n" + scenarios + "\n}\nfinally { Remove-Item -LiteralPath $dir -Recurse -Force }";
@@ -2911,7 +2931,7 @@ public sealed class PerfCollectorTests
         Assert.Equal(1, runs[0].GetProperty("Exit").GetInt32());
         string[] setup = Strings(runs[0].GetProperty("Stderr"));
         Assert.Contains(setup, l => l.StartsWith("interleave: stopping the v015 side (io.blazornative.bnhost.v015) failed", StringComparison.Ordinal));
-        Assert.Matches("^interleave: to continue where this stopped, run: pwsh -NoProfile -File \\S*interleave\\.ps1 .*-Phases q1 .*-Resume$", setup[^1]);
+        AssertResumeLine("to continue where this stopped", "q1", setup[^1]);
         Assert.DoesNotContain(setup, l => l.Contains("q1 itself failed", StringComparison.Ordinal));
 
         // Another build's meta.json in the side directory: refused before any tool call, with no resume command.
@@ -2935,6 +2955,6 @@ public sealed class PerfCollectorTests
         string[] lines = Strings(run.GetProperty("Stderr"));
         Assert.Contains(lines, l => l.StartsWith("ios-device-collect: xcrun simctl list devices --json failed with exit 1", StringComparison.Ordinal));
         Assert.Equal("interleave: q1 itself failed: send its message above with the bundle, then collect the rest without it.", lines[^2]);
-        Assert.Matches("^interleave: to continue without q1, run: pwsh -NoProfile -File \\S*interleave\\.ps1 .*-Phases boot .*-Resume$", lines[^1]);
+        AssertResumeLine("to continue without q1", "boot", lines[^1]);
     }
 }
