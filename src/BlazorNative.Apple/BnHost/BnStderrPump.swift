@@ -58,6 +58,11 @@
 // and Verbose lines stay invisible on a phone. Recorded on the website's iOS
 // shell page.
 //
+// ONE READ OF THE VARIABLE (phase 19.7, round 10). [install]'s stand-aside and
+// BnPerfMark's choice of fd 2 both call [osActivityDtMode], so the two cannot
+// disagree about whether fd 2 is the console: a mark goes to fd 2 only when the
+// pump left fd 2 alone.
+//
 // ⚠ IRREVERSIBLE AND PROCESS-GLOBAL (design R2). `dup2` over fd 2 cannot be
 // meaningfully undone and captures the descriptor for the WHOLE process,
 // including any third-party native library. That is mostly the point. It is a
@@ -123,6 +128,22 @@ enum BnStderrPump {
         return installedFlag
     }
 
+    /// Is `OS_ACTIVITY_DT_MODE` set? The shell's ONE read of it: [install] stands
+    /// aside on it, and BnPerfMark writes its marks to fd 2 on it, so a mark goes to
+    /// fd 2 exactly when the pump left fd 2 as the console. Nothing in the shell sets
+    /// or clears the variable, so in an app both callers get the same answer.
+    ///
+    /// Read live, on every call. `getenv` and not `ProcessInfo.processInfo.environment`:
+    /// this reads live `environ`, which is what ProcessInfo reads underneath anyway,
+    /// and it is the honest shape for a variable that can change after launch.
+    /// ProcessInfo is documented as the environment the process was LAUNCHED from, and
+    /// if that dictionary is ever snapshotted then a `setenv` after start is invisible
+    /// to it -- which would red BnLogTests' stand-aside test and BnPerfMarkTests' route
+    /// tests in the iOS lane, the one place nobody can check locally.
+    static var osActivityDtMode: Bool {
+        getenv("OS_ACTIVITY_DT_MODE") != nil
+    }
+
     /// Creates the pipe, points fd 2 at it, and starts the reader.
     ///
     /// - Returns: true if THIS call installed the pump; false for any of THREE
@@ -159,14 +180,9 @@ enum BnStderrPump {
         // after `installedFlag = true` would leave the flag — and the public
         // [isInstalled] — asserting a pump that has no pipe and no dup2 behind it.
         //
-        // `getenv` and not `ProcessInfo.processInfo.environment`: this reads live
-        // `environ`, which is what ProcessInfo reads underneath anyway, and it is the
-        // honest shape for a variable that can change after launch. ProcessInfo is
-        // documented as the environment the process was LAUNCHED from, and if that
-        // dictionary is ever snapshotted then a `setenv` after start is invisible to
-        // it -- which would red this file's XCTest in the iOS lane, the one place
-        // nobody can check locally.
-        if getenv("OS_ACTIVITY_DT_MODE") != nil {
+        // Through [osActivityDtMode], the read BnPerfMark makes too; see there for
+        // why it is `getenv`, read live.
+        if osActivityDtMode {
             // NOT VISIBLE AT THE DEFAULT LEVEL, and that is recorded rather than
             // fixed. [install] runs before `BnRuntime.resolveLogLevel`, so the
             // threshold here is always [BnLog.defaultLevel] -- `warn` -- and even

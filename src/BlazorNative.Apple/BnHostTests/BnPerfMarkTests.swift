@@ -13,8 +13,18 @@
 // setenv and unsetenv and put it back as they found it, read fd 2's copy through
 // BnPerfMark.consoleForTest and os_log's through BnLog.emitHookForTest, each kept to lines
 // written on the test's own thread. writeLine, the one fd-2 write, is read back through a
-// pipe. DOES NOT COVER: that the write goes to fd 2 and not another descriptor, and that it
-// is one write call; a device console run is the test of both.
+// pipe. Both the route and the pump's stand-aside read the variable through
+// BnStderrPump.osActivityDtMode, so the two cannot disagree.
+//
+// DOES NOT COVER, and no other run does either: that the write goes to fd 2 and not
+// another descriptor, and that the line and its newline are one write call. A console run
+// cannot tell: devicectl --console and the simulator's capture carry fd 1 as well as fd 2,
+// so a write to fd 1 would arrive the same, and a split write shows only if another
+// thread's line lands between its halves. Both rest on reading BnPerfMark.writeToStderr,
+// which passes STDERR_FILENO, and writeLine, which makes one Darwin.write. The harm if
+// either broke is small: on fd 1 the marks still reach both consoles, since the collector
+// reads stdout as well as stderr, and a mark split by another thread's line arrives with that line's text
+// inside it, which PerfReport's parser refuses as malformed rather than reading a number.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import XCTest

@@ -31,6 +31,13 @@
 // fd-2 write is reached only through [write], which every entry point calls after
 // its gate. BnPerfMarkTests drives both branches through [consoleForTest].
 //
+// The variable is read through `BnStderrPump.osActivityDtMode`, the same call the
+// pump's stand-aside makes (round 10), so a mark goes to fd 2 only when the pump
+// left fd 2 as the console. Not pinned by a test: that the write goes to fd 2
+// rather than another descriptor, and that the line and its newline are one write
+// call. Both rest on reading [writeToStderr] and [writeLine]; see BnPerfMarkTests'
+// header for why no console run checks them.
+//
 // Threads. Marks come from the main, lane and render threads. `seq` is assigned
 // under `lock` and the line is handed to the sink and to fd 2 or BnLog after the
 // lock is released, so two threads marking the same point get distinct seq values but their
@@ -165,14 +172,10 @@ enum BnPerfMark {
         let line = id != 0 ? "BNPERF \(point) seq=\(seq) t=\(t) id=\(id)" : "BNPERF \(point) seq=\(seq) t=\(t)"
         sink?(line)
         // Exactly one copy per mark: fd 2 under the variable, os_log otherwise; see the
-        // file header. `getenv`, read live on every mark, the same read
-        // BnStderrPump.install() makes at boot. Nothing in the shell sets or clears the
-        // variable, so in an app this sees it exactly when the pump stood aside, and the
-        // mark goes to fd 2 only when fd 2 is the console, not the pump's pipe. A
-        // snapshot taken at launch, such as ProcessInfo's environment, could miss the
-        // `setenv` BnPerfMarkTests makes after the process started, and leave the test
-        // driving one branch only.
-        if getenv("OS_ACTIVITY_DT_MODE") != nil {
+        // file header. The pump's own read of the variable, live on every mark, so the
+        // mark goes to fd 2 only when fd 2 is the console, not the pump's pipe, and
+        // BnPerfMarkTests can drive both branches with `setenv`.
+        if BnStderrPump.osActivityDtMode {
             if let console = console { console(line) } else { writeToStderr(line) }
         } else {
             BnLog.verbose(category, line, privacy: .safe)
