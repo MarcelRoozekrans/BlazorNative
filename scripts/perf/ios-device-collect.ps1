@@ -14,7 +14,8 @@
     <Out>/device.txt              model, iOS version, signing and charging, typed in once (or -FactsFile)
 
   Run numbers are 0..Runs. Run 0 is warm-up. -Run <k> collects exactly run k instead, so interleave.ps1
-  can alternate the two sides one run at a time. A file that exists is never overwritten without -Force.
+  can alternate the two sides one run at a time. A file that exists is never overwritten without -Force. A boot
+  or click log appears only once its run has ended well, the app's stop included, so a failed run leaves none.
 
   The transport seam. Start-ConsoleCapture launches the app with its console attached and returns at once:
     device     xcrun devicectl device process launch --device <d> --console --terminate-existing
@@ -55,11 +56,13 @@
            boot.content, write. Get-TransportBounds names every bound and says why the simulator's are longer.
     click  launch PerfProbe at Verbose, ask the operator to tap "Click" -Clicks times, wait for every
            dispatch mark and the last click's frame.applied (Test-DeviceClickComplete), then a 5 s quiet
-           window that restarts on every new line, up to 30 s. The final buffer must still hold exactly
-           -Clicks of each dispatch point (Complete-ClickCapture); a surplus or missing mark refuses the
-           block with the rerun command. Nothing is truncated or paired.
+           window that restarts on every new line, up to 30 s, a bounded drain whose expiry is not a failure.
+           The final buffer must still hold exactly -Clicks of each dispatch point, and every click the frame
+           PerfReport pairs with it (Complete-ClickCapture); a surplus or missing mark refuses the block with the
+           rerun command. Nothing is truncated or paired.
     q1     a default-level launch (no BN_LOG_LEVEL at all), -Q1Clicks taps (0 skips the prompt), a 20 s
-           quiet window, then Test-Q1DefaultConsole and two controls, that the app was running and that the
+           quiet window within 60 s, whose expiry is a violation, then Test-Q1DefaultConsole and two controls,
+           that the app was running and that the
            console held at least one line from the app, on a device a line with the os_log mirror's
            <process>[<pid>:<tid>] prefix and on a simulator any line; then a Verbose launch that must show boot.start, boot.content,
            frame.recv and frame.applied.
@@ -123,7 +126,8 @@ function Get-MarkTimes {
 
 # A device click block is complete when every click's dispatch.post, dispatch.enter and dispatch.handler is
 # there exactly once and some frame.applied is later than the latest dispatch.handler: that is the last
-# click's frame. PerfReport drops a click without its frame, and one drop in a block of 10 is over its 5%.
+# click's frame, the signal that the block has ended. Whether every click has its own frame is checked once the
+# block has settled, by Complete-ClickCapture through Get-ClickFrameGap.
 function Test-DeviceClickComplete {
     param([string[]]$Lines, [int]$Clicks)
     if (-not (Test-ClickLogComplete $Lines $Clicks)) { return $false }
@@ -136,11 +140,67 @@ function Test-DeviceClickComplete {
     return $false
 }
 
+# One point's marks as { T, Id }, in log order, parsed as Get-MarkTimes parses t; Id is $null without an id=.
+function Get-MarkTimeIds {
+    param([string[]]$Lines, [string]$Point)
+    $marks = New-Object System.Collections.Generic.List[object]
+    foreach ($l in @($Lines)) {
+        $m = [regex]::Match($l, 'BNPERF ' + [regex]::Escape($Point) + ' (.*)$')
+        if (-not $m.Success) { continue }
+        $t = $null; $id = $null
+        foreach ($tok in $m.Groups[1].Value.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)) {
+            $v = 0L
+            if ($null -eq $t -and $tok.StartsWith('t=', [System.StringComparison]::Ordinal) -and
+                [long]::TryParse($tok.Substring(2), [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { $t = $v }
+            elseif ($null -eq $id -and $tok.StartsWith('id=', [System.StringComparison]::Ordinal)) { $id = $tok.Substring(3) }
+        }
+        if ($null -ne $t) { $marks.Add([pscustomobject]@{ T = $t; Id = $id }) }
+    }
+    return , $marks.ToArray()
+}
+
+# What the first click of a complete block lacks of the frame PerfReport pairs with it, or $null when every click
+# has one. PerfReport's Pairing.PairClicks takes the k-th dispatch.post's dispatch.handler by id, the k-th of that
+# id, then needs exactly one frame.recv in [handler.t, next post.t) and a frame.applied in [recv.t, the earlier of
+# the next recv.t and the next post.t). A click without them is a dropped sample. With one recv in the window,
+# the next recv is at or after the next post, so that bound is the next post's t here. PerfReport's 5% limit is over
+# all of a side's measured clicks, not per block: in session 2 that is 30, so one drop passes and a second
+# fails the side after the collection has ended. So a block is accepted only when none of its clicks would drop.
+function Get-ClickFrameGap {
+    param([string[]]$Lines, [int]$Clicks)
+    $posts = Get-MarkTimeIds $Lines 'dispatch.post'
+    $handlers = Get-MarkTimeIds $Lines 'dispatch.handler'
+    $recvs = Get-MarkTimes $Lines 'frame.recv'
+    $applieds = Get-MarkTimes $Lines 'frame.applied'
+    $seen = @{}
+    for ($k = 0; $k -lt $posts.Count; $k++) {
+        $n = $k + 1
+        $id = [string]$posts[$k].Id
+        $j = $(if ($seen.ContainsKey($id)) { $seen[$id] } else { 0 })
+        $seen[$id] = $j + 1
+        $same = @($handlers | Where-Object { [string]$_.Id -eq $id })
+        if ($j -ge $same.Count) { return "click ${n}: no dispatch.handler with its id" }
+        $handlerT = $same[$j].T
+        $upper = $(if ($k + 1 -lt $posts.Count) { $posts[$k + 1].T } else { [long]::MaxValue })
+        $inWindow = @(for ($i = 0; $i -lt $recvs.Count; $i++) { if ($recvs[$i] -ge $handlerT -and $recvs[$i] -lt $upper) { $i } })
+        if ($inWindow.Count -eq 0) { return "click ${n}: no frame.recv after its dispatch.handler and before the next click" }
+        if ($inWindow.Count -gt 1) { return "click ${n}: $($inWindow.Count) frame.recv marks after its dispatch.handler and before the next click" }
+        $recvT = $recvs[$inWindow[0]]
+        if (@($applieds | Where-Object { $_ -ge $recvT -and $_ -lt $upper }).Count -eq 0) { return "click ${n}: no frame.applied for its frame.recv" }
+    }
+    return $null
+}
+
 # The final check of a click block, on the buffer read after the quiet window. A tap that landed after the
-# first acceptance, or a mark still missing, refuses the block: the surplus is never cut off or paired.
+# first acceptance, or a mark still missing, refuses the block: the surplus is never cut off or paired. So does a
+# click whose frame PerfReport could not pair, see Get-ClickFrameGap.
 function Complete-ClickCapture {
     param([string[]]$Lines, [int]$Clicks, [int]$Run)
-    if (Test-ClickLogComplete $Lines $Clicks) { return , [string[]]@($Lines) }
+    if (Test-ClickLogComplete $Lines $Clicks) {
+        $gap = Get-ClickFrameGap $Lines $Clicks
+        if ($null -eq $gap) { return , [string[]]@($Lines) }
+        throw "click capture: $gap, so PerfReport would drop its sample; rerun this block with -Run $Run -Force"
+    }
     foreach ($point in 'dispatch.post', 'dispatch.enter', 'dispatch.handler') {
         $n = Get-MarkCount $Lines $point
         if ($n -ne $Clicks) { throw "click capture: $n $point marks for $Clicks clicks; rerun this block with -Run $Run -Force" }
@@ -437,21 +497,43 @@ function Read-DeviceFactsFile {
 
 # ── Writes: every file goes through Write-RedactedLines ─────────────────────
 
+# The redacted line of the first BNPERF mark whose text, from `BNPERF ` to the end of the line, redaction
+# changed, or $null when every mark survived it. A phone named like a mark's token, such as boot or seq, or a
+# -Device alias that occurs in a t= value, would turn the mark into one PerfReport cannot read: a boot log
+# without its boot.start, or a malformed mark that fails the run. Marks carry no identity, so none may change.
+function Find-RedactedMark {
+    param([string[]]$Lines, [string[]]$Redacted)
+    $orig = @($Lines)
+    for ($i = 0; $i -lt $orig.Count; $i++) {
+        $o = [string]$orig[$i]
+        $k = $o.IndexOf('BNPERF ', [System.StringComparison]::Ordinal)
+        if ($k -lt 0) { continue }
+        if (-not ([string]$Redacted[$i]).EndsWith($o.Substring($k), [System.StringComparison]::Ordinal)) { return [string]$Redacted[$i] }
+    }
+    return $null
+}
+
 # $Ctx is { Name, Udid, Aliases, OutDir, FactsFile }: the identity to redact, with the -Device value and the
 # identifiers from Get-DeviceIdentity as Aliases, the output root that holds device.txt, and the facts file,
-# or empty to prompt.
+# or empty to prompt. With -Stage the file is written whole as <Path>.tmp and that path returned, for the caller
+# to move into place once the run has ended well, see Close-RunCapture; without it the file is moved at once.
 function Write-RedactedFile {
-    param([string]$Path, [string[]]$Lines, [object]$Ctx)
+    param([string]$Path, [string[]]$Lines, [object]$Ctx, [switch]$Stage)
     $aliases = Get-CtxAliases $Ctx
     $red = Remove-DeviceIdentity @($Lines) $Ctx.Name $Ctx.Udid $aliases
     if (-not (Test-DeviceIdentityFree $red $Ctx.Name $Ctx.Udid $aliases)) {
         throw "refusing to write ${Path}: it still holds the device name or UDID after redaction"
+    }
+    $damaged = Find-RedactedMark @($Lines) $red
+    if ($null -ne $damaged) {
+        throw "refusing to write ${Path}: redaction changed a BNPERF mark, which PerfReport then could not read: '$damaged'. The phone's name or another of its identifiers, the -Device value included, occurs in the mark. Rename the phone under Settings > General > About > Name, for example to BnTest, or pass its CoreDevice identifier as -Device, then collect this run again."
     }
     $text = $(if ($red.Count -gt 0) { ($red -join "`n") + "`n" } else { '' })
     # Written beside the target and moved into place, so a log is either whole or absent: interleave's -Resume
     # counts a run as collected by its <kind>-<n>.log alone, and neither it nor the parser reads the .tmp.
     $tmp = "$Path.tmp"
     [System.IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding($false)))
+    if ($Stage) { return $tmp }
     [System.IO.File]::Move($tmp, $Path, $true)
 }
 
@@ -492,10 +574,11 @@ function Confirm-DeviceFacts {
     Write-RedactedFile $path $lines $Ctx
 }
 
+# Write-RedactedFile after the facts are recorded; -Stage and the staged path it returns are Write-RedactedFile's.
 function Write-RedactedLines {
-    param([string]$Path, [string[]]$Lines, [object]$Ctx)
+    param([string]$Path, [string[]]$Lines, [object]$Ctx, [switch]$Stage)
     Confirm-DeviceFacts $Ctx
-    Write-RedactedFile $Path @($Lines) $Ctx
+    return (Write-RedactedFile $Path @($Lines) $Ctx -Stage:$Stage)
 }
 
 # ── The console buffer ──────────────────────────────────────────────────────
@@ -800,13 +883,20 @@ function Start-ConsoleCapture {
 # removes that folder. Finding 23: under GetTempPath(), which on macOS is the host's per-user
 # /var/folders/.../T, simctl launch returned a pid and created neither file, so every capture read nothing; the
 # same launch under the runner's work folder wrote 26 KB with the marks. A dot-folder, so an upload or a scan
-# that skips hidden entries also skips a folder left by a killed run. simctl creates the files, and
+# that skips hidden entries also skips a folder left by a killed run, and the next simulator capture into the same
+# -Out folder removes it, before PerfReport can read it as a side. simctl creates the files, and
 # may replace a file already at the path, so none is created beforehand and the tails open them only once
 # the launch has returned, reading from the start; the tail also reopens a path whose length says it holds
 # another file, see BnConsoleBuffer.Replaced for what that misses.
 function Start-SimulatorCapture {
     param([string]$Device, [string]$Bundle, [System.Collections.IDictionary]$EnvVars, [string]$Root)
     if (-not $Root) { throw 'the simulator capture needs the run''s -Out folder for its files' }
+    # A capture folder left by a collector that was killed before its stop would be read by PerfReport as a side
+    # without meta.json, which fails the report. One collector at a time writes to an -Out folder, interleave's
+    # calls are serial, so every such folder at this point is an orphan and goes.
+    foreach ($orphan in @(Get-ChildItem -LiteralPath $Root -Directory -Force -Filter '.bn-sim-console-*' -ErrorAction SilentlyContinue)) {
+        Remove-Item -LiteralPath $orphan.FullName -Recurse -Force
+    }
     $dir = Join-Path $Root ('.bn-sim-console-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
     $outFile = Join-Path $dir 'stdout.txt'
@@ -937,21 +1027,36 @@ function Stop-ConsoleCapture {
 
 # ── Kinds ───────────────────────────────────────────────────────────────────
 
+# The end of a boot or click run, in its finally: stops the capture and the app, then moves the run's staged log
+# into place, or removes it when the stop failed. interleave's -Resume counts a run as collected by its
+# <kind>-<n>.log alone, so a run that exits non-zero must leave none, even when only its stop failed. The log is
+# staged as the run's last step, so a run that failed earlier has none.
+function Close-RunCapture {
+    param([object]$Cap, [object]$InFlight, [string]$Staged, [string]$Path)
+    try { Stop-ConsoleCapture $Cap $InFlight }
+    catch {
+        if ($Staged) { Remove-Item -LiteralPath $Staged -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+    if ($Staged) { [System.IO.File]::Move($Staged, $Path, $true) }
+}
+
 function Invoke-BootRun {
     param([string]$SideDir, [int]$RunNumber)
     $path = Get-RunLogPath $SideDir 'boot' $RunNumber
     Stop-App $script:Transport $script:Device $script:Bundle
     $cap = $null
     $inFlight = $null
+    $staged = ''
     try {
         $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true) (Split-Path -Parent $SideDir)
         $lines = Wait-ConsoleCapture $cap { param($l) Test-BootConsoleComplete $l } 'exactly one boot.start, then exactly one boot.content' (Get-TransportBounds $script:Transport).MarkWait
         Assert-AppPidsFound $script:Transport $script:Device $script:Bundle
-        Write-RedactedLines $path $lines $script:Ctx
-        Write-Host "boot run $RunNumber -> $path"
+        $staged = Write-RedactedLines $path $lines $script:Ctx -Stage
     }
     catch { $inFlight = $_; throw }
-    finally { Stop-ConsoleCapture $cap $inFlight }
+    finally { Close-RunCapture $cap $inFlight $staged $path }
+    Write-Host "boot run $RunNumber -> $path"
 }
 
 function Invoke-ClickRun {
@@ -961,6 +1066,7 @@ function Invoke-ClickRun {
     Stop-App $script:Transport $script:Device $script:Bundle
     $cap = $null
     $inFlight = $null
+    $staged = ''
     try {
         $cap = Start-ConsoleCapture $script:Transport $script:Device $script:Bundle (Get-DeviceLaunchEnv $true) (Split-Path -Parent $SideDir)
         Write-Host "Tap `"Click`" $n times, waiting for the count to change each time"
@@ -973,14 +1079,17 @@ function Invoke-ClickRun {
             if (-not $_.Exception.Message.StartsWith('timed out after ', [System.StringComparison]::Ordinal)) { throw }
             throw (Format-ClickTimeout (Read-ConsoleCapture $cap) $n $RunNumber $_.Exception.Message)
         }
-        # Longer than the .NET marks' writer thread and console delay; a new line restarts it.
+        # A drain, not a measurement: 5 s is longer than the .NET marks' writer thread and console delay, and a new
+        # line restarts it. Its result is not enforced. A console that never goes quiet ends the wait at 30 s, by
+        # when every mark of the accepted taps has had 30 s to arrive, and a tap after the acceptance has shown at
+        # least its dispatch.post, which the final count refuses. A tap after the 30 s is missed either way.
         [void](Wait-ConsoleQuiet $cap 5 30)
         $lines = Complete-ClickCapture (Read-ConsoleCapture $cap) $n $RunNumber
-        Write-RedactedLines $path $lines $script:Ctx
-        Write-Host "click run $RunNumber -> $path"
+        $staged = Write-RedactedLines $path $lines $script:Ctx -Stage
     }
     catch { $inFlight = $_; throw }
-    finally { Stop-ConsoleCapture $cap $inFlight }
+    finally { Close-RunCapture $cap $inFlight $staged $path }
+    Write-Host "click run $RunNumber -> $path"
 }
 
 function Invoke-Q1 {
@@ -995,11 +1104,14 @@ function Invoke-Q1 {
             Write-Host "Tap `"Click`" $($script:Q1Clicks) times, waiting for the count to change each time"
             [void](Read-Host 'Press Enter when done')
         }
-        [void](Wait-ConsoleQuiet $cap 20 60)
+        # The quietness is the measurement here, so it is enforced: a console that kept receiving lines for the
+        # whole 60 s was read before it settled, and a line the taps caused could still be on its way.
+        $quiet = Wait-ConsoleQuiet $cap 20 60
         # Nothing at the default level marks that the app ran, so the control is that it is still running.
         $running = @(Get-RunningAppPids $script:Transport $script:Device $script:Bundle)
         $default = Read-ConsoleCapture $cap
         Write-RedactedLines (Join-Path $OutDir "q1-$SideName-default.txt") $default $script:Ctx
+        if (-not $quiet) { $failures.Add("the default launch's console never went quiet: lines kept arriving for 60 s with no 20 s gap, so it was read before it settled; q1-$SideName-default.txt shows what kept arriving") }
         if ($running.Count -eq 0) { $failures.Add("control failed: $($script:Bundle) was not running at the end of the default launch") }
         # The second control: the default console read something from the app, so its quietness is a measurement
         # and not an empty capture. Under OS_ACTIVITY_DT_MODE the OS mirrors at least one UIKit line at launch: the
