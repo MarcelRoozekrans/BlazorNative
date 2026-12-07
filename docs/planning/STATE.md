@@ -4,31 +4,28 @@
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
 **Phase:** 19.7, real-iPhone session, `[status: active]` since 2026-12-06. Part 1 (Tasks 1 to 9) is implemented, fix rounds 1 to 9 are done and every lane is green on `826e5832`; Swift mutant reds, a round-9 re-review and the PR handover remain. Tasks 10 and 11 wait on the maintainer's sessions. 19.8 is complete (2026-12-04). 19.9, the 1.0 decision, is pending and waits on 19.7 and release *N+1*.
 
-## Handoff 2026-12-07: finish 19.7 Part 1
+## Handoff 2026-12-07 (evening): 19.7 Part 1 waits on CI and the review
 
-- **Branch:** `feat/19.7-device-kit` at `826e5832`, draft PR #785. The local worktree branch is `feat/19.7-device-kit-wt` in the `bridge-cse_01RwoARguk9MRsFq94qttLjs` worktree; push with `git push origin HEAD:feat/19.7-device-kit`.
-- **SDD ledger:** `.superpowers/sdd/2026-12-05-phase-19.7-real-iphone-session/` in that worktree, git-ignored, read by absolute path. `progress.md` is the log, `final-fix-report.md` has rounds 1 to 9, the briefs are `round-6-brief.md` to `round-9-brief.md`. Every `Ruling:` line in `progress.md` and `final-fix-report.md` must be reported to the owner at the end, with its cost-if-wrong.
-- **Done since the 2026-12-06 handoff:**
-  - Round 6: the Windows `build-test` red was the test's fake xcrun. `pwsh -File` splits `--stdout=C:\...` at the drive colon; the fake now reads its raw arguments. Finding 21 gave the simulator's simctl calls bounds from one table.
-  - Finding 22: the DT-mode mirror drops `OSLogType.debug`, so BNPERF marks never reached the console. Owner rulings:
-    - 2026-12-06: a logging profile. That rested on my false premise: Apple documents `com.apple.system.logging` as macOS only.
-    - 2026-12-07, which replaces it: under `OS_ACTIVITY_DT_MODE`, BnPerfMark writes each mark straight to fd 2 instead of os_log. This is a product change, with a dated design amendment. The backport `perf/v0.15.0-marks` got a third commit with the same change, now at `f935895c`, and the profile route was removed (round 9).
-  - Finding 23: simctl creates no file under the host's `/var/folders` temp folder, so every simulator capture was empty. The capture folder now sits under the run's `-Out` (round 8).
-  - Round 9 also fixed review findings I2 (q1's default console must hold at least one line), I3 (`Stop-App` polls bounded by the grace left, a failed poll unknown) and M1 (no host path in the missing-file error).
-  - The first green dry run is perf.yml 47708968365 on `cb1d2d8c`. Task 8 Step 4 is done: the screenshots are in `docs/assets/ios-device-kit/`, and the summary is in the record.
-  - On `826e5832` everything is green: perf.yml 47758890876 with the fd-2 marks, ios.yml 47758899967 with the new XCTests (322 expected), and ci.yml 47758900177.
-  - The .NET count is 3394. The record holds 185 mutants over 33 facts.
-  - Cleanup: `scratch/19.7-sim-diag` and the worktrees `/tmp/bn-simdiag` and `/tmp/bn-backport` are deleted. `/tmp/bn-backport9`, branch `t9-backport` at `f935895c`, is pushed and can be removed.
+- **Branch:** `feat/19.7-device-kit`, PR #785, **ready for review** (no longer a draft). Local worktree branch `feat/19.7-device-kit-wt` in the `bridge-cse_01RwoARguk9MRsFq94qttLjs` worktree; push with `git push origin HEAD:feat/19.7-device-kit`.
+- **SDD ledger:** `.superpowers/sdd/2026-12-05-phase-19.7-real-iphone-session/` in that worktree (git-ignored). `progress.md` is the log; `final-fix-report.md` has rounds 1 to 13; briefs `round-6-brief.md` to `round-13-brief.md`; CodeRabbit's findings in `coderabbit-a029c24c.md`.
+- **Done in this session:**
+  - All 8 round-9 Swift mutants red on ios.yml 47760956981, and all 5 round-10 mutants on 47763408212, each with an unmutated control. Rows in the record under "Swift mutants on ios.yml". Scratch branches deleted.
+  - Opus re-review of `994ab6f6..826e5832` + backport `f935895c`: 1 Important (the device default-console floor passed on devicectl's own lines) + 4 Minor, fixed in round 10. Re-review of round 10: 3 Minor, fixed in round 11.
+  - Every check green on `a029c24c`, including perf.yml 47766516934. PR body updated, PR marked ready.
+  - CodeRabbit review 6217336489, CHANGES_REQUESTED, 13 findings: 12 fixed in round 12, CR-4822268908 (click quiet wait) declined with a ruling. Every thread has a reply naming the fix commit or the reason.
+  - Round 13 fixed a Windows-only red in two round-12 facts: the regex wanted the script path bare, and Windows prints it single-quoted.
+  - The .NET count is 3410 (ci.yml and README updated in round 12). The record holds 225 mutants over 41 facts. The XCTest baseline is 322.
+  - perf.yml 47896167148 on `0785d883` with `ios_device_kit=true` and `head_sdk=11.0.100` passed: the new head_sdk path of the device build ran.
+  - ios on `0785d883` failed only the baseline count, 321 of 322: #395, an interleaved log line. Commented there.
+  - `/tmp/bn-backport9` removed; `perf/v0.15.0-marks` is at `f935895c` on origin.
 - **Open, in order:**
-  1. **Prove the 8 Swift mutants red on ios.yml.** They are listed under "Swift mutants for the controller" in `final-fix-report.md` Round 9: `sw-fd2-drop`, `sw-both`, `sw-always-fd2`, `sw-never-fd2`, `sw-gate-mark`, `sw-gate-bootstart`, `sw-gate-content` and `sw-newline`, all in `BnPerfMark.swift`. Use one ios.yml dispatch from a scratch branch, using the matrix loop recipe in memory `ios-matrix-mutant-loop`. Add each red line to the record's pin-red table, then delete the scratch branch.
-  2. **Review round 9.** Run a scoped Opus re-review of `994ab6f6..826e5832` plus backport commit `f935895c`, and fix its findings in-change. When a round ends, the implementer runs the whole `tests/BlazorNative.Runtime.Tests` project once, not just the filter: round 8 missed a PinPopulationTests red.
-  3. **Hand the PR over.** Mark PR #785 ready once every check is green on the final head, then let CodeRabbit review it. Phase 19.7 stays `active`: Tasks 10 and 11 wait on the maintainer.
-  4. **Report the rulings.** Give the owner every `Ruling:` line from the ledger with its cost-if-wrong. Remove `/tmp/bn-backport9`.
+  1. **CI has not run on the head.** From about 19:27 UTC on 2026-12-07, GitHub Actions created only one run for `02fd2abc`, and it ended `startup_failure`. A docs.yml dispatch, 47900781982, stayed queued with no job. GitHub's status page showed Actions operational, so look at the account's Actions minutes or spending limit. When runs start again, push or re-trigger, and confirm every check on the head. The Windows `build-test` must be green, which proves round 13.
+  2. **CodeRabbit's review is still CHANGES_REQUESTED** on `a029c24c`. It does not re-review commits it has seen. Ask it for a review of the new commits, or leave the dismiss-and-admin-merge decision to the owner, as on #784 and #777. Check `reviewDecision` and unresolved threads, not only the checks.
+  3. Phase 19.7 stays `active`. Tasks 10 and 11 wait on the external maintainer's sessions. Merging the kit PR is the owner's call.
+- **Rulings:** reported to the owner on 2026-12-07; all of them are in the ledger.
 - **Lessons:**
-  - CI diagnostics found causes that local tests could not, because the fakes write their own files. Before assuming, check the simulator's behaviour on a scratch branch.
-  - The first diag3 dispatch was wasted: it inserted the step after the last `simctl listapps`, which belongs to the skipped `simulator` job. Anchor on the target job's own step name.
-  - Workflow job logs are served only once the job completes. Cancel the scratch run after its DIAG step to read them.
-  - A premise I gave the owner was false (the iOS logging profile). Verify platform support before offering an option.
+  - A container restart killed an implementer mid-round. Its commits survived, and its uncommitted work was saved as a WIP commit, then squashed by the next agent. Check `git status` after any restart.
+  - The CI log truncates `Assert.Matches` values at 50 characters, which hid the Windows cause. Round 13's helper prints the whole line.
 
 ## Current Position
 
