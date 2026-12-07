@@ -1,35 +1,34 @@
 # Session State
 
-**Last session:** 2026-12-06
+**Last session:** 2026-12-07
 **Milestone:** 19, 1.0 Readiness and Performance, `[status: active]` since 2026-11-17.
-**Phase:** 19.7, real-iPhone session, `[status: active]` since 2026-12-06. Part 1 (Tasks 1 to 9) is implemented and in its final fix loop. Tasks 10 and 11 wait on the maintainer's sessions. 19.8 is complete (2026-12-04). 19.9, the 1.0 decision, is pending and waits on 19.7 and release *N+1*.
+**Phase:** 19.7, real-iPhone session, `[status: active]` since 2026-12-06. Part 1 (Tasks 1 to 9) is implemented, fix rounds 1 to 9 are done and every lane is green on `826e5832`; Swift mutant reds, a round-9 re-review and the PR handover remain. Tasks 10 and 11 wait on the maintainer's sessions. 19.8 is complete (2026-12-04). 19.9, the 1.0 decision, is pending and waits on 19.7 and release *N+1*.
 
-## Handoff 2026-12-06: finish 19.7 Part 1
+## Handoff 2026-12-07: finish 19.7 Part 1
 
-- **Branch:** `feat/19.7-device-kit` at `c0bcf415`, draft PR #785. The local worktree branch is named `feat/19.7-device-kit-wt` because another idle worktree holds the name, so push with `git push origin HEAD:feat/19.7-device-kit`.
-- **SDD ledger:** `.superpowers/sdd/2026-12-05-phase-19.7-real-iphone-session/progress.md`, in the `bridge-cse_01RwoARguk9MRsFq94qttLjs` worktree. It is git-ignored, so read it by absolute path. Fix rounds are in `final-fix-report.md` and the findings in `final-findings.md`. Every `Ruling:` line in the ledger must be reported to the owner at the end.
-- **Done:**
-  - Tasks 1 to 9, each task-reviewed.
-  - The final whole-branch review, then fix rounds 1 to 5 covering findings 1 to 20 and the residuals.
-  - The backport `perf/v0.15.0-marks` is at `2f95489e`.
-  - `build-ios-device` is green for both sides. First proven in run 47640338434.
-  - The .NET count is 3384, with the README twin.
-  - The record `docs/plans/2026-12-06-phase-19.7-record.md` holds the pin-red table: 121 mutants.
-  - Filed #786: `AGENTS.md` states a stale count.
+- **Branch:** `feat/19.7-device-kit` at `826e5832`, draft PR #785. The local worktree branch is `feat/19.7-device-kit-wt` in the `bridge-cse_01RwoARguk9MRsFq94qttLjs` worktree; push with `git push origin HEAD:feat/19.7-device-kit`.
+- **SDD ledger:** `.superpowers/sdd/2026-12-05-phase-19.7-real-iphone-session/` in that worktree, git-ignored, read by absolute path. `progress.md` is the log, `final-fix-report.md` has rounds 1 to 9, the briefs are `round-6-brief.md` to `round-9-brief.md`. Every `Ruling:` line in `progress.md` and `final-fix-report.md` must be reported to the owner at the end, with its cost-if-wrong.
+- **Done since the 2026-12-06 handoff:**
+  - Round 6: the Windows `build-test` red was the test's fake xcrun. `pwsh -File` splits `--stdout=C:\...` at the drive colon; the fake now reads its raw arguments. Finding 21 gave the simulator's simctl calls bounds from one table.
+  - Finding 22: the DT-mode mirror drops `OSLogType.debug`, so BNPERF marks never reached the console. Owner rulings:
+    - 2026-12-06: a logging profile. That rested on my false premise: Apple documents `com.apple.system.logging` as macOS only.
+    - 2026-12-07, which replaces it: under `OS_ACTIVITY_DT_MODE`, BnPerfMark writes each mark straight to fd 2 instead of os_log. This is a product change, with a dated design amendment. The backport `perf/v0.15.0-marks` got a third commit with the same change, now at `f935895c`, and the profile route was removed (round 9).
+  - Finding 23: simctl creates no file under the host's `/var/folders` temp folder, so every simulator capture was empty. The capture folder now sits under the run's `-Out` (round 8).
+  - Round 9 also fixed review findings I2 (q1's default console must hold at least one line), I3 (`Stop-App` polls bounded by the grace left, a failed poll unknown) and M1 (no host path in the missing-file error).
+  - The first green dry run is perf.yml 47708968365 on `cb1d2d8c`. Task 8 Step 4 is done: the screenshots are in `docs/assets/ios-device-kit/`, and the summary is in the record.
+  - On `826e5832` everything is green: perf.yml 47758890876 with the fd-2 marks, ios.yml 47758899967 with the new XCTests (322 expected), and ci.yml 47758900177.
+  - The .NET count is 3394. The record holds 185 mutants over 33 facts.
+  - Cleanup: `scratch/19.7-sim-diag` and the worktrees `/tmp/bn-simdiag` and `/tmp/bn-backport` are deleted. `/tmp/bn-backport9`, branch `t9-backport` at `f935895c`, is pushed and can be removed.
 - **Open, in order:**
-  1. **Windows `build-test`.** ci.yml run 47674904786 on `c0bcf415`: `SimulatorStart_PassesTheEnvironment_KeepsThePid_AndCleansUp` fails on Windows only, with "Collections differ at pos 0", on both TFMs. Read the full message with `gh run view 47674904786 --log-failed`, fix the root cause and keep the test unskipped. The other two Windows failures are fixed.
-  2. **Finding 21, the simulator dry run.** perf.yml `device-kit-dryrun` has failed on every dispatch, most recently run 47668707340, each time with a simctl call timing out after a launch. The scratch diagnostic, run 47674339222 on branch `scratch/19.7-sim-diag`, settled the cause:
-     - With `OS_ACTIVITY_DT_MODE=YES` and `BN_LOG_LEVEL=Verbose`, `simctl spawn launchctl list` takes 14 s and `simctl terminate` takes 26 s.
-     - Plain and DT-mode-only launches take about 1 s.
-     - The `--stdout/--stderr` files do fill: 25 KB of stderr.
-     - The fix is generous simulator bounds, such as 90 s for terminate and launchctl and a matching capture budget, with pins.
-  3. **Re-dispatch and record.** Re-dispatch `perf.yml` with `ios_device_kit=true` until all four jobs pass. Then do Task 8 Step 4: commit `layout.png`, `scroll.png` and `image.png` from artifact `device-kit-dryrun` under `docs/assets/ios-device-kit/`, and add the dry run's `summary.md` to the record.
-  4. **Review the fixes.** Run a scoped re-review of rounds 5 and 21, on Opus.
-  5. **Clean up the scratch work.** Delete branch `scratch/19.7-sim-diag` and the worktrees `/tmp/bn-simdiag` and `/tmp/bn-backport`.
-  6. **Hand the PR over.** Mark PR #785 ready when every check is green, then let CodeRabbit review it. Phase 19.7 stays `active`: Tasks 10 and 11 remain.
+  1. **Prove the 8 Swift mutants red on ios.yml.** They are listed under "Swift mutants for the controller" in `final-fix-report.md` Round 9: `sw-fd2-drop`, `sw-both`, `sw-always-fd2`, `sw-never-fd2`, `sw-gate-mark`, `sw-gate-bootstart`, `sw-gate-content` and `sw-newline`, all in `BnPerfMark.swift`. Use one ios.yml dispatch from a scratch branch, using the matrix loop recipe in memory `ios-matrix-mutant-loop`. Add each red line to the record's pin-red table, then delete the scratch branch.
+  2. **Review round 9.** Run a scoped Opus re-review of `994ab6f6..826e5832` plus backport commit `f935895c`, and fix its findings in-change. When a round ends, the implementer runs the whole `tests/BlazorNative.Runtime.Tests` project once, not just the filter: round 8 missed a PinPopulationTests red.
+  3. **Hand the PR over.** Mark PR #785 ready once every check is green on the final head, then let CodeRabbit review it. Phase 19.7 stays `active`: Tasks 10 and 11 wait on the maintainer.
+  4. **Report the rulings.** Give the owner every `Ruling:` line from the ledger with its cost-if-wrong. Remove `/tmp/bn-backport9`.
 - **Lessons:**
-  - Watch the PR's own ci.yml, not only the dispatched perf.yml. Windows `build-test` was red from `7655560e` to `c0bcf415` unnoticed.
-  - PowerShell variable names are case-insensitive, so dot-sourcing the collector inside a function rebinds same-named locals.
+  - CI diagnostics found causes that local tests could not, because the fakes write their own files. Before assuming, check the simulator's behaviour on a scratch branch.
+  - The first diag3 dispatch was wasted: it inserted the step after the last `simctl listapps`, which belongs to the skipped `simulator` job. Anchor on the target job's own step name.
+  - Workflow job logs are served only once the job completes. Cancel the scratch run after its DIAG step to read them.
+  - A premise I gave the owner was false (the iOS logging profile). Verify platform support before offering an option.
 
 ## Current Position
 
