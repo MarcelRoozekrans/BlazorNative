@@ -806,6 +806,19 @@ jobs:
       - name: Fetch the baseline commit
         run: git fetch --no-tags origin ${{ needs.validate.outputs.baseline_sha }}
 
+      # As in build-ios: a head_sdk input replaces the SDK in HEAD's global.json, the tree build.sh builds the
+      # head side in and whose dotnet --version it records; the v015 side's worktree keeps its own global.json.
+      - name: Pin HEAD's SDK (head_sdk input)
+        if: ${{ matrix.side == 'head' && inputs.head_sdk != '' }}
+        shell: pwsh
+        env:
+          HEAD_SDK: ${{ inputs.head_sdk }}
+        run: |
+          $j = Get-Content global.json -Raw | ConvertFrom-Json
+          $j.sdk.version = $env:HEAD_SDK
+          $j | ConvertTo-Json -Depth 5 | Set-Content global.json
+          Get-Content global.json
+
       # HEAD builds on 11.0.100, the baseline on its own 10.0.401; both pins resolve from these two.
       - name: Setup .NET SDKs
         uses: actions/setup-dotnet@v6
@@ -813,6 +826,13 @@ jobs:
           dotnet-version: |
             11.0.x
             10.0.x
+
+      # The pinned version itself, which neither line above need hold.
+      - name: Setup .NET SDK (head_sdk input)
+        if: ${{ matrix.side == 'head' && inputs.head_sdk != '' }}
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.head_sdk }}
 
       - name: Install XcodeGen
         run: brew install xcodegen
