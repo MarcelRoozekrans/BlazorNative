@@ -169,11 +169,14 @@ which it was and what the app's lines look like on a phone. This is the first ti
    BnHost entries show in Settings, allow it on both.
    *Evidence: a recording of the capture, the denial and the cancel.*
 2. **Face ID or Touch ID, and the secure-storage read side.** Open the Secure storage page. "Set" always
-   stores an auth-bound secret. Check that:
-   - "Authenticate" shows the real Face ID or Touch ID prompt, and success returns a status;
+   stores an auth-bound secret. On a fresh install there is no secret yet, and "Unlock" would report
+   `NotFound`, so tap "Set" first and check that it shows `status:Ok`. Then check that:
+   - "Authenticate" shows the real Face ID or Touch ID prompt, and success shows `status:Authenticated`;
+   - on "Authenticate", a cancel shows `status:Cancelled` and a failed match (fail the prompt on purpose)
+     `status:Failed`, each with no hang. "Authenticate" reports the biometric status, which tells these apart;
    - "Unlock" with the prompt succeeds and returns the value;
-   - a cancel, and a failed match (fail the prompt on purpose), each return `AuthFailed` with no hang,
-     on "Authenticate" and on "Unlock";
+   - on "Unlock", a cancel and a failed match each show `status:AuthFailed`, with no hang. Secure storage folds
+     every refused prompt into `AuthFailed`;
    - "Get (plain)", a get without the prompt, is refused as `AuthFailed` and no value leaks;
    - "Delete" removes the secret; record what "Unlock" reports afterwards.
 
@@ -245,8 +248,8 @@ block 0 being the warm-up. Each side's `q1` asks you to tap `Click` three times 
 During a `click` block the script asks you to tap `Click` ten times, one tap at a time, slowly
 enough that `Count: n` updates before the next tap.
 
-A stray or missed tap refuses the block, and the script asks for the same block again at once: tap
-it again when asked. The collector's message names a rerun command; do not run it yourself, since the
+A stray or missed tap refuses the block, and so does a tap whose frame did not arrive; the script asks
+for the same block again at once: tap it again when asked. The collector's message names a rerun command; do not run it yourself, since the
 script is already asking for the block again. After two refused retries of one block it stops. Whenever it stops, fix the
 cause, then run the same command again with `-Resume` added at the end:
 
@@ -258,7 +261,9 @@ The script prints that command in full as its last line. `-Resume` keeps every b
 already collected and carries on with the rest; `q1` runs again. If `q1` itself failed, send its
 message with the bundle, then collect the rest without it: the script then prints the same command
 with `-Phases boot,click -Resume`, and that is the one to run. The printed line repeats your
-`-Device` value, so leave it out of the failure message you send. After a resume the first run of
+`-Device` value, so leave it out of the failure message you send. `-Resume` continues only the build
+that collected the runs already there: if you rebuild or reinstall a side to fix the cause, it refuses to
+start, and you collect into a fresh folder instead, with a new `-Out`. After a resume the first run of
 each side has no fresh warm-up; that biases one run in 20 at most a little, and needs nothing from you.
 
 When it finishes, from the repository root:

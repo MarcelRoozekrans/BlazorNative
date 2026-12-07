@@ -223,7 +223,8 @@ nothing (finding 23, CI runs 47695184957 and 47703058206). A launch whose two fi
 after 30 s fails with `simctl wrote no --stdout/--stderr file under .bn-sim-console-<guid> in the run's -Out folder ...`,
 and the app is stopped. The message names the folder by its leaf only, so no host path reaches a log. A
 folder left behind by a killed collector would read to PerfReport as a side without `meta.json`, a failure that
-names it; delete it. simctl creates them and may replace a file already at
+names it, so the next simulator capture into the same `-Out` folder removes every such folder before it makes
+its own: one collector at a time writes there. A killed run that is never resumed leaves it; delete it. simctl creates them and may replace a file already at
 the path, so none is created beforehand, and a tail waits for a missing file and rereads a file cut shorter.
 It also reopens a path whose file's length lies outside what the open handle could have reached by appending.
 That is a heuristic on lengths, not a test of identity: a replacement of the same length is missed until it
@@ -261,11 +262,18 @@ Kinds, one per call:
 
 - `boot` launches PerfProbe at Verbose and waits 60 s, 180 s on a simulator, for exactly one `boot.start` and
   one `boot.content`.
-- `click` launches PerfProbe at Verbose and asks the operator to tap `Click` `-Clicks` times. A block is
-  accepted once every dispatch mark and the last click's `frame.applied` have arrived and a 5 s quiet window
-  has passed. Any surplus or missing mark refuses the block; nothing is truncated or paired.
+- `click` launches PerfProbe at Verbose and asks the operator to tap `Click` `-Clicks` times. The wait ends
+  once every dispatch mark and the last click's `frame.applied` have arrived, then a 5 s quiet window drains
+  the late .NET marks. That window is bounded at 30 s and best-effort: a console that never goes quiet ends it
+  at 30 s, by when the accepted taps' marks have had 30 s to arrive and a later tap has shown at least its
+  `dispatch.post`. Any surplus or missing mark refuses the block, and so does a click without the frame
+  PerfReport pairs with it: exactly one `frame.recv` after its `dispatch.handler` and before the next click's
+  `dispatch.post`, and a `frame.applied` for it. PerfReport would drop that click's sample, and its 5% limit is
+  over all of a side's measured clicks, 30 in session 2, so a second drop anywhere in a side would fail the
+  report after the session. Nothing is truncated or paired.
 - `q1` launches at the default level, with `-Q1Clicks` taps (default 3, `0` skips the prompt) and a 20 s
-  quiet window, and asserts the console holds no `BNPERF` line and no .NET line below Warn, with two
+  quiet window within 60 s, which is enforced: the quietness is the measurement, so a console that never goes
+  quiet is a violation. It asserts the console holds no `BNPERF` line and no .NET line below Warn, with two
   controls: that the app ran, and that the console held at least one line from the app, so an empty capture
   cannot pass as quiet. On a device the console also holds `devicectl`'s own lines, so there only a line with
   the `os_log` mirror's `<process>[<pid>:<tid>]` counts, the prefix of every mirror line the simulator dry runs
@@ -295,14 +303,19 @@ the CoreDevice identifier and the `coredevice.local` hostnames from `devicectl d
 messages are redacted too, as is a failed stop that `interleave.ps1` reports. The match is literal; the
 name is case-sensitive and the rest are not. An empty or one-character name or UDID throws, and an alias
 that short is ignored. A device fact that redaction would change, such as `model: iPhone 15` on a phone
-named `iPhone`, is refused, naming the rename under Settings > General > About > Name. Do not put a device
-name, UDID or team id in `-Sdk`, `-Commit` or `-FactsFile`.
+named `iPhone`, is refused, naming the rename under Settings > General > About > Name. So is a file in which
+redaction would change a `BNPERF` mark, from `BNPERF` to the end of its line: a phone named like a mark's
+token, such as `boot` or `seq`, or a `-Device` alias found in a `t=` value, would leave a mark PerfReport
+cannot read. Do not put a device name, UDID or team id in `-Sdk`, `-Commit` or `-FactsFile`.
 
 Failures name what to do:
 
 - `click capture: <reason>; seen N dispatch.post, ... marks for K clicks; rerun this block with -Run <n> -Force`:
   a tap was missed or doubled, or the last frame did not arrive; exit 3. Run alone, run that block again
   with the command shown. Under `interleave.ps1` do not: it asks for the block again itself.
+- `click capture: click <k>: no frame.recv ...`, `... frame.recv marks ...` or `... no frame.applied for its
+  frame.recv, so PerfReport would drop its sample; rerun this block with -Run <n> -Force`: every tap arrived,
+  but one click's frame cannot be paired; exit 3, asked for again the same way.
 - `the console capture ended with exit <code> before <what>`: the app or the capture died, and the last
   console lines follow. Check the device is unlocked and connected, then rerun.
 - `<bundle> still running after terminate`: the app would not stop. Close it on the phone and rerun. On a
@@ -314,6 +327,8 @@ Failures name what to do:
   removed.
 - `refusing to write <path>: it still holds the device name or UDID after redaction`: nothing was written
   for that file; report it as a bug.
+- `refusing to write <path>: redaction changed a BNPERF mark`: the phone's name or another identifier occurs
+  in a mark. Rename the phone, or pass its CoreDevice identifier as `-Device`, then collect the run again.
 
 Session 2 command, which interleaves both sides on one iPhone:
 
@@ -339,9 +354,14 @@ other failure, such as a run log that already exists, a capture that died or a `
 and is not retried. Such a failure, or a third refusal, stops the script, which prints the command that
 continues: the same command with `-Resume` added. `-Resume` skips each boot or click run whose
 `<kind>-<n>.log` is already in `<Out>/<side>` and keeps the alternation for the rest. A failed run wrote no
-log, and the collector writes each log to a `.tmp` first and moves it into place, so a run is either
-collected whole or collected again. `q1` writes no run log, so it runs again; when `q1` itself failed, the
-printed command also drops `q1` from `-Phases`, since it would fail first again. The printed command
+log: the collector writes each boot or click log to a `.tmp` and moves it into place only after the run has
+ended well, the app's stop included, so a run is either collected whole or collected again. A skipped run
+never reaches the collector, which is where a side's `meta.json` is compared with `-Sdk` and `-Commit`, so
+`-Resume` first compares each side's `meta.json` in `<Out>` with `-HeadMeta` and `-BaseMeta` and refuses to
+start when one names another build, such as a side rebuilt and reinstalled during the recovery: collect that
+build into a fresh `-Out`. `q1` writes no run log, so it runs again; when `q1`'s collector itself failed, the
+printed command also drops `q1` from `-Phases`, since it would fail first again. A failure before `q1`'s
+collector ran, such as stopping the other side's app, keeps `q1`. The printed command
 repeats the `-Device` value as typed.
 
 After a resume the first run of each side has no warm-up of its own before it. The bias is small: each
