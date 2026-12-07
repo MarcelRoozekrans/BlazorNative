@@ -369,52 +369,52 @@ inventory shape, which is why it has not happened yet.
 
 ## 8. Seeing `Debug` and `Verbose` on a real device
 
-**Without the environment variable and the logging profile below, you cannot.** That is
-not a figure of speech — it was measured during the device-verification run on an iPhone 17
-Pro Max, and it cost that run real time before anyone worked out why.
+**You cannot see the shell's own `Debug` and `Verbose` `os_log` lines on a phone, and only part
+of the way there is measured on one.** Here is the chain, with what was measured where.
 
-Here is the whole chain. `BnLog` maps both `Debug` and `Verbose` onto `OSLogType.debug`,
-which the unified log **drops** unless the subsystem has been enabled for capture — and
-`log config`, the command that enables one, has no `--device` flag. On macOS 26
-`log stream` lost device support, so you cannot watch the log live either. That leaves
-stdio: `devicectl device process launch --console` carries fd 1 and fd 2, and setting
-`OS_ACTIVITY_DT_MODE=YES` asks the OS to **mirror** `os_log` output onto fd 2 so it
-arrives there too.
+`BnLog` maps both `Debug` and `Verbose` onto `OSLogType.debug`, which the unified log **drops**
+unless debug has been enabled for the subsystem. `log config`, the command that enables one,
+has no `--device` flag, and the logging configuration profile that enables one, the
+`com.apple.system.logging` payload, is documented by Apple for macOS only. On macOS 26
+`log stream` lost device support, so you cannot watch the log live either. That leaves stdio:
+`devicectl device process launch --console` carries fd 1 and fd 2, and setting
+`OS_ACTIVITY_DT_MODE=YES` asks the OS to **mirror** `os_log` output onto fd 2.
 
-Except the shell's `BnStderrPump` claims fd 2 with `dup2` inside
-`HostViewController.viewDidLoad`, immediately after the XCTest guard, so the mirror used
-to land in the pump's own pipe. One UIKit line arrived before the install, and then
-nothing, even at Verbose.
+**Measured on an iPhone 17 Pro Max, during the September 2026 device run, with that variable
+set:** the shell's `BnStderrPump` claimed fd 2 with `dup2` inside
+`HostViewController.viewDidLoad`, immediately after the XCTest guard, so the mirror landed in the
+pump's own pipe. One UIKit line arrived before the install, and then nothing, even at Verbose.
 
-**The shell now stands aside.** When `OS_ACTIVITY_DT_MODE` is set in the environment,
-`BnStderrPump.install()` returns immediately without creating the pipe or touching fd 2,
-and the mirror reaches your console.
+**The shell now stands aside.** When `OS_ACTIVITY_DT_MODE` is set, `BnStderrPump.install()`
+returns immediately without creating the pipe or touching fd 2, so fd 2 stays the console. No
+device run has measured what arrives since that fix.
 
-**The mirror still drops `OSLogType.debug`.** It carries a debug record only when debug is
-enabled for the record's subsystem, the same condition the unified log applies everywhere
-else. A phone has no `log config`, but it takes an Apple logging configuration profile: a
-`.mobileconfig` with a `com.apple.system.logging` payload that sets the subsystem's level to
-Debug. The repository ships one for `io.blazornative`,
-`scripts/ios-device/io.blazornative.debug-logging.mobileconfig`; for your own subsystem,
-copy it and change the subsystem key, the identifiers and both UUIDs.
+**Measured on a simulator, in phase 19.7:** with the variable and `BN_LOG_LEVEL=Verbose`, the
+mirror carried no `Debug`-level record of the shell until `log config` had enabled debug for
+`io.blazornative`. The .NET runtime's own lines, which it writes to stderr, did arrive at the
+level `BN_LOG_LEVEL` allows.
 
-:::note Corrected on 2026-12-06
-This section used to say the variable alone carried Debug and Verbose. A simulator run in
-phase 19.7 showed otherwise: with the variable and `BN_LOG_LEVEL=Verbose`, no Debug-level
-line arrived until `log config` had enabled debug for `io.blazornative` (finding 22 in
-`docs/plans/2026-12-06-phase-19.7-record.md`). No device run had measured Debug lines after
-the pump fix.
+**What reaches the console, then, is stderr.** Under the variable the .NET runtime's lines
+arrive as plain console text, and the shell's perf marks too: `BnPerfMark` writes each
+`BNPERF` line straight to fd 2 under `OS_ACTIVITY_DT_MODE`, instead of logging it, so the
+perf collector can read them from a phone. The rest of the shell's `Debug` and `Verbose` lines
+stay `os_log` records, which the mirror drops.
+
+:::note Corrected on 2026-12-06 and on 2026-12-07
+This section first said the variable alone carried Debug and Verbose. A simulator run in phase
+19.7 showed otherwise (finding 22 in `docs/plans/2026-12-06-phase-19.7-record.md`), and the
+section then pointed at a logging profile for the phone, which Apple documents for macOS only
+(finding 24). The perf marks now go to stderr instead. It also used to attribute more to the
+September iPhone run than that run measured: only the pump's swallowing of the mirror was
+measured there.
 :::
 
-The recipe, then:
+The recipe, for the console a phone can give you:
 
-1. Install the logging profile on the phone: AirDrop it, open Settings, tap "Profile
-   Downloaded", Install, and enter the passcode. Remove it under Settings > General > VPN &
-   Device Management when you are done.
-2. Set `OS_ACTIVITY_DT_MODE=YES` in the scheme's *Run → Arguments → Environment
+1. Set `OS_ACTIVITY_DT_MODE=YES` in the scheme's *Run → Arguments → Environment
    Variables* — or pass it at launch. Set `BN_LOG_LEVEL` too, or the threshold is
-   `warn` and there is nothing at these levels to see ([Logging](../logging.md)).
-3. Launch with the console attached:
+   `warn` and there is nothing below it to see ([Logging](../logging.md)).
+2. Launch with the console attached:
 
    ```bash
    xcrun devicectl device process launch \
@@ -423,22 +423,22 @@ The recipe, then:
      com.example.myapp
    ```
 
-4. Expect two kinds of line interleaved: the mirrored `os_log` entries — the shell's own
-   `io.blazornative` categories, at Debug and Verbose only while the profile is installed,
-   and at Info and above without it — and whatever the process writes to stdout and stderr
-   directly.
+3. Expect whatever the process writes to stdout and stderr: the .NET runtime's lines and, at
+   Verbose, the `BNPERF` marks. Mirrored `os_log` entries the mirror keeps may arrive too, such
+   as that UIKit line. These expectations come from the simulator and from the code; phase
+   19.7's device session is their first measurement on a phone.
 
 **What it costs.** With the pump standing aside, the .NET runtime's `Console.Error`
 output is no longer parsed into levelled, categorised unified-log entries; it arrives as
 plain console text. That is a fair trade for one debugging launch and a bad default,
 which is why it is opt-in.
 
-:::warning Without both switches, these two levels are invisible on a device
-Without the variable the pump is installed, it owns fd 2, and `Debug`/`Verbose` reach
-neither the console nor a log collected off-device. Without debug enabled for the
-subsystem, by the profile on a device, the mirror drops them too. `error`, `warn` and
-`info` are unaffected — they map onto `OSLogType` levels the unified log keeps. On the
-simulator, `log config` enables the subsystem instead of a profile:
+:::warning The shell's own `Debug` and `Verbose` `os_log` lines are invisible on a device
+Without the variable the pump is installed, it owns fd 2, and nothing below `info` reaches
+the console or a log collected off-device. With it, the mirror still drops `OSLogType.debug`
+unless debug is enabled for the subsystem, and a phone has no way to enable it. `error`,
+`warn` and `info` are unaffected — they map onto `OSLogType` levels the unified log keeps. On
+the simulator, `log config` enables the subsystem:
 `xcrun simctl spawn <udid> log config --subsystem io.blazornative --mode level:debug`.
 :::
 

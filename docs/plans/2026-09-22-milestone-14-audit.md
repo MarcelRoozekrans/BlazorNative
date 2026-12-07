@@ -154,6 +154,10 @@ Debug line after the fix, and the recorded method was incomplete. The mirror dro
 records unless debug is enabled for the subsystem, by a logging profile on a phone; a simulator run in
 phase 19.7 showed none with the variable alone. §8 and `logging.md` now say so.*
 
+*Note, 2026-12-07 (phase 19.7, finding 24): no logging profile can do that on a phone; Apple's schema
+gives the payload for macOS only. The perf marks now go straight to fd 2 under the variable, and the
+shell's other Debug and Verbose lines stay invisible on a device. §8 says so.*
+
 ### 9. The four documentation landmines fixed, `$(AppIdentifierPrefix)` among them — **MET, and exceeded**
 
 Fourteen targets rather than four. `$(AppIdentifierPrefix)` is done, with a `codesign -d

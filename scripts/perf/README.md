@@ -220,7 +220,8 @@ line of at most 200 characters, so every entry stays one line. The parser ignore
 the run's `-Out` folder that the stop removes. They do not go under the host's temp folder: on macOS that is the
 per-user `/var/folders/.../T`, and there simctl returned a pid but created neither file, so the capture read
 nothing (finding 23, CI runs 47695184957 and 47703058206). A launch whose two files are both still missing
-after 30 s fails with `simctl wrote no --stdout/--stderr file under <folder> ...`, and the app is stopped. A
+after 30 s fails with `simctl wrote no --stdout/--stderr file under .bn-sim-console-<guid> in the run's -Out folder ...`,
+and the app is stopped. The message names the folder by its leaf only, so no host path reaches a log. A
 folder left behind by a killed collector would read to PerfReport as a side without `meta.json`, a failure that
 names it; delete it. simctl creates them and may replace a file already at
 the path, so none is created beforehand, and a tail waits for a missing file and rereads a file cut shorter.
@@ -235,7 +236,10 @@ on to its own deadline. That poll takes no `ps` snapshot, since its error is dro
 while a Verbose app floods the log: CI run 47674339222 measured `launchctl list` at 14 s and `simctl
 terminate` at 26 s, against 1 s each after a plain launch. So on a simulator every simctl call is bounded at
 90 s and every wait that polls through one, the stop's confirmation and the boot, click and q1 marks, at
-180 s. A device keeps its bounds. `Get-TransportBounds` names them all. A `simctl` or
+180 s. The stop's confirmation polls as the waits do: each simulator poll is bounded by the grace left, at
+most 90 s and at least 1 s, takes no `ps` snapshot, and a poll that fails is unknown, so a slow or failed
+poll cannot end the stop early or carry it far past its 180 s; a stop whose last poll failed says what that
+poll said. A device keeps its bounds. `Get-TransportBounds` names them all. A `simctl` or
 `devicectl` call that times out appends the matching `ps` lines, for simctl, devicectl, the app and
 CoreSimulator, to its error, each cut to pid, ppid, state, elapsed time and a name from a fixed list (xcrun,
 simctl, devicectl, BnHost, launchd_sim, CoreSimulatorService) or `<other>`, so no text of the command, such as
@@ -261,18 +265,20 @@ Kinds, one per call:
   accepted once every dispatch mark and the last click's `frame.applied` have arrived and a 5 s quiet window
   has passed. Any surplus or missing mark refuses the block; nothing is truncated or paired.
 - `q1` launches at the default level, with `-Q1Clicks` taps (default 3, `0` skips the prompt) and a 20 s
-  quiet window, and asserts the console holds no `BNPERF` line and no .NET line below Warn, with a control
-  that the app ran. Then it launches at Verbose and asserts all four boot marks.
+  quiet window, and asserts the console holds no `BNPERF` line and no .NET line below Warn, with two
+  controls: that the app ran, and that the console held at least one line, so an empty capture cannot pass
+  as quiet. Then it launches at Verbose and asserts all four boot marks.
 
-Launch environment: `boot` and `click` pass `OS_ACTIVITY_DT_MODE=YES`, which mirrors the app's `os_log`
-records to the console, `BN_LOG_LEVEL=Verbose` (the name, never a digit) and
-`BN_LAUNCH_COMPONENT=PerfProbe`. The mirror drops a debug-level record, and every mark is one, unless debug
-is enabled for the `io.blazornative` subsystem (phase 19.7, finding 22). On a simulator the collector runs
-`xcrun simctl spawn <d> log config --subsystem io.blazornative --mode level:debug` before every launch, at the
-simulator's query bound, and leaves it on; a failure names that command. On a phone the kit's logging profile,
-`scripts/ios-device/io.blazornative.debug-logging.mobileconfig`, enables it, and the maintainer installs it
-before session 1. A `q1` whose Verbose launch shows no mark at all adds a violation that names this cause for
-the transport. The default-level `q1` launch leaves `BN_LOG_LEVEL` out entirely. On the
+Launch environment: `boot` and `click` pass `OS_ACTIVITY_DT_MODE=YES`, `BN_LOG_LEVEL=Verbose` (the name,
+never a digit) and `BN_LAUNCH_COMPONENT=PerfProbe`. Under `OS_ACTIVITY_DT_MODE` the stderr pump stands aside
+and the shell's `BnPerfMark` writes each mark straight to fd 2, one `BNPERF ...` line per write, and no
+`os_log` record, so the console carries exactly one copy (phase 19.7, finding 24). The `os_log` mirror that
+the variable also turns on drops a debug-level record unless debug is enabled for `io.blazornative`
+(finding 22), and a phone offers no way to enable it. Both sides write their marks this way: HEAD from
+phase 19.7, v0.15.0 from the third 19.7 commit on `perf/v0.15.0-marks`. The collector sets nothing up on
+the target. A `q1` whose Verbose launch shows no mark at all adds a violation that names the likely cause: an
+app built before the fd-2 write when .NET Debug or Verbose lines did arrive, the launch environment when
+they did not. The default-level `q1` launch leaves `BN_LOG_LEVEL` out entirely. On the
 simulator transport the variables go in as `SIMCTL_CHILD_` ones.
 
 Output is the layout above, `<Out>/<side>/boot-<n>.log`, `click-<n>.log` and `meta.json`, plus two files at the

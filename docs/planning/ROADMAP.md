@@ -2401,6 +2401,8 @@ public-API change.** Four workstreams, grown from three by a review finding and 
 > observability.
 > *Note, 2026-12-06 (phase 19.7, finding 22): the recipe was incomplete and unmeasured on a device. The
 > mirror also needs debug enabled for `io.blazornative`, by a logging profile on a phone; §8 now says so.*
+> *Note, 2026-12-07 (phase 19.7, finding 24): the logging profile is macOS only, so a phone cannot enable
+> it. The perf marks now go straight to fd 2 under the variable; §8 says what stays invisible.*
 >
 > **#360's pin holes are closed**, so M14's central claim is unconditional rather than true-for-the
 > -shapes-we-tested: the scanner sees tokens wrapped across lines, stops reading string literals as

@@ -50,9 +50,13 @@
 // arrives as plain console text rather than tagged unified-log entries. WITHOUT
 // the variable the pump IS installed and those two levels are not visible on a
 // device at all. The variable is necessary, not sufficient: the mirror still
-// drops an `OSLogType.debug` record unless debug is enabled for the subsystem,
-// which on a phone takes a logging configuration profile (phase 19.7, finding
-// 22). Recorded on the website's iOS shell page.
+// drops an `OSLogType.debug` record unless debug is enabled for the subsystem
+// (phase 19.7, finding 22), and a phone has no way to enable it: `log config`
+// has no `--device`, and the logging profile payload is macOS only. So under the
+// variable BnPerfMark writes its marks straight to fd 2 instead (finding 24),
+// which this stand-aside leaves pointing at the console; the shell's other Debug
+// and Verbose lines stay invisible on a phone. Recorded on the website's iOS
+// shell page.
 //
 // ⚠ IRREVERSIBLE AND PROCESS-GLOBAL (design R2). `dup2` over fd 2 cannot be
 // meaningfully undone and captures the descriptor for the WHOLE process,
