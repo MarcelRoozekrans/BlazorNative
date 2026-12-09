@@ -39,9 +39,10 @@
 
   On ios-device a refused click block, a stray, missed or doubled tap, is asked for again in place: the same
   block, with -Force, up to two more times, before the script stops. The collector marks that failure with
-  exit 3; any other exit is not retried. When q1's collector itself failed, the printed command also drops q1
-  from -Phases, since a resume would run the failing q1 first again; when the failure came before q1's collector
-  ran, such as stopping the other side, q1 stays.
+  exit 3; any other exit is not retried. When q1's collector itself failed, the other side's q1 still runs
+  before the script stops, so each side has its q1, and the printed command also drops q1 from -Phases, since a
+  resume would run the failing q1 first again; when the failure came before q1's collector ran, such as
+  stopping the other side, q1 stays.
 #>
 [CmdletBinding()]
 param(
@@ -232,13 +233,21 @@ function Test-RunCollected {
 }
 
 # Under -Resume, the error when <Out>/<side>/meta.json names a build other than the side's -HeadMeta or -BaseMeta,
-# or $null when it names the same one or does not exist yet. -Resume skips a run by its log alone, before the
-# collector compares meta.json, so a side rebuilt and reinstalled during a recovery would otherwise keep the old
-# build's runs under the old label beside the new build's q1 evidence.
+# or $null when it names the same one. -Resume skips a run by its log alone, before the collector compares
+# meta.json, so a side rebuilt and reinstalled during a recovery would otherwise keep the old build's runs under
+# the old label beside the new build's q1 evidence. A missing meta.json passes only while the side holds no run
+# log, as the collector's own Get-SideWriteError rules: saved runs with no label could be any build's, and when
+# every run is saved no collector runs to write one, so PerfReport would refuse the side.
 function Get-ResumeMetaError {
     param([object]$Side)
-    $path = Join-Path (Join-Path $Out $Side.Name) 'meta.json'
-    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $sideDir = Join-Path $Out $Side.Name
+    $path = Join-Path $sideDir 'meta.json'
+    if (-not (Test-Path -LiteralPath $path)) {
+        if (-not (Test-Path -LiteralPath $sideDir)) { return $null }
+        $logs = @(Get-ChildItem -LiteralPath $sideDir -File | Where-Object { $_.Name -match '^[a-z]+-\d+\.log$' })
+        if ($logs.Count -eq 0) { return $null }
+        return "-Resume refused: $sideDir holds $($logs.Count) run log(s) but no meta.json, so they cannot be shown to come from the $($Side.Name) side's build, sdk '$($Side.Meta.sdk)' and commit '$($Side.Meta.commit)'; collect this build into a fresh -Out."
+    }
     $m = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
     $names = @($m.PSObject.Properties.Name)
     $sdk = $(if ($names -contains 'sdk') { [string]$m.sdk } else { '' })
@@ -379,8 +388,22 @@ if ($MyInvocation.InvocationName -ne '.') {
             foreach ($phase in @($Phases -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
                 switch ($phase) {
                     'q1' {
-                        Invoke-Collector $head $base 'q1'
-                        Invoke-Collector $base $head 'q1'
+                        # q1 is evidence per side, and a resume after q1's collector failed drops q1, so the
+                        # other side's q1 still runs when the first side's collector failed. Any other failure,
+                        # such as stopping a side, stops here as everywhere else.
+                        $q1Errors = New-Object System.Collections.Generic.List[string]
+                        foreach ($pair in @(@($head, $base), @($base, $head))) {
+                            $script:FailedKind = $null
+                            try { Invoke-Collector $pair[0] $pair[1] 'q1' }
+                            catch {
+                                if ([string]$script:FailedKind -ne 'q1') { throw }
+                                $q1Errors.Add($_.Exception.Message)
+                            }
+                        }
+                        if ($q1Errors.Count -gt 0) {
+                            $script:FailedKind = 'q1'
+                            throw ($q1Errors -join '; ')
+                        }
                     }
                     'boot' {
                         foreach ($r in 0..$Runs) {
