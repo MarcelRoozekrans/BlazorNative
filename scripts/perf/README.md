@@ -236,9 +236,10 @@ bounded by what is left of the wait, and a poll that fails or times out is treat
 on to its own deadline. That poll takes no `ps` snapshot, since its error is dropped. simctl answers slowly
 while a Verbose app floods the log: CI run 47674339222 measured `launchctl list` at 14 s and `simctl
 terminate` at 26 s, against 1 s each after a plain launch. So on a simulator every simctl call is bounded at
-90 s and every wait that polls through one, the stop's confirmation and the boot, click and q1 marks, at
-180 s. The stop's confirmation polls as the waits do: each simulator poll is bounded by the grace left, at
-most 90 s and at least 1 s, takes no `ps` snapshot, and a poll that fails is unknown, so a slow or failed
+90 s and every wait that polls through one, the stop's confirmation and the boot and q1 marks, at 180 s.
+The click marks wait 180 s or 10 s per click, whichever is longer, so 300 s for `-Clicks 30`; on a
+device the same rule starts from 120 s. The stop's confirmation polls as the waits do: each simulator
+poll is bounded by the grace left, at most 90 s and at least 1 s, takes no `ps` snapshot, and a poll that fails is unknown, so a slow or failed
 poll cannot end the stop early or carry it far past its 180 s; a stop whose last poll failed says what that
 poll said. A device keeps its bounds. `Get-TransportBounds` names them all. A `simctl` or
 `devicectl` call that times out appends the matching `ps` lines, for simctl, devicectl, the app and
@@ -359,8 +360,10 @@ ended well, the app's stop included, so a run is either collected whole or colle
 never reaches the collector, which is where a side's `meta.json` is compared with `-Sdk` and `-Commit`, so
 `-Resume` first compares each side's `meta.json` in `<Out>` with `-HeadMeta` and `-BaseMeta` and refuses to
 start when one names another build, such as a side rebuilt and reinstalled during the recovery: collect that
-build into a fresh `-Out`. `q1` writes no run log, so it runs again; when `q1`'s collector itself failed, the
-printed command also drops `q1` from `-Phases`, since it would fail first again. A failure before `q1`'s
+build into a fresh `-Out`. A side's run logs with no `meta.json` beside them are refused the same way, since
+nothing shows which build wrote them. `q1` writes no run log, so it runs again; when `q1`'s collector itself
+failed, the other side's `q1` still runs before the script stops, so each side has its `q1`, and the printed
+command drops `q1` from `-Phases`, since it would fail first again. A failure before `q1`'s
 collector ran, such as stopping the other side's app, keeps `q1`. The printed command
 repeats the `-Device` value as typed.
 

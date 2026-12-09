@@ -65,6 +65,10 @@ for every flag.
   (-34018). The script reads the expanded value from the signed app and fails when it is still the
   variable.
 - On a free team the profile lasts 7 days. If a session starts later than that, rebuild first.
+- If BnHost was ever installed on this phone, delete both BnHost apps before you build: touch and hold
+  the icon, then Remove App, Delete App. An install over an app that is already there keeps its camera
+  and location decisions, and items 1 and 3 of session 1 need the first prompt of each. A fresh install
+  asks again.
 - The build log names your signing identity. Do not send it. The files to keep are
   `entitlements-head.txt`, `entitlements-v015.txt`, `head-meta.json` and `v015-meta.json` in the
   `--out` folder. The two entitlements printouts hold your team id, in `application-identifier`,
@@ -166,7 +170,9 @@ which it was and what the app's lines look like on a phone. This is the first ti
    iOS shows the permission prompt only once, and changing the permission in Settings does not bring
    it back. So deny on the first "Take Photo" and record the denial, then allow the camera under
    Settings > BnHost > Camera and take the successful photo. Both sides are named BnHost, so if two
-   BnHost entries show in Settings, allow it on both.
+   BnHost entries show in Settings, allow it on both. If no prompt appears, the app kept an earlier
+   decision: delete both BnHost apps and run the two build commands again, as under "Before session 1",
+   then start this item over.
    *Evidence: a recording of the capture, the denial and the cancel.*
 2. **Face ID or Touch ID, and the secure-storage read side.** Open the Secure storage page. "Set" always
    stores an auth-bound secret. On a fresh install there is no secret yet, and "Unlock" would report
@@ -191,7 +197,8 @@ which it was and what the app's lines look like on a phone. This is the first ti
    that a real fix comes back with plausible accuracy, and that a denial returns a status and no
    exception. "Check" reports the permission state without prompting. Location permission is also
    asked once: deny on the first prompt and record it, then allow location under
-   Settings > BnHost > Location before the successful fix.
+   Settings > BnHost > Location before the successful fix. If no dialog appears, reset it the same way
+   as the camera's, by deleting both apps and building again.
    *Evidence: the dialog, the status, the accuracy figure. Blur or crop the coordinates.*
 4. **Signing and provisioning.** Evidence is the build script's printout: the signed app's
    entitlements (`entitlements-head.txt`, which names the keychain group with its real prefix) and
@@ -214,8 +221,12 @@ The layout pages must place things identically to the simulator. Open the Layout
 Image pages on the phone (menu buttons, or launch names `BnLayoutDemo`, `BnScrollDemo` and
 `BnImageDemo`) and compare each to its reference in
 [`docs/assets/ios-device-kit/`](assets/ios-device-kit/): `layout.png`, `scroll.png`, `image.png`.
-A visible difference is a real bug (a device-SDK Yoga build difference, a measurement path, or a
-point-versus-pixel error).
+The references are 1206 × 2622 pixels, a 402 × 874-point screen at 3x. The pages fill the screen, so
+on a phone of another size a column stretches or more rows come into view; that alone is not a
+difference. Compare in points what the screen size does not change: the order of the elements, their
+padding and gaps, the size of an element the page sizes itself, and its alignment to the edges. A
+difference there is a real bug (a device-SDK Yoga build difference, a measurement path, or a
+point-versus-pixel error). Note your phone's model, since its screen size decides what may differ.
 *Evidence: one screenshot per page, taken the same way as the reference, with a note of any
 difference.*
 
@@ -258,8 +269,9 @@ pwsh scripts/perf/interleave.ps1 ... same arguments as above ... -Resume
 ```
 
 The script prints that command in full as its last line. `-Resume` keeps every boot and click run
-already collected and carries on with the rest; `q1` runs again. If `q1` itself failed, send its
-message with the bundle, then collect the rest without it: the script then prints the same command
+already collected and carries on with the rest; `q1` runs again. If `q1` itself failed on one side, the
+script still runs the other side's `q1` before it stops. Send each `q1` message with the bundle, then
+collect the rest without it: the script then prints the same command
 with `-Phases boot,click -Resume`, and that is the one to run. The printed line repeats your
 `-Device` value, so leave it out of the failure message you send. `-Resume` continues only the build
 that collected the runs already there: if you rebuild or reinstall a side to fix the cause, it refuses to
