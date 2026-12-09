@@ -223,12 +223,18 @@ function Format-ClickTimeout {
     return $msg
 }
 
+# How Stop-ConsoleCapture joins a stop failure to the error in flight. Get-CollectorExitCode reads it.
+$script:StopFailedJoin = "`nand stopping the app afterwards failed: "
+
 # The collector's exit code for a failure: 3 for a click block that was refused or timed out waiting for its
 # taps, the one failure interleave.ps1 asks for again in place, and 1 for anything else, such as a run log
 # that already exists, a capture that died or a devicectl error, which a retry with -Force must not paper over.
+# A refusal whose app stop also failed is 1 too: the stop is a tool failure, and the retry would only fail it again.
 function Get-CollectorExitCode {
     param([string]$Kind, [string]$Message)
-    if ($Kind -eq 'click' -and ([string]$Message).StartsWith('click capture: ', [System.StringComparison]::Ordinal)) { return 3 }
+    $m = [string]$Message
+    if ($m.Contains($script:StopFailedJoin, [System.StringComparison]::Ordinal)) { return 1 }
+    if ($Kind -eq 'click' -and $m.StartsWith('click capture: ', [System.StringComparison]::Ordinal)) { return 3 }
     return 1
 }
 
@@ -893,8 +899,10 @@ function Start-SimulatorCapture {
     if (-not $Root) { throw 'the simulator capture needs the run''s -Out folder for its files' }
     # A capture folder left by a collector that was killed before its stop would be read by PerfReport as a side
     # without meta.json, which fails the report. One collector at a time writes to an -Out folder, interleave's
-    # calls are serial, so every such folder at this point is an orphan and goes.
+    # calls are serial, so every such folder at this point is an orphan and goes. Only the names created below,
+    # the prefix and a 32-digit hex guid, are capture folders; any other folder under -Out is left alone.
     foreach ($orphan in @(Get-ChildItem -LiteralPath $Root -Directory -Force -Filter '.bn-sim-console-*' -ErrorAction SilentlyContinue)) {
+        if ($orphan.Name -cnotmatch '^\.bn-sim-console-[0-9a-f]{32}$') { continue }
         Remove-Item -LiteralPath $orphan.FullName -Recurse -Force
     }
     $dir = Join-Path $Root ('.bn-sim-console-' + [guid]::NewGuid().ToString('N'))
@@ -1022,7 +1030,7 @@ function Stop-ConsoleCapture {
     }
     if ($null -eq $stopError) { return }
     if ($null -eq $InFlight) { throw $stopError }
-    throw "$($InFlight.Exception.Message)`nand stopping the app afterwards failed: $($stopError.Exception.Message)"
+    throw "$($InFlight.Exception.Message)$($script:StopFailedJoin)$($stopError.Exception.Message)"
 }
 
 # ── Kinds ───────────────────────────────────────────────────────────────────
@@ -1138,10 +1146,11 @@ function Invoke-Q1 {
             foreach ($l in (Get-Q1ViolationLines $failures.ToArray())) { [Console]::Error.WriteLine($l) }
             throw "q1 failed with $($failures.Count) violation(s)"
         }
-        Write-Host 'q1 passed: quiet at the default level, all four boot marks at Verbose'
     }
     catch { $inFlight = $_; throw }
     finally { Stop-ConsoleCapture $cap $inFlight }
+    # Only after the final stop, whose failure would otherwise follow a pass in the transcript.
+    Write-Host 'q1 passed: quiet at the default level, all four boot marks at Verbose'
 }
 
 # ── Main: skipped when dot-sourced ──────────────────────────────────────────
