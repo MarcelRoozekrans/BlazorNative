@@ -883,8 +883,10 @@ jobs:
             echo "::error::the positive control failed, check-entitlements is broken"; fail=1
           fi
 
-          # (a) the unexpanded variable
+          # (a) the unexpanded variable; its literal stays single-quoted so bash does not expand it
+          # shellcheck disable=SC2016
           plant "$ctl/unexpanded.txt" '<string>$(AppIdentifierPrefix)io.blazornative.bnhost</string>'
+          # shellcheck disable=SC2016
           expect_red unexpanded 'still holds $(AppIdentifierPrefix)' scripts/ios-device/build.sh check-entitlements "$ctl/unexpanded.txt" || fail=1
           # (b) no keychain-access-groups
           plant "$ctl/nogroup.txt" ''
@@ -1034,6 +1036,7 @@ jobs:
           SIM_UDID: ${{ steps.sim.outputs.udid }}
         run: |
           set -euo pipefail
+          # shellcheck disable=SC2016
           pwsh -NoProfile -Command '
             $ErrorActionPreference = "Stop"
             . ./scripts/perf/perf-common.ps1
