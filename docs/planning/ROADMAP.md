@@ -4157,6 +4157,8 @@ the app's handler through a forwarding hook.
 
 #### Phase 19.7: Real-iPhone session [status: pending]
 **Goal:** With a signed device build, the owner runs P3's five acceptance items (APNs and universal links dropped, owner, 2026-11-22) and the iOS real-device perf pass on a real iPhone; record both and fix or file every finding.
+**Design:** `docs/superpowers/specs/2026-12-05-phase-19.7-design.md`
+**Plan:** `docs/superpowers/plans/2026-12-05-phase-19.7-real-iphone-session.md`
 **Surface:** Infra
 **HelpWanted:** no
 
