@@ -23,7 +23,8 @@
 #   build-ios      [head, v015] macos: publish, Yoga, XcodeGen and build-for-testing, as ios.yml.
 #   build-ios-device
 #                  [head, v015] macos: scripts/ios-device/build.sh build --unsigned, then the
-#                  negative controls for check-archive and check-entitlements. Runs only when the
+#                  negative controls for check-archive and check-entitlements and the commit-label
+#                  checks. Runs only when the
 #                  ios_device_kit input is true; then validate, build-ios, this job and device-kit-dryrun
 #                  are the only ones that run, every other job is skipped.
 #   device-kit-dryrun
@@ -895,7 +896,33 @@ jobs:
           plant "$ctl/bare.txt" '<string>io.blazornative.bnhost</string>'
           expect_red bare 'has no keychain-access-groups entry of the form' scripts/ios-device/build.sh check-entitlements "$ctl/bare.txt" || fail=1
 
-          # (d) a simulator archive: lipo says arm64 for it too, only the Mach-O platform tells it apart.
+          # (d) the commit label: a clean tree's short SHA; tracked changes add -dirty- and a hash of the diff,
+          # the same for the same changes and another for other changes, so interleave -Resume tells two
+          # rebuilds of one commit apart. An untracked file alone leaves the tree clean.
+          lbl="$ctl/label-repo"
+          git init -q "$lbl"
+          printf 'one\n' > "$lbl/f.txt"
+          git -C "$lbl" add f.txt
+          git -C "$lbl" -c user.name=ci -c user.email=ci@example.com commit -q -m init
+          label() { scripts/ios-device/build.sh commit-label "$lbl"; }
+          check_label() { # name, the condition's verdict
+            if [ "$2" = ok ]; then echo "label control $1: as expected"; else echo "::error::label control $1 failed: $3"; fail=1; fi
+          }
+          clean=$(label) || clean=''
+          [[ $clean =~ ^[0-9a-f]{12}$ ]] && v=ok || v=red; check_label clean "$v" "got '$clean'"
+          printf 'untracked\n' > "$lbl/new.txt"
+          untracked=$(label) || untracked=''
+          [ -n "$clean" ] && [ "$untracked" = "$clean" ] && v=ok || v=red; check_label untracked "$v" "got '$untracked', expected '$clean'"
+          printf 'two\n' >> "$lbl/f.txt"
+          dirty=$(label) || dirty=''
+          [[ $dirty =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && v=ok || v=red; check_label dirty "$v" "got '$dirty' for clean '$clean'"
+          again=$(label) || again=''
+          [ -n "$dirty" ] && [ "$again" = "$dirty" ] && v=ok || v=red; check_label same-changes "$v" "got '$again' then '$dirty'"
+          printf 'three\n' >> "$lbl/f.txt"
+          other=$(label) || other=''
+          [[ $other =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && [ "$other" != "$dirty" ] && v=ok || v=red; check_label other-changes "$v" "got '$other' after '$dirty'"
+
+          # (e) a simulator archive: lipo says arm64 for it too, only the Mach-O platform tells it apart.
           RID=iossimulator-arm64
           dotnet publish samples/BlazorNative.SampleApp -c Release -r "$RID" -tl:off -nologo
           sim=$(find "samples/BlazorNative.SampleApp/bin/Release" -path "*/$RID/*" -name BlazorNative.Runtime.a -print -quit)

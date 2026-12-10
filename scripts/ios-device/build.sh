@@ -27,6 +27,7 @@ usage: build.sh build --side head|v015 [--team <id>] [--unsigned] [--bundle-id <
                       [--baseline-ref <ref>] [--device <id>] [--out <dir>]
        build.sh check-archive <path-to-.a-or-.o>
        build.sh check-entitlements [--group <name>] <printout-file>
+       build.sh commit-label <tree>
        build.sh -h | --help
 
 build
@@ -59,7 +60,8 @@ build
     dd-<side>/                 xcodebuild's derived data. The app is
                                dd-<side>/Build/Products/Debug-iphoneos/BnHost.app.
     entitlements-<side>.txt    the signed app's entitlements, signed builds only.
-    <side>-meta.json           { "sdk", "commit" }: the tree's dotnet --version and short SHA.
+    <side>-meta.json           { "sdk", "commit" }: the tree's dotnet --version and its commit
+                               label, see commit-label.
     yoga/                      the Yoga source tarball and per-side build files.
 
 check-archive <path>
@@ -76,6 +78,13 @@ check-entitlements [--group <name>] <printout-file>
   group, io.blazornative.bnhost or io.blazornative.bnhost.v015. build passes its side's group.
   The group does not follow --bundle-id: it comes from the side's device entitlements file.
 
+commit-label <tree>
+  Prints the commit label build writes into <side>-meta.json: the tree's 12-character short SHA,
+  and when tracked files differ from HEAD, -dirty- and the first 8 hex digits of the git object
+  hash of git diff HEAD, as in 0123456789ab-dirty-89abcdef. Two builds of the same changes get the
+  same label, and other changes another one, so interleave.ps1 -Resume refuses a side rebuilt from
+  other uncommitted changes. Untracked files are not part of the label.
+
 Examples:
   scripts/ios-device/build.sh build --side head --team ABCDE12345 --device <device-id>
   scripts/ios-device/build.sh build --side v015 --team ABCDE12345 --device <device-id>
@@ -90,6 +99,21 @@ die() {
 
 log() {
   printf '==> %s\n' "$*"
+}
+
+# The commit label of a tree, see commit-label in the usage. The diff is read with fixed options, so a
+# user's diff configuration cannot change the hash of the same changes.
+commit_label() {
+  local tree=$1 sha
+  sha=$(git -C "$tree" rev-parse --short=12 HEAD) || die "git rev-parse failed in $tree"
+  if [ -z "$(git -C "$tree" status --porcelain --untracked-files=no)" ]; then
+    printf '%s\n' "$sha"
+    return
+  fi
+  local hash
+  hash=$(git -C "$tree" diff HEAD --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
+    | git hash-object --stdin) || die "could not hash the uncommitted changes in $tree"
+  printf '%s-dirty-%s\n' "$sha" "${hash:0:8}"
 }
 
 # Turns a file path into an absolute one. The file must exist.
@@ -357,9 +381,9 @@ build() {
   local sdk commit
   sdk=$(cd "$tree" && dotnet --version 2>/dev/null) || die "dotnet --version failed in $tree; install the SDK its global.json pins"
   [[ $sdk =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "dotnet --version in $tree printed '$sdk', not a version"
-  commit=$(git -C "$tree" rev-parse --short=12 HEAD)
+  commit=$(commit_label "$tree") || die "could not read the commit label of $tree"
   if [ -n "$(git -C "$tree" status --porcelain --untracked-files=no)" ]; then
-    log "warning: $tree has uncommitted changes; $side-meta.json still names $commit"
+    log "warning: $tree has uncommitted changes; $side-meta.json names $commit, a label for this HEAD and these changes"
   fi
   log "side $side: tree $tree, commit $commit, SDK $sdk, iOS $min, bundle id $id"
 
@@ -514,6 +538,10 @@ main() {
         [ $# -eq 1 ] || die "check-entitlements takes [--group <name>] and one path"
         check_entitlements "$1"
       fi
+      ;;
+    commit-label)
+      [ $# -eq 1 ] || die "commit-label takes one tree"
+      commit_label "$1"
       ;;
     *) die "unknown subcommand '$cmd'; see build.sh -h" ;;
   esac
