@@ -76,7 +76,9 @@ for every flag.
   publicly. The owner's record redacts the team id.
 - Each `*-meta.json` names the side's SDK and commit. Build from the clean checkout the owner names:
   with uncommitted changes the commit reads `<sha>-dirty-<8 hex>`, the hex from a hash of the
-  changes, and the script warns. The report shows that label, so a dirty build is visible there.
+  tracked files' content, and the script warns. The report shows that label, so a dirty build is
+  visible there. A file git does not track is not in the label: if you add a source file, `git add`
+  it before you build, or a rebuild with it counts as the same build.
 
 Both sides use 19.3's configuration: Debug shell, Release NativeAOT runtime. The first time the app
 runs, trust the developer certificate on the phone (Settings, General, VPN and Device Management).
@@ -278,9 +280,10 @@ collect the rest without it: the script then prints the same command
 with `-Phases boot,click -Resume`, and that is the one to run. The printed line repeats your
 `-Device` value, so leave it out of the failure message you send. `-Resume` continues only the build
 that collected the runs already there: if you rebuild a side from another commit or other uncommitted
-changes to fix the cause, its meta.json names another build, the script refuses to start, and you collect
-into a fresh folder instead, with a new `-Out`. A rebuild of the same commit with no changes, or with the
-same changes, counts as the same build. After a resume the first run of
+changes to tracked files to fix the cause, its meta.json names another build, the script refuses to
+start, and you collect into a fresh folder instead, with a new `-Out`. A rebuild of the same commit with
+no changes, or with the same changes, counts as the same build, and so does one that differs only in
+files git does not track: `git add` a new file first. After a resume the first run of
 each side has no fresh warm-up; that biases one run in 20 at most a little, and needs nothing from you.
 
 When it finishes, from the repository root:
