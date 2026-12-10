@@ -360,7 +360,10 @@ ended well, the app's stop included, so a run is either collected whole or colle
 never reaches the collector, which is where a side's `meta.json` is compared with `-Sdk` and `-Commit`, so
 `-Resume` first compares each side's `meta.json` in `<Out>` with `-HeadMeta` and `-BaseMeta` and refuses to
 start when one names another build, such as a side rebuilt and reinstalled during the recovery: collect that
-build into a fresh `-Out`. A side's run logs with no `meta.json` beside them are refused the same way, since
+build into a fresh `-Out`. `scripts/ios-device/build.sh` writes `commit` as the tree's 12-character short SHA,
+and when tracked files differ from `HEAD` as `<sha>-dirty-<8 hex>`, the hex from a hash of `git diff HEAD`,
+so a rebuild from other uncommitted changes of the same commit names another build, and a rebuild of the
+same commit and changes the same one; untracked files are not in the label. A side's run logs with no `meta.json` beside them are refused the same way, since
 nothing shows which build wrote them. `q1` writes no run log, so it runs again; when `q1`'s collector itself
 failed, the other side's `q1` still runs before the script stops, so each side has its `q1`, and the printed
 command drops `q1` from `-Phases`, since it would fail first again. A failure before `q1`'s

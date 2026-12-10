@@ -74,6 +74,9 @@ for every flag.
   `--out` folder. The two entitlements printouts hold your team id, in `application-identifier`,
   `com.apple.developer.team-identifier` and the keychain group's prefix: send them privately, never
   publicly. The owner's record redacts the team id.
+- Each `*-meta.json` names the side's SDK and commit. Build from the clean checkout the owner names:
+  with uncommitted changes the commit reads `<sha>-dirty-<8 hex>`, the hex from a hash of the
+  changes, and the script warns. The report shows that label, so a dirty build is visible there.
 
 Both sides use 19.3's configuration: Debug shell, Release NativeAOT runtime. The first time the app
 runs, trust the developer certificate on the phone (Settings, General, VPN and Device Management).
@@ -274,8 +277,10 @@ script still runs the other side's `q1` before it stops. Send each `q1` message 
 collect the rest without it: the script then prints the same command
 with `-Phases boot,click -Resume`, and that is the one to run. The printed line repeats your
 `-Device` value, so leave it out of the failure message you send. `-Resume` continues only the build
-that collected the runs already there: if you rebuild or reinstall a side to fix the cause, it refuses to
-start, and you collect into a fresh folder instead, with a new `-Out`. After a resume the first run of
+that collected the runs already there: if you rebuild a side from another commit or other uncommitted
+changes to fix the cause, its meta.json names another build, the script refuses to start, and you collect
+into a fresh folder instead, with a new `-Out`. A rebuild of the same commit with no changes, or with the
+same changes, counts as the same build. After a resume the first run of
 each side has no fresh warm-up; that biases one run in 20 at most a little, and needs nothing from you.
 
 When it finishes, from the repository root:
