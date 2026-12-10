@@ -2853,6 +2853,10 @@ public sealed class PerfCollectorTests
         File.WriteAllText(Path.Combine(root, "logs", "boot-0.log"), "x\n");
         Directory.CreateDirectory(Path.Combine(root, "nolog"));
         File.WriteAllText(Path.Combine(root, "nolog", "notes.txt"), "x\n");
+        // build.sh labels a build from uncommitted changes <sha12>-dirty-<hash of the diff>: a rebuild from other
+        // changes of the same commit is another build, and the same changes the same one.
+        Directory.CreateDirectory(Path.Combine(root, "dirty"));
+        File.WriteAllText(Path.Combine(root, "dirty", "meta.json"), "{ \"sdk\": \"11.0.100\", \"commit\": \"0123456789ab-dirty-1a2b3c4d\" }");
         static string Other(string sdk, string commit, string side = "head") => $"Get-ResumeMetaError ([pscustomobject]@{{ Name = '{side}'; Meta = [pscustomobject]@{{ sdk = '{sdk}'; commit = '{commit}' }} }})";
         try
         {
@@ -2872,7 +2876,9 @@ public sealed class PerfCollectorTests
                     "try { Invoke-Collector $script:Head $script:Base 'q1' } catch { }",
                     "[string]$script:FailedKind + '|' + $global:Ran.Count"))),
                 new Call("Invoke-Command", Block(Other("11.0.100", "abc123", "logs"))),
-                new Call("Invoke-Command", Block(Other("11.0.100", "abc123", "nolog"))));
+                new Call("Invoke-Command", Block(Other("11.0.100", "abc123", "nolog"))),
+                new Call("Invoke-Command", Block(Other("11.0.100", "0123456789ab-dirty-5e6f7a8b", "dirty"))),
+                new Call("Invoke-Command", Block(Other("11.0.100", "0123456789ab-dirty-1a2b3c4d", "dirty"))));
 
             Assert.Equal(JsonValueKind.Null, r[2].ValueKind);
             Assert.Equal(JsonValueKind.Null, r[3].ValueKind);
@@ -2886,6 +2892,9 @@ public sealed class PerfCollectorTests
             Assert.Equal($"-Resume refused: {Path.Combine(root, "logs")} holds 1 run log(s) but no meta.json, so they cannot be shown to come from the logs side's build, "
                 + "sdk '11.0.100' and commit 'abc123'; collect this build into a fresh -Out.", r[8].GetString());
             Assert.Equal(JsonValueKind.Null, r[9].ValueKind);
+            Assert.Equal($"-Resume refused: {Path.Combine(root, "dirty", "meta.json")} records sdk '11.0.100' and commit '0123456789ab-dirty-1a2b3c4d', but the dirty side's build is now "
+                + "sdk '11.0.100' and commit '0123456789ab-dirty-5e6f7a8b'. -Resume continues only the build whose runs are already there; collect this build into a fresh -Out.", r[10].GetString());
+            Assert.Equal(JsonValueKind.Null, r[11].ValueKind);
         }
         finally
         {
