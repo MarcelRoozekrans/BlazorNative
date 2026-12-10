@@ -120,11 +120,19 @@ the whole framework from a terminal:
 log stream --predicate 'subsystem == "io.blazornative"'
 ```
 
-:::warning On a real device, `Debug` and `Verbose` need one more switch
+:::warning On a real device, `Debug` and `Verbose` are not visible
 Both map onto `OSLogType.debug`, which the unified log drops unless the subsystem is
-enabled — and `log config` has no `--device` flag. The one route that works needs
-`OS_ACTIVITY_DT_MODE=YES` and `devicectl --console`; the recipe is on the
+enabled — and `log config` has no `--device` flag, and the logging configuration profile
+that enables a subsystem is macOS only. `OS_ACTIVITY_DT_MODE=YES` with `devicectl --console`
+mirrors the log to the console, but the mirror drops the same Debug records. What reaches
+that console instead is stderr: the .NET runtime's lines, at whatever level `BN_LOG_LEVEL`
+lets through, and the shell's perf marks, which it writes straight to stderr under that
+variable. The .NET lines were measured arriving this way on a simulator; the marks' route is
+new in phase 19.7, and neither has been measured on a phone yet. The details are on the
 [iOS shell page](./shells/ios.md). Everything above is simulator-accurate as written.
+
+*Corrected on 2026-12-06 and on 2026-12-07 (phase 19.7, findings 22 and 24): this note first
+said the variable alone carried Debug and Verbose, then that a logging profile would.*
 :::
 
 Note that iOS **redacts message payloads by default** in logs collected off-device

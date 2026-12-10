@@ -257,7 +257,8 @@ function Invoke-Tool {
 function Invoke-Simctl {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Position = 0)][int]$TimeoutSeconds = 30, [switch]$AllowFail, [hashtable]$EnvVars = @{}, [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$SimArgs)
-    return Invoke-Tool 'xcrun' (@('simctl') + $SimArgs) $TimeoutSeconds $EnvVars -AllowFail:$AllowFail
+    $x = Get-XcrunCommand (@('simctl') + $SimArgs)
+    return Invoke-Tool $x.File $x.Args $TimeoutSeconds $EnvVars -AllowFail:$AllowFail
 }
 
 # `simctl spawn ... log config` hung past its 30 s deadline once on CI (perf.yml run 45153274952), with the

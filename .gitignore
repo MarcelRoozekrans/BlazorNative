@@ -68,10 +68,12 @@ android_llvm-objcopy.cmd
 # Phase 5.2 - iOS Swift shell (src/BlazorNative.Apple)
 #   - BnHost.xcodeproj is generated from project.yml by XcodeGen at CI time
 #   - vendor/*.a is the NativeAOT static archive copied from the publish output
+#   - vendor/yoga-include/ holds the Yoga headers a local or CI build copies there
 #   - DerivedData is Xcode's build cache
 src/BlazorNative.Apple/BnHost.xcodeproj/
 src/BlazorNative.Apple/vendor/*.a
 src/BlazorNative.Apple/vendor/*.o
+src/BlazorNative.Apple/vendor/yoga-include/
 src/BlazorNative.Apple/DerivedData/
 *.xcresult
 
@@ -84,3 +86,7 @@ src/BlazorNative.Apple/DerivedData/
 # Test results and coverage reports
 TestResults/
 perf-phone-*/
+/perf-ios-device/
+/perf-ios-device-check/
+/perf-ios-device-report/
+/facts.txt

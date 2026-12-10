@@ -2399,6 +2399,10 @@ public-API change.** Four workstreams, grown from three by a review finding and 
 > to fd 2, **was closed by our own `dup2`.** The pump now stands aside when the mirror is on, and
 > the recipe is recorded at `website/docs/shells/ios.md` §8, because a fix nobody can find is not
 > observability.
+> *Note, 2026-12-06 (phase 19.7, finding 22): the recipe was incomplete and unmeasured on a device. The
+> mirror also needs debug enabled for `io.blazornative`, by a logging profile on a phone; §8 now says so.*
+> *Note, 2026-12-07 (phase 19.7, finding 24): the logging profile is macOS only, so a phone cannot enable
+> it. The perf marks now go straight to fd 2 under the variable; §8 says what stays invisible.*
 >
 > **#360's pin holes are closed**, so M14's central claim is unconditional rather than true-for-the
 > -shapes-we-tested: the scanner sees tokens wrapped across lines, stops reading string literals as
@@ -4155,8 +4159,9 @@ the app's handler through a forwarding hook.
 **Surface:** Infra
 **HelpWanted:** no
 
-#### Phase 19.7: Real-iPhone session [status: pending]
-**Goal:** With a signed device build, the owner runs P3's five acceptance items (APNs and universal links dropped, owner, 2026-11-22) and the iOS real-device perf pass on a real iPhone; record both and fix or file every finding.
+#### Phase 19.7: Real-iPhone session [status: active]
+**Goal:** With a signed device build, an external maintainer runs P3's five acceptance items (APNs and universal links dropped, owner, 2026-11-22) and the iOS real-device perf pass on a real iPhone; record both and fix or file every finding.
+*Corrected 2026-12-05 (19.7 design):* The owner has no Mac and no paid Apple Developer membership. The external maintainer who ran the September 2026 device test runs 19.7 on their own Mac and iPhone. P3 is MET from that run when all five items have evidence on the named HEAD and the owner signs off the record; the September run alone does not count. There are two sessions of 90 minutes.
 **Design:** `docs/superpowers/specs/2026-12-05-phase-19.7-design.md`
 **Plan:** `docs/superpowers/plans/2026-12-05-phase-19.7-real-iphone-session.md`
 **Surface:** Infra

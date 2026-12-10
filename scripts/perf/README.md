@@ -210,6 +210,174 @@ collection's error is the one reported. Click blocks are 5 clicks by default
 host writes `load=unavailable: no load average on Windows`. Any other `unavailable` reason is collapsed to one
 line of at most 200 characters, so every entry stays one line. The parser ignores files at the root of `<Out>`.
 
+### iPhone collector
+
+`scripts/perf/ios-device-collect.ps1` collects the same layout from a real iPhone, over
+`xcrun devicectl device process launch --console`, or from a simulator for a dry run with
+`-Transport simulator`. The simulator transport launches with `xcrun simctl launch
+--terminate-running-process --stdout=<file> --stderr=<file>`, which returns once it prints
+`<bundle>: <pid>`, and then tails the two files. They go in `<Out>/.bn-sim-console-<guid>`, a dot-folder of
+the run's `-Out` folder that the stop removes. They do not go under the host's temp folder: on macOS that is the
+per-user `/var/folders/.../T`, and there simctl returned a pid but created neither file, so the capture read
+nothing (finding 23, CI runs 47695184957 and 47703058206). A launch whose two files are both still missing
+after 30 s fails with `simctl wrote no --stdout/--stderr file under .bn-sim-console-<guid> in the run's -Out folder ...`,
+and the app is stopped. The message names the folder by its leaf only, so no host path reaches a log. A
+folder left behind by a killed collector would read to PerfReport as a side without `meta.json`, a failure that
+names it, so the next simulator capture into the same `-Out` folder removes every such folder before it makes
+its own: one collector at a time writes there. A killed run that is never resumed leaves it; delete it. simctl creates them and may replace a file already at
+the path, so none is created beforehand, and a tail waits for a missing file and rereads a file cut shorter.
+It also reopens a path whose file's length lies outside what the open handle could have reached by appending.
+That is a heuristic on lengths, not a test of identity: a replacement of the same length is missed until it
+grows, and is then read from its start, and one that never grows is never read. No simctl client stays
+attached: in the CI dry run every simctl call hung after a capture through `simctl launch --console-pty`. With nothing attached, the app's
+end is its pid leaving the launchd job list, once that pid has been seen there; a crash then fails the run as
+`the app, pid <n>, exited before ...`, exit 1, and is not retried as a refused block. Each launchd poll is
+bounded by what is left of the wait, and a poll that fails or times out is treated as unknown: the wait goes
+on to its own deadline. That poll takes no `ps` snapshot, since its error is dropped. simctl answers slowly
+while a Verbose app floods the log: CI run 47674339222 measured `launchctl list` at 14 s and `simctl
+terminate` at 26 s, against 1 s each after a plain launch. So on a simulator every simctl call is bounded at
+90 s and every wait that polls through one, the stop's confirmation and the boot and q1 marks, at 180 s.
+The click marks wait 180 s or 10 s per click, whichever is longer, so 300 s for `-Clicks 30`; on a
+device the same rule starts from 120 s. The stop's confirmation polls as the waits do: each simulator
+poll is bounded by the grace left, at most 90 s and at least 1 s, takes no `ps` snapshot, and a poll that fails is unknown, so a slow or failed
+poll cannot end the stop early or carry it far past its 180 s; a stop whose last poll failed says what that
+poll said. A device keeps its bounds. `Get-TransportBounds` names them all. A `simctl` or
+`devicectl` call that times out appends the matching `ps` lines, for simctl, devicectl, the app and
+CoreSimulator, to its error, each cut to pid, ppid, state, elapsed time and a name from a fixed list (xcrun,
+simctl, devicectl, BnHost, launchd_sim, CoreSimulatorService) or `<other>`, so no text of the command, such as
+a home directory with or without spaces or another simulator's UDID, is printed. A failed q1 prints each
+violation as one redacted line on stderr, `ios-device-collect: q1: <violation>`, with its own line breaks
+shown as ` | `. It needs pwsh 7, a Mac with Xcode 15 or later, and for the device transport an
+iPhone paired with the Mac that has the side's app installed under its own bundle id (see Side and app
+id). Its `-Sdk`, `-Commit`, run numbering and `-Force` rules are the other collectors', and `-Side v015`
+needs a bundle id ending in `.v015`. Every `xcrun` call has a deadline. The collectors run xcrun through
+`Get-XcrunCommand` in `perf-common.ps1`: `BN_PERF_XCRUN`, a JSON array of an executable and its leading
+arguments, replaces it, and PerfCollectorTests use it to run a fake through pwsh on every OS.
+
+The device transport's first run is session 1. The shapes of the JSON that `devicectl device info
+details`, `info apps` and `info processes` write, the flag format, and the console's mirror line format
+are taken from Xcode's help and from what `OS_ACTIVITY_DT_MODE` is documented to do. None of it has run
+against an iPhone yet, so none of it is proven until session 1 has run it.
+
+Kinds, one per call:
+
+- `boot` launches PerfProbe at Verbose and waits 60 s, 180 s on a simulator, for exactly one `boot.start` and
+  one `boot.content`.
+- `click` launches PerfProbe at Verbose and asks the operator to tap `Click` `-Clicks` times. The wait ends
+  once every dispatch mark and the last click's `frame.applied` have arrived, then a 5 s quiet window drains
+  the late .NET marks. That window is bounded at 30 s and best-effort: a console that never goes quiet ends it
+  at 30 s, by when the accepted taps' marks have had 30 s to arrive and a later tap has shown at least its
+  `dispatch.post`. Any surplus or missing mark refuses the block, and so does a click without the frame
+  PerfReport pairs with it: exactly one `frame.recv` after its `dispatch.handler` and before the next click's
+  `dispatch.post`, and a `frame.applied` for it. PerfReport would drop that click's sample, and its 5% limit is
+  over all of a side's measured clicks, 30 in session 2, so a second drop anywhere in a side would fail the
+  report after the session. Nothing is truncated or paired.
+- `q1` launches at the default level, with `-Q1Clicks` taps (default 3, `0` skips the prompt) and a 20 s
+  quiet window within 60 s, which is enforced: the quietness is the measurement, so a console that never goes
+  quiet is a violation. It asserts the console holds no `BNPERF` line and no .NET line below Warn, with two
+  controls: that the app ran, and that the console held at least one line from the app, so an empty capture
+  cannot pass as quiet. On a device the console also holds `devicectl`'s own lines, so there only a line with
+  the `os_log` mirror's `<process>[<pid>:<tid>]` counts, the prefix of every mirror line the simulator dry runs
+  measured; on a simulator any line counts. Then it launches at Verbose and asserts all four boot marks.
+
+Launch environment: `boot` and `click` pass `OS_ACTIVITY_DT_MODE=YES`, `BN_LOG_LEVEL=Verbose` (the name,
+never a digit) and `BN_LAUNCH_COMPONENT=PerfProbe`. Under `OS_ACTIVITY_DT_MODE` the stderr pump stands aside
+and the shell's `BnPerfMark` writes each mark straight to fd 2, one `BNPERF ...` line per write, and no
+`os_log` record, so the console carries exactly one copy (phase 19.7, finding 24). The `os_log` mirror that
+the variable also turns on drops a debug-level record unless debug is enabled for `io.blazornative`
+(finding 22), and a phone offers no way to enable it. Both sides write their marks this way: HEAD from
+phase 19.7, v0.15.0 from the third 19.7 commit on `perf/v0.15.0-marks`. The collector sets nothing up on
+the target. A `q1` whose Verbose launch shows no mark at all adds a violation that names the likely cause: an
+app built before the fd-2 write when .NET Debug or Verbose lines did arrive, the launch environment when
+they did not. The default-level `q1` launch leaves `BN_LOG_LEVEL` out entirely. On the
+simulator transport the variables go in as `SIMCTL_CHILD_` ones.
+
+Output is the layout above, `<Out>/<side>/boot-<n>.log`, `click-<n>.log` and `meta.json`, plus two files at the
+root of `<Out>`, which the parser ignores: `q1-<side>-default.txt` and `q1-<side>-verbose.txt`, and `device.txt`.
+`device.txt` records the model, iOS version, signing and charging state, typed in once at the first call or read
+from `-FactsFile`.
+
+Redaction: the collector reads the device's name and UDID before it writes anything, and on a device also
+the CoreDevice identifier and the `coredevice.local` hostnames from `devicectl device info details`; the
+`-Device` value counts too. Every file it writes has all of them replaced by placeholders, `<device-name>`,
+`<udid>` and `<device>`. A file that still holds one is refused, not written, and the collector's error
+messages are redacted too, as is a failed stop that `interleave.ps1` reports. The match is literal; the
+name is case-sensitive and the rest are not. An empty or one-character name or UDID throws, and an alias
+that short is ignored. A device fact that redaction would change, such as `model: iPhone 15` on a phone
+named `iPhone`, is refused, naming the rename under Settings > General > About > Name. So is a file in which
+redaction would change a `BNPERF` mark, from `BNPERF` to the end of its line: a phone named like a mark's
+token, such as `boot` or `seq`, or a `-Device` alias found in a `t=` value, would leave a mark PerfReport
+cannot read. Do not put a device name, UDID or team id in `-Sdk`, `-Commit` or `-FactsFile`.
+
+Failures name what to do:
+
+- `click capture: <reason>; seen N dispatch.post, ... marks for K clicks; rerun this block with -Run <n> -Force`:
+  a tap was missed or doubled, or the last frame did not arrive; exit 3. Run alone, run that block again
+  with the command shown. Under `interleave.ps1` do not: it asks for the block again itself.
+- `click capture: click <k>: no frame.recv ...`, `... frame.recv marks ...` or `... no frame.applied for its
+  frame.recv, so PerfReport would drop its sample; rerun this block with -Run <n> -Force`: every tap arrived,
+  but one click's frame cannot be paired; exit 3, asked for again the same way.
+- `the console capture ended with exit <code> before <what>`: the app or the capture died, and the last
+  console lines follow. Check the device is unlocked and connected, then rerun.
+- `<bundle> still running after terminate`: the app would not stop. Close it on the phone and rerun. On a
+  simulator a `simctl terminate` that times out does not fail the stop by itself; the launchd job list
+  afterwards decides, and the message quotes what terminate said.
+- `pid matcher found no process for a running app`: a boot's marks arrived, but no process from
+  `devicectl device info processes` lies under the app's install URL, so a stop could not be confirmed.
+  Report it with the message; the matcher compares paths with `file://`, `/private` and percent-encoding
+  removed.
+- `refusing to write <path>: it still holds the device name or UDID after redaction`: nothing was written
+  for that file; report it as a bug.
+- `refusing to write <path>: redaction changed a BNPERF mark`: the phone's name or another identifier occurs
+  in a mark. Rename the phone, or pass its CoreDevice identifier as `-Device`, then collect the run again.
+
+Session 2 command, which interleaves both sides on one iPhone:
+
+```
+interleave.ps1 -Platform ios-device -Phases q1,boot,click -Runs 20 -Clicks 10
+```
+
+`-Device`, `-Out`, `-HeadMeta` and `-BaseMeta` are required as for the other platforms.
+
+`interleave.ps1 -Platform ios-device -Device <id>` takes `-Transport device` (the default) or `simulator`,
+`-HeadBundle` and `-BaseBundle` (defaulting to the two bundle ids above, with `Test-SideId`'s `.v015` rule
+applied), `-Q1Clicks` and `-FactsFile`, and forwards them. That gives 21 boots per side, run 0 the warm-up,
+and click blocks 0 to 3 of 10 taps each, so `PerfReport` gets 30 click samples per side against
+`--min-runs 20`. Before every collector call it stops the other side's app with the collector's own
+`Stop-App`, which reads the running pids again after terminating and throws while the app is still
+listed, and a failed stop ends the run naming the side. On a device that check is only as good as the pid
+matcher, so every boot run first requires the matcher to find the app it just launched.
+
+A refused `click` block on `ios-device`, a stray, missed or doubled tap or a tap timeout, makes the collector
+exit 3, and only that exit is asked for again in place: the same block with `-Force`, up to two more times.
+interleave asks for the block itself, so the operator does not run the collector's printed rerun command. Any
+other failure, such as a run log that already exists, a capture that died or a `devicectl` error, exits 1
+and is not retried. Such a failure, or a third refusal, stops the script, which prints the command that
+continues: the same command with `-Resume` added. `-Resume` skips each boot or click run whose
+`<kind>-<n>.log` is already in `<Out>/<side>` and keeps the alternation for the rest. A failed run wrote no
+log: the collector writes each boot or click log to a `.tmp` and moves it into place only after the run has
+ended well, the app's stop included, so a run is either collected whole or collected again. A skipped run
+never reaches the collector, which is where a side's `meta.json` is compared with `-Sdk` and `-Commit`, so
+`-Resume` first compares each side's `meta.json` in `<Out>` with `-HeadMeta` and `-BaseMeta` and refuses to
+start when one names another build, such as a side rebuilt and reinstalled during the recovery: collect that
+build into a fresh `-Out`. `scripts/ios-device/build.sh` writes `commit` as the tree's 12-character short SHA,
+and when tracked files differ from `HEAD` as `<sha>-dirty-<8 hex>`, the hex from the git tree id of the
+tracked files' content, which git's diff settings cannot change. So a rebuild from other uncommitted
+changes of the same commit names another build, and a rebuild of the same commit and content the same
+one. Files git does not track are not in the label, since the baseline worktree does not ignore every file
+the build writes there; `git add` a new source file before building. A side's run logs with no `meta.json`
+beside them are refused the same way, since
+nothing shows which build wrote them. `q1` writes no run log, so it runs again; when `q1`'s collector itself
+failed, the other side's `q1` still runs before the script stops, so each side has its `q1`, and the printed
+command drops `q1` from `-Phases`, since it would fail first again. A failure before `q1`'s
+collector ran, such as stopping the other side's app, keeps `q1`. The printed command
+repeats the `-Device` value as typed.
+
+After a resume the first run of each side has no warm-up of its own before it. The bias is small: each
+boot is a cold launch whatever came before, the few minutes before a resume rarely let the phone's
+caches go cold, and one run among 20 moves a side's median little. A resume does
+not add a discarded launch.
+
 ## Phone run
 
 `scripts/perf/phone-run.ps1` is the one-command pass for a real Android phone. It downloads the arm64 APKs

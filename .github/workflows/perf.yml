@@ -21,6 +21,20 @@
 #                  nor simulator needs them) and the phone wrapper downloads perf-apk-arm64-head
 #                  and perf-apk-arm64-v015 (app.apk, test.apk, meta.json).
 #   build-ios      [head, v015] macos: publish, Yoga, XcodeGen and build-for-testing, as ios.yml.
+#   build-ios-device
+#                  [head, v015] macos: scripts/ios-device/build.sh build --unsigned, then the
+#                  negative controls for check-archive and check-entitlements and the commit-label
+#                  checks. Runs only when the
+#                  ios_device_kit input is true; then validate, build-ios, this job and device-kit-dryrun
+#                  are the only ones that run, every other job is skipped.
+#   device-kit-dryrun
+#                  macos: also only on an ios_device_kit dispatch. Runs the iPhone collector through
+#                  its simulator transport (q1 and boot, 2 runs, no click), the parser on the output,
+#                  and the identity check over every written file, then screenshots /layout, /scroll
+#                  and /image. It proves the quiet default launch, not quiet default-level clicks:
+#                  CI has no tap driver in the app process, so those are first observed in session 2.
+#                  It does not run click either; click's acceptance is the canned-capture replay in
+#                  PerfCollectorTests. Uploads device-kit-dryrun.
 #   emulator       installs both sides, q1 per side, alternating boot runs and click
 #                  blocks, the parser; uploads perf-android.
 #   simulator      the same on an iOS simulator; uploads perf-ios.
@@ -55,6 +69,10 @@ on:
         description: .NET SDK for HEAD; empty means its global.json
         default: ''
         type: string
+      ios_device_kit:
+        description: Run only validate, build-ios, build-ios-device with its controls, and the device-kit-dryrun simulator dry run
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -126,6 +144,7 @@ jobs:
   publish-so:
     name: publish-so ${{ matrix.side }}
     needs: validate
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -238,6 +257,7 @@ jobs:
   build-android:
     name: build-android ${{ matrix.side }}
     needs: [validate, publish-so]
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -330,6 +350,7 @@ jobs:
   publish-so-arm64:
     name: publish-so-arm64 ${{ matrix.side }}
     needs: validate
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -455,6 +476,7 @@ jobs:
   build-android-arm64:
     name: build-android-arm64 ${{ matrix.side }}
     needs: [validate, publish-so-arm64]
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -762,9 +784,346 @@ jobs:
           path: ${{ runner.temp }}/perf-ios
           if-no-files-found: error
 
+  # ── iPhone device kit: each side's ios-arm64 slice, built unsigned, plus the controls ──
+  build-ios-device:
+    name: build-ios-device ${{ matrix.side }}
+    if: ${{ inputs.ios_device_kit }}
+    needs: validate
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [head, v015]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      # The default checkout is shallow; build.sh's git worktree add needs the baseline commit.
+      - name: Fetch the baseline commit
+        run: git fetch --no-tags origin ${{ needs.validate.outputs.baseline_sha }}
+
+      # As in build-ios: a head_sdk input replaces the SDK in HEAD's global.json, the tree build.sh builds the
+      # head side in and whose dotnet --version it records; the v015 side's worktree keeps its own global.json.
+      - name: Pin HEAD's SDK (head_sdk input)
+        if: ${{ matrix.side == 'head' && inputs.head_sdk != '' }}
+        shell: pwsh
+        env:
+          HEAD_SDK: ${{ inputs.head_sdk }}
+        run: |
+          $j = Get-Content global.json -Raw | ConvertFrom-Json
+          $j.sdk.version = $env:HEAD_SDK
+          $j | ConvertTo-Json -Depth 5 | Set-Content global.json
+          Get-Content global.json
+
+      # HEAD builds on 11.0.100, the baseline on its own 10.0.401; both pins resolve from these two.
+      - name: Setup .NET SDKs
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            11.0.x
+            10.0.x
+
+      # The pinned version itself, which neither line above need hold.
+      - name: Setup .NET SDK (head_sdk input)
+        if: ${{ matrix.side == 'head' && inputs.head_sdk != '' }}
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.head_sdk }}
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build ${{ matrix.side }} unsigned for ios-arm64
+        run: |
+          set -euo pipefail
+          scripts/ios-device/build.sh build --side "${{ matrix.side }}" --unsigned \
+            --baseline-ref "${{ needs.validate.outputs.baseline_sha }}" --out device-out
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Negative controls (every red must exit non-zero)
+        if: ${{ matrix.side == 'head' }}
+        run: |
+          set -uo pipefail
+          ctl="$RUNNER_TEMP/controls"
+          mkdir -p "$ctl"
+
+          expect_red() { # name, the reason the output must contain, then the command
+            local name="$1" reason="$2"; shift 2
+            if "$@" > "$ctl/$name.out" 2>&1; then
+              echo "::error::control $name exited 0, it must fail"; cat "$ctl/$name.out"; return 1
+            fi
+            cat "$ctl/$name.out"
+            if ! grep -qF -- "$reason" "$ctl/$name.out"; then
+              echo "::error::control $name failed, but not for the expected reason: $reason"; return 1
+            fi
+            echo "control $name: red for the expected reason"
+          }
+
+          plant() { # file, then the keychain-access-groups array body
+            printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+              '<key>application-identifier</key><string>ABCDE12345.io.blazornative.bnhost</string>' > "$1"
+            if [ -n "$2" ]; then
+              printf '%s\n' '<key>keychain-access-groups</key><array>' "$2" '</array>' >> "$1"
+            fi
+            printf '%s\n' '</dict></plist>' >> "$1"
+          }
+
+          fail=0
+          # Positive control: a resolved, team-prefixed group passes, so the reds below are not a broken script.
+          plant "$ctl/ok.txt" '<string>ABCDE12345.io.blazornative.bnhost</string>'
+          if scripts/ios-device/build.sh check-entitlements "$ctl/ok.txt"; then
+            echo "positive control: green as expected"
+          else
+            echo "::error::the positive control failed, check-entitlements is broken"; fail=1
+          fi
+
+          # (a) the unexpanded variable; its literal stays single-quoted so bash does not expand it
+          # shellcheck disable=SC2016
+          plant "$ctl/unexpanded.txt" '<string>$(AppIdentifierPrefix)io.blazornative.bnhost</string>'
+          # shellcheck disable=SC2016
+          expect_red unexpanded 'still holds $(AppIdentifierPrefix)' scripts/ios-device/build.sh check-entitlements "$ctl/unexpanded.txt" || fail=1
+          # (b) no keychain-access-groups
+          plant "$ctl/nogroup.txt" ''
+          expect_red nogroup 'has no keychain-access-groups key' scripts/ios-device/build.sh check-entitlements "$ctl/nogroup.txt" || fail=1
+          # (c) a bare group with no team prefix
+          plant "$ctl/bare.txt" '<string>io.blazornative.bnhost</string>'
+          expect_red bare 'has no keychain-access-groups entry of the form' scripts/ios-device/build.sh check-entitlements "$ctl/bare.txt" || fail=1
+
+          # (d) the commit label: a clean tree's short SHA; changed tracked content adds -dirty- and 8 hex of
+          # the content's tree id, the same for the same content and another for other content, so interleave
+          # -Resume tells two rebuilds of one commit apart. Untracked files are not in it, a git-added one is,
+          # git's diff settings change nothing, and the real index and the temporary one are left as they were.
+          lbl="$ctl/label-repo"
+          ltmp="$ctl/label-tmp"
+          mkdir -p "$ltmp"
+          git init -q "$lbl"
+          seq 1 40 > "$lbl/f.txt"  # long enough that a change in the middle shows diff.context
+          git -C "$lbl" add f.txt
+          git -C "$lbl" -c user.name=ci -c user.email=ci@example.com commit -q -m init
+          label() { TMPDIR="$ltmp" scripts/ios-device/build.sh commit-label "$lbl"; }
+          check_label() { # name, ok or red, what was seen
+            if [ "$2" = ok ]; then echo "label control $1: as expected"; else echo "::error::label control $1 failed: $3"; fail=1; fi
+          }
+          clean=$(label) || clean=''
+          [[ $clean =~ ^[0-9a-f]{12}$ ]] && v=ok || v=red; check_label clean "$v" "got '$clean'"
+          printf 'untracked\n' > "$lbl/new.txt"
+          untracked=$(label) || untracked=''
+          [ -n "$clean" ] && [ "$untracked" = "$clean" ] && v=ok || v=red; check_label untracked "$v" "got '$untracked', expected '$clean'"
+          { seq 1 19; echo twenty; seq 21 40; } > "$lbl/f.txt"
+          index_before=$(cksum < "$lbl/.git/index")
+          dirty=$(label) || dirty=''
+          [[ $dirty =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && v=ok || v=red; check_label dirty "$v" "got '$dirty' for clean '$clean'"
+          [ "$(cksum < "$lbl/.git/index")" = "$index_before" ] && v=ok || v=red; check_label real-index "$v" "the label call changed .git/index"
+          [ -z "$(ls -A "$ltmp")" ] && v=ok || v=red; check_label temp-index "$v" "left $(ls -A "$ltmp" | tr '\n' ' ')"
+          again=$(label) || again=''
+          [ -n "$dirty" ] && [ "$again" = "$dirty" ] && v=ok || v=red; check_label same-changes "$v" "got '$again' then '$dirty'"
+          git -C "$lbl" config diff.context 8
+          git -C "$lbl" config diff.algorithm histogram
+          git -C "$lbl" config diff.noprefix true
+          configured=$(label) || configured=''
+          [ -n "$dirty" ] && [ "$configured" = "$dirty" ] && v=ok || v=red; check_label diff-config "$v" "got '$configured' under other diff settings, expected '$dirty'"
+          git -C "$lbl" add new.txt
+          added=$(label) || added=''
+          [[ $added =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && [ "$added" != "$dirty" ] && v=ok || v=red; check_label git-added "$v" "got '$added' after '$dirty'"
+          { seq 1 19; echo twenty; seq 21 29; echo thirty; seq 31 40; } > "$lbl/f.txt"
+          other=$(label) || other=''
+          [[ $other =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && [ "$other" != "$added" ] && v=ok || v=red; check_label other-changes "$v" "got '$other' after '$added'"
+
+          # (e) a simulator archive: lipo says arm64 for it too, only the Mach-O platform tells it apart.
+          RID=iossimulator-arm64
+          dotnet publish samples/BlazorNative.SampleApp -c Release -r "$RID" -tl:off -nologo
+          sim=$(find "samples/BlazorNative.SampleApp/bin/Release" -path "*/$RID/*" -name BlazorNative.Runtime.a -print -quit)
+          if [ -z "$sim" ]; then echo "::error::no simulator BlazorNative.Runtime.a was published"; exit 1; fi
+          expect_red simulator-archive IOSSIMULATOR scripts/ios-device/build.sh check-archive "$sim" || fail=1
+
+          exit "$fail"
+
+      - name: Upload device-kit output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-ios-device-${{ matrix.side }}
+          path: |
+            device-out/*-meta.json
+            device-out/*-build.log
+          if-no-files-found: warn
+
+  # ── iPhone device kit dry run: the collector's simulator transport, end to end ──
+  # The simulator's own apps (build-ios) stand in for the two device apps, under the same bundle ids.
+  # Limits: no tap driver exists in the app process, so -Q1Clicks 0 and no click phase. The default-level
+  # launch is proven quiet, default-level clicks are not (session 2). The screenshots are the reference
+  # images for the pages the kit's operator checks by eye: names come from the sample's pages table
+  # (samples/BlazorNative.SampleApp/SampleAppPages.cs): BnLayoutDemo, BnScrollDemo, BnImageDemo.
+  device-kit-dryrun:
+    needs: [validate, build-ios]
+    if: ${{ inputs.ios_device_kit }}
+    runs-on: macos-latest
+    # About 5 min to boot the simulator and install, 30 for the collection, 10 for the screenshots.
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      # At the same path as in build-ios, so the derived data's project path holds.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.baseline_sha }}
+          path: baseline
+
+      - name: Setup .NET SDK (global.json, for the parser)
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      - name: Download head's build
+        uses: actions/download-artifact@v8
+        with:
+          name: perf-ios-build-head
+          path: ${{ runner.temp }}/ios-build/head
+
+      - name: Download v015's build
+        uses: actions/download-artifact@v8
+        with:
+          name: perf-ios-build-v015
+          path: ${{ runner.temp }}/ios-build/v015
+
+      - name: Unpack both builds
+        run: |
+          set -euo pipefail
+          for side in head v015; do
+            tar -xzf "$RUNNER_TEMP/ios-build/$side/derived-data.tgz" -C "$RUNNER_TEMP"
+            ls "$RUNNER_TEMP/dd-$side/Build/Products/Debug-iphonesimulator/BnHost.app" > /dev/null
+          done
+
+      - name: Build the parser
+        run: dotnet build tools/BlazorNative.PerfReport -c Release -nologo
+
+      - name: Select an available iPhone simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j \
+            | jq -r '[.devices[][] | select(.name|test("^iPhone")) | .udid] | .[0] // empty')
+          if [ -z "$udid" ]; then
+            echo "No available iPhone simulator found" >&2
+            xcrun simctl list devices available || true
+            exit 1
+          fi
+          name=$(xcrun simctl list devices available -j \
+            | jq -r --arg u "$udid" '[.devices[][] | select(.udid==$u)] | .[0].name')
+          echo "Selected simulator: $name ($udid)"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Boot the simulator and install both apps
+        run: |
+          set -euo pipefail
+          udid="${{ steps.sim.outputs.udid }}"
+          if ! out=$(xcrun simctl boot "$udid" 2>&1); then
+            case "$out" in
+              *"current state: Booted"*) echo "Simulator $udid was already booted" ;;
+              *) echo "$out" >&2; echo "::error::xcrun simctl boot $udid failed" >&2; exit 1 ;;
+            esac
+          fi
+          xcrun simctl bootstatus "$udid" -b
+          for side in head v015; do
+            xcrun simctl install "$udid" "$RUNNER_TEMP/dd-$side/Build/Products/Debug-iphonesimulator/BnHost.app"
+          done
+          xcrun simctl listapps "$udid" | grep -o '"io\.blazornative[^"]*"' | sort -u
+
+      # Finding 21: simctl is slow while a Verbose app floods the log, 14 s for launchctl list and 26 s for
+      # terminate in run 47674339222. A healthy pass is then about a minute per boot, two q1 launches and
+      # three boots per side, so about 9 min; 30 leaves room for a few calls that run to the collector's 90 s
+      # simulator bounds.
+      - name: Collect q1 and boot through the simulator transport
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          # Valid for Get-DeviceFactsError and free of the simulator's name and UDID.
+          printf '%s\n' 'model: Simulated device' 'ios: 18.0' 'signing: free' 'charging: charging' > "$RUNNER_TEMP/facts.txt"
+          mkdir -p dryrun-out/data
+          pwsh -NoProfile -File scripts/perf/interleave.ps1 -Platform ios-device -Transport simulator \
+            -Device "${{ steps.sim.outputs.udid }}" -Phases q1,boot -Runs 2 -Q1Clicks 0 -Out dryrun-out/data \
+            -HeadMeta "$RUNNER_TEMP/ios-build/head/meta.json" -BaseMeta "$RUNNER_TEMP/ios-build/v015/meta.json" \
+            -HeadBundle io.blazornative.bnhost -BaseBundle io.blazornative.bnhost.v015 \
+            -FactsFile "$RUNNER_TEMP/facts.txt"
+
+      # The parser runs unchanged: with no click-N.log it checks boot only, so it needs no flag for that.
+      - name: Parse (tools/BlazorNative.PerfReport)
+        run: |
+          set -euo pipefail
+          dotnet run --project tools/BlazorNative.PerfReport -c Release --no-build -- \
+            --input dryrun-out/data --out dryrun-out/report --min-runs 2
+          [ -f dryrun-out/report/summary.md ] && cat dryrun-out/report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Check that no file holds the simulator's name or UDID
+        # The screenshots are taken after this scan and are images, so they are not scanned.
+        # The simulator capture keeps the app's raw console in <Out>/.bn-sim-console-<guid>, finding 23, and
+        # removes it on stop; none may be left. A folder left by a killed collector is hidden, so neither this
+        # scan, which lists without -Force, nor upload-artifact, which skips hidden files by default, reads it.
+        env:
+          SIM_NAME: ${{ steps.sim.outputs.name }}
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2016
+          pwsh -NoProfile -Command '
+            $ErrorActionPreference = "Stop"
+            . ./scripts/perf/perf-common.ps1
+            $files = @(Get-ChildItem -Path dryrun-out -Recurse -File)
+            if ($files.Count -eq 0) { throw "no file was written, so the check scanned nothing" }
+            $left = @(Get-ChildItem -Force -Path dryrun-out/data -Directory -Filter ".bn-sim-console-*")
+            if ($left.Count -gt 0) { throw "the simulator capture left $($left.Count) folder(s) in dryrun-out/data" }
+            # The detector must detect: a planted line holding each identity is refused.
+            if (Test-DeviceIdentityFree @("x $env:SIM_NAME y") $env:SIM_NAME $env:SIM_UDID) { throw "control: the name was not detected" }
+            if (Test-DeviceIdentityFree @("x $($env:SIM_UDID.ToLowerInvariant()) y") $env:SIM_NAME $env:SIM_UDID) { throw "control: the UDID was not detected" }
+            $bad = @()
+            foreach ($f in $files) {
+              $lines = [string[]]@(Get-Content -LiteralPath $f.FullName)
+              if (-not (Test-DeviceIdentityFree $lines $env:SIM_NAME $env:SIM_UDID)) { $bad += $f.FullName }
+            }
+            Write-Host "scanned $($files.Count) files"
+            if ($bad.Count -gt 0) { throw "these files hold the simulator name or UDID: $($bad -join ", ")" }
+          '
+
+      - name: Take the reference screenshots
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          udid="${{ steps.sim.outputs.udid }}"
+          mkdir -p dryrun-out/screenshots
+          for page in layout:BnLayoutDemo scroll:BnScrollDemo image:BnImageDemo; do
+            shot="${page%%:*}"; component="${page##*:}"
+            SIMCTL_CHILD_BN_LAUNCH_COMPONENT="$component" xcrun simctl launch --terminate-running-process "$udid" io.blazornative.bnhost
+            sleep 15
+            xcrun simctl io "$udid" screenshot "dryrun-out/screenshots/$shot.png"
+            xcrun simctl terminate "$udid" io.blazornative.bnhost || true
+          done
+          ls -la dryrun-out/screenshots
+
+      - name: Upload device-kit-dryrun
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: device-kit-dryrun
+          path: dryrun-out
+          if-no-files-found: warn
+
   # ── Android emulator: q1, interleaved boot and click, the parser ────────────
   emulator:
     needs: [validate, build-android]
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     defaults:
@@ -849,6 +1208,7 @@ jobs:
   # ── iOS simulator: q1, interleaved boot and click, the parser ───────────────
   simulator:
     needs: [validate, build-ios]
+    if: ${{ !inputs.ios_device_kit }}
     runs-on: macos-latest
     timeout-minutes: 150
     defaults:

@@ -14,7 +14,8 @@
 Answer one question with evidence: **can BlazorNative be 1.0 today, and if not, exactly what stops it?**
 
 - **Measure.** Cold boot, dispatch-lane latency and frame-apply time on both shells, HEAD against `v0.15.0`, and fix any real regression the numbers show.
-- **Re-grade.** Every row of `docs/plans/2026-07-22-phase-11.3-one-point-oh-criteria.md` against current code, including P3 from a real-iPhone session the owner runs.
+- **Re-grade.** Every row of `docs/plans/2026-07-22-phase-11.3-one-point-oh-criteria.md` against current code, including P3 from a real-iPhone session an external maintainer runs.
+  *Corrected 2026-12-05 (19.7 design):* The owner has no Mac and no paid Apple Developer membership. The external maintainer who ran the September 2026 device test runs 19.7 on their own Mac and iPhone. P3 is MET from that run when all five items have evidence on the named HEAD and the owner signs off the record; the September run alone does not count. There are two sessions of 90 minutes.
 - **Clear the carry-over.** The bugs and CI debt left by M18, so the 1.0 decision is not made over known-false promises.
 
 The milestone ends in one of two states: 1.0.0 is published, or the criteria file lists every open blocker with an owner.
@@ -47,8 +48,9 @@ No milestone tag, per `CONVENTIONS.md`: release-please owns releases.
 4. Phase 19.4 — performance fixes (#575, regressions, #12/#13 verdicts) [complete]
 5. Phase 19.5 — Android and batch correctness (#621, #600, #593) [complete]
 6. Phase 19.6 — CI and pin hygiene (#711, #582, #716, #717, #562, #765) [complete]
-7. Phase 19.7 — real-iPhone session (P3 and iOS real-device perf) [pending]
+7. Phase 19.7 — real-iPhone session (P3 and iOS real-device perf) [active]
+   *Corrected 2026-12-05 (19.7 design):* The owner has no Mac and no paid Apple Developer membership. The external maintainer who ran the September 2026 device test runs 19.7 on their own Mac and iPhone. P3 is MET from that run when all five items have evidence on the named HEAD and the owner signs off the record; the September run alone does not count. There are two sessions of 90 minutes.
 8. Phase 19.8 — API baseline drain (A5) [complete]
 9. Phase 19.9 — the 1.0 decision [pending]
 
-> 19.1 runs first but does not hold back 19.2 to 19.6. 19.2 → 19.3 → 19.4 is a chain. 19.7 waits on 19.2's marks and the owner's session; iOS regression fixes in 19.4 wait on 19.7's confirmation. 19.8 (the A5 drain) runs once 19.2–19.6 have landed their API changes, early enough that a release cycle passes before 19.9; 19.9 goes last.
+> 19.1 runs first but does not hold back 19.2 to 19.6. 19.2 → 19.3 → 19.4 is a chain. 19.7 waits on 19.2's marks and the maintainer's session; iOS regression fixes in 19.4 wait on 19.7's confirmation. 19.8 (the A5 drain) runs once 19.2–19.6 have landed their API changes, early enough that a release cycle passes before 19.9; 19.9 goes last.
