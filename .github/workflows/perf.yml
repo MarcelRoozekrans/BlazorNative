@@ -896,16 +896,19 @@ jobs:
           plant "$ctl/bare.txt" '<string>io.blazornative.bnhost</string>'
           expect_red bare 'has no keychain-access-groups entry of the form' scripts/ios-device/build.sh check-entitlements "$ctl/bare.txt" || fail=1
 
-          # (d) the commit label: a clean tree's short SHA; tracked changes add -dirty- and a hash of the diff,
-          # the same for the same changes and another for other changes, so interleave -Resume tells two
-          # rebuilds of one commit apart. An untracked file alone leaves the tree clean.
+          # (d) the commit label: a clean tree's short SHA; changed tracked content adds -dirty- and 8 hex of
+          # the content's tree id, the same for the same content and another for other content, so interleave
+          # -Resume tells two rebuilds of one commit apart. Untracked files are not in it, a git-added one is,
+          # git's diff settings change nothing, and the real index and the temporary one are left as they were.
           lbl="$ctl/label-repo"
+          ltmp="$ctl/label-tmp"
+          mkdir -p "$ltmp"
           git init -q "$lbl"
-          printf 'one\n' > "$lbl/f.txt"
+          seq 1 40 > "$lbl/f.txt"  # long enough that a change in the middle shows diff.context
           git -C "$lbl" add f.txt
           git -C "$lbl" -c user.name=ci -c user.email=ci@example.com commit -q -m init
-          label() { scripts/ios-device/build.sh commit-label "$lbl"; }
-          check_label() { # name, the condition's verdict
+          label() { TMPDIR="$ltmp" scripts/ios-device/build.sh commit-label "$lbl"; }
+          check_label() { # name, ok or red, what was seen
             if [ "$2" = ok ]; then echo "label control $1: as expected"; else echo "::error::label control $1 failed: $3"; fail=1; fi
           }
           clean=$(label) || clean=''
@@ -913,14 +916,25 @@ jobs:
           printf 'untracked\n' > "$lbl/new.txt"
           untracked=$(label) || untracked=''
           [ -n "$clean" ] && [ "$untracked" = "$clean" ] && v=ok || v=red; check_label untracked "$v" "got '$untracked', expected '$clean'"
-          printf 'two\n' >> "$lbl/f.txt"
+          { seq 1 19; echo twenty; seq 21 40; } > "$lbl/f.txt"
+          index_before=$(cksum < "$lbl/.git/index")
           dirty=$(label) || dirty=''
           [[ $dirty =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && v=ok || v=red; check_label dirty "$v" "got '$dirty' for clean '$clean'"
+          [ "$(cksum < "$lbl/.git/index")" = "$index_before" ] && v=ok || v=red; check_label real-index "$v" "the label call changed .git/index"
+          [ -z "$(ls -A "$ltmp")" ] && v=ok || v=red; check_label temp-index "$v" "left $(ls -A "$ltmp" | tr '\n' ' ')"
           again=$(label) || again=''
           [ -n "$dirty" ] && [ "$again" = "$dirty" ] && v=ok || v=red; check_label same-changes "$v" "got '$again' then '$dirty'"
-          printf 'three\n' >> "$lbl/f.txt"
+          git -C "$lbl" config diff.context 8
+          git -C "$lbl" config diff.algorithm histogram
+          git -C "$lbl" config diff.noprefix true
+          configured=$(label) || configured=''
+          [ -n "$dirty" ] && [ "$configured" = "$dirty" ] && v=ok || v=red; check_label diff-config "$v" "got '$configured' under other diff settings, expected '$dirty'"
+          git -C "$lbl" add new.txt
+          added=$(label) || added=''
+          [[ $added =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && [ "$added" != "$dirty" ] && v=ok || v=red; check_label git-added "$v" "got '$added' after '$dirty'"
+          { seq 1 19; echo twenty; seq 21 29; echo thirty; seq 31 40; } > "$lbl/f.txt"
           other=$(label) || other=''
-          [[ $other =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && [ "$other" != "$dirty" ] && v=ok || v=red; check_label other-changes "$v" "got '$other' after '$dirty'"
+          [[ $other =~ ^$clean-dirty-[0-9a-f]{8}$ ]] && [ "$other" != "$added" ] && v=ok || v=red; check_label other-changes "$v" "got '$other' after '$added'"
 
           # (e) a simulator archive: lipo says arm64 for it too, only the Mach-O platform tells it apart.
           RID=iossimulator-arm64

@@ -80,10 +80,15 @@ check-entitlements [--group <name>] <printout-file>
 
 commit-label <tree>
   Prints the commit label build writes into <side>-meta.json: the tree's 12-character short SHA,
-  and when tracked files differ from HEAD, -dirty- and the first 8 hex digits of the git object
-  hash of git diff HEAD, as in 0123456789ab-dirty-89abcdef. Two builds of the same changes get the
-  same label, and other changes another one, so interleave.ps1 -Resume refuses a side rebuilt from
-  other uncommitted changes. Untracked files are not part of the label.
+  and when tracked files differ from HEAD, -dirty- and the first 8 hex digits of the git tree id
+  of the tracked files as they are on disk, as in 0123456789ab-dirty-89abcdef. Tracked means in
+  HEAD or added to the index with git add. The id hashes the files' content, so git's diff
+  settings do not change it. Two builds of the same content get the same label, and other content
+  another one, so interleave.ps1 -Resume refuses a side rebuilt from other uncommitted changes.
+  Untracked files are not part of the label, even when the build reads them: git add a new source
+  file before building. They are left out because the baseline worktree does not ignore every
+  file build writes there, so counting them would change the label of an unchanged tree after its
+  first build. The real git index is only read, never written.
 
 Examples:
   scripts/ios-device/build.sh build --side head --team ABCDE12345 --device <device-id>
@@ -101,20 +106,31 @@ log() {
   printf '==> %s\n' "$*"
 }
 
-# The commit label of a tree, see commit-label in the usage. The diff is read with fixed options, so a
-# user's diff configuration cannot change the hash of the same changes.
-commit_label() {
-  local tree=$1 sha
+# The commit label of a tree, see commit-label in the usage. It hashes content, not a patch: the tracked
+# files are staged into a copy of the tree's index, and that copy's tree id is the hash, so no diff setting
+# can change it. The copy starts from the real index, so a new file that was git added counts; when the copy
+# cannot be read, it starts from HEAD instead. GIT_INDEX_FILE points the git calls below at the copy, so the
+# real index is only copied, never written. A subshell, so its EXIT trap removes the copy on every exit.
+commit_label() (
+  tree=$1
   sha=$(git -C "$tree" rev-parse --short=12 HEAD) || die "git rev-parse failed in $tree"
-  if [ -z "$(git -C "$tree" status --porcelain --untracked-files=no)" ]; then
-    printf '%s\n' "$sha"
-    return
+  head_tree=$(git -C "$tree" rev-parse 'HEAD^{tree}') || die "git rev-parse failed in $tree"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/bn-commit-label.XXXXXX") || die "mktemp failed"
+  trap 'rm -rf "$tmp"' EXIT
+  real=$(git -C "$tree" rev-parse --path-format=absolute --git-path index) || die "git rev-parse failed in $tree"
+  export GIT_INDEX_FILE="$tmp/index"
+  if ! { [ -f "$real" ] && cp "$real" "$GIT_INDEX_FILE" && git -C "$tree" ls-files >/dev/null 2>&1; }; then
+    rm -f "$GIT_INDEX_FILE"
+    git -C "$tree" read-tree HEAD || die "git read-tree failed in $tree"
   fi
-  local hash
-  hash=$(git -C "$tree" diff HEAD --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ \
-    | git hash-object --stdin) || die "could not hash the uncommitted changes in $tree"
-  printf '%s-dirty-%s\n' "$sha" "${hash:0:8}"
-}
+  git -C "$tree" add -u || die "could not stage the tracked files of $tree in a temporary index"
+  work=$(git -C "$tree" write-tree) || die "git write-tree failed in $tree"
+  if [ "$work" = "$head_tree" ]; then
+    printf '%s\n' "$sha"
+  else
+    printf '%s-dirty-%s\n' "$sha" "${work:0:8}"
+  fi
+)
 
 # Turns a file path into an absolute one. The file must exist.
 abs_file() {
@@ -382,7 +398,7 @@ build() {
   sdk=$(cd "$tree" && dotnet --version 2>/dev/null) || die "dotnet --version failed in $tree; install the SDK its global.json pins"
   [[ $sdk =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "dotnet --version in $tree printed '$sdk', not a version"
   commit=$(commit_label "$tree") || die "could not read the commit label of $tree"
-  if [ -n "$(git -C "$tree" status --porcelain --untracked-files=no)" ]; then
+  if [[ $commit == *-dirty-* ]]; then
     log "warning: $tree has uncommitted changes; $side-meta.json names $commit, a label for this HEAD and these changes"
   fi
   log "side $side: tree $tree, commit $commit, SDK $sdk, iOS $min, bundle id $id"
