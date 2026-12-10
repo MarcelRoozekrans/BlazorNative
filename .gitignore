@@ -87,5 +87,6 @@ src/BlazorNative.Apple/DerivedData/
 TestResults/
 perf-phone-*/
 /perf-ios-device/
+/perf-ios-device-check/
 /perf-ios-device-report/
 /facts.txt
