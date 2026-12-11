@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.0](https://github.com/MarcelRoozekrans/BlazorNative/compare/v0.23.0...v0.24.0) (2026-12-11)
+
+
+### Features
+
+* **19.7:** real-iPhone session prep kit ([#785](https://github.com/MarcelRoozekrans/BlazorNative/issues/785)) ([d8e71df](https://github.com/MarcelRoozekrans/BlazorNative/commit/d8e71df9593b3c899a82cb75c9e8b2664fdc2419))
+
 ## [0.23.0](https://github.com/MarcelRoozekrans/BlazorNative/compare/v0.22.2...v0.23.0) (2026-12-04)
 
 
