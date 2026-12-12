@@ -194,7 +194,7 @@ jobs:
       # THE RELEASE-NOTES PARSE GUARD (15.4, #302). release-please drops a commit
       # chunk its parser rejects, at debug level, with the workflow green — that
       # is how 0.12.0's breaking change vanished. These steps run the SAME parser,
-      # release-please 17.6.0 as locked in scripts/commit-parse-check and pinned
+      # release-please 17.12.0 as locked in scripts/commit-parse-check and pinned
       # to release-please.yml's action SHA by ReleaseParserVersionPinTests.
       #
       # NO npm CACHE, deliberately: one small locked tree, and a cache with a
