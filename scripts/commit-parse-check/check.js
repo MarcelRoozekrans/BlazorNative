@@ -180,12 +180,13 @@ function commitVerdict(label, message) {
   return { skipped, dropped: droppedChunks(label, parsed) };
 }
 
+const BAD_SCOPE_PARAGRAPH = 'feat(layout(lengths)): a later change';
 const BAD_LINE = '`Width="@(Width is { } w ? (BnAutoLength?)w : null)"` spelled out by hand';
 
 function selfTest() {
   const rows = [
-    { file: 'cf8e956.txt', expect: 'red', why: 'lost headline — the #302 breaking change' },
-    { file: '6ec3894.txt', expect: 'red', why: 'lost later chunk — the headline survived, a sub-commit did not' },
+    { file: 'cf8e956.txt', expect: 'green', why: 'the #302 breaking change: lost its headline under 17.6.0, fixed upstream in release-please 17.12.0, googleapis/release-please#2936' },
+    { file: '6ec3894.txt', expect: 'green', why: 'lost a later chunk under 17.6.0, fixed upstream in release-please 17.12.0, googleapis/release-please#2936' },
     { file: 'e345bca.txt', expect: 'green', why: 'nested parentheses that DO parse — the over-match guard' },
     { file: 'clean.txt', expect: 'green', why: 'an ordinary message' },
     { file: 'merge.txt', expect: 'green', why: 'a non-conventional subject with no later conventional paragraph — nothing for release-please to find' },
@@ -206,8 +207,8 @@ function selfTest() {
   const mergeWithBadParagraph = {
     name: 'merge-with-conventional-paragraph (synthetic)',
     message: `Merge branch 'main' into x\n\nfix(a): real change\n\n${BAD_LINE}`,
-    expect: 'red',
-    why: 'a later conventional paragraph with a bad line reds even though the subject is a merge commit',
+    expect: 'green',
+    why: 'a later conventional paragraph with a nested-paren body line: dropped under 17.6.0, fixed upstream in release-please 17.12.0, googleapis/release-please#2936',
   };
   // Its clean twin, same shape, no bad line — proves the substitute does not
   // over-report on an ordinary later paragraph.
@@ -231,14 +232,42 @@ function selfTest() {
   const contrastCommit = `Merge branch 'main' into x\n\n${BAD_LINE}`;
   const squashRow = {
     file: 'squash-contrast (synthetic)',
-    expect: 'red',
-    why: 'the squash-message check is unchanged and still catches a bad line on its own',
+    expect: 'green',
+    why: 'the same body line in a squash message: dropped under 17.6.0, fixed upstream in release-please 17.12.0, googleapis/release-please#2936',
   };
   const squashGot = droppedChunks(squashRow.file, squashMessage('fix: contrast', [contrastCommit])).length > 0 ? 'red' : 'green';
   const squashOk = squashGot === squashRow.expect;
   if (!squashOk) wrong++;
   console.log(`${squashOk ? 'ok  ' : 'FAIL'} ${squashRow.file}: expected ${squashRow.expect}, got ${squashGot} — ${squashRow.why}`);
   rows.push(squashRow);
+
+  // What 17.12.0 still drops. Its fallback, sanitizeBodyScopes, repairs a nested
+  // parenthesis in a body line, but not one inside the scope of a LATER
+  // conventional paragraph: the parser still throws there and the chunk is lost.
+  // These rows keep the guard's red side real after the #302 lines went green.
+  const stillDropped = [
+    {
+      file: 'later-scope (synthetic)',
+      message: `fix(a): real change\n\n${BAD_SCOPE_PARAGRAPH}`,
+      expect: 'red',
+      why: 'a later conventional paragraph whose scope nests a parenthesis is still dropped by 17.12.0',
+    },
+    {
+      file: 'later-scope squash (synthetic)',
+      message: null,
+      expect: 'red',
+      why: 'the same paragraph inside a squash message is caught by the squash check on its own',
+    },
+  ];
+  for (const row of stillDropped) {
+    const got = row.message === null
+      ? (droppedChunks(row.file, squashMessage('fix: contrast', [`Merge branch 'main' into x\n\n${BAD_SCOPE_PARAGRAPH}`])).length > 0 ? 'red' : 'green')
+      : (commitVerdict(row.file, row.message).dropped.length > 0 ? 'red' : 'green');
+    const ok = got === row.expect;
+    if (!ok) wrong++;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${row.file}: expected ${row.expect}, got ${got} — ${row.why}`);
+    rows.push(row);
+  }
 
   if (!rows.some(r => r.expect === 'red') || !rows.some(r => r.expect === 'green')) {
     console.log('FAIL the self-test needs at least one red and one green row, or it proves nothing');
