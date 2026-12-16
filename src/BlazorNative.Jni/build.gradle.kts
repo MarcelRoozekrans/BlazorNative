@@ -110,7 +110,7 @@ dependencies {
     // metadata requires compileSdk 37 and AGP 9.1.0 or later. That is the highest floor
     // of the androidx pins, so it is what sets compileSdk below; targetSdk, the runtime
     // behaviour, is unaffected.
-    implementation("androidx.core:core:1.19.1")
+    implementation("androidx.core:core:1.20.0")
 
     // Phase 16.2 (#346): androidx.activity, pinned EXPLICITLY. MainActivity's back is an
     // AndroidX OnBackPressedCallback toggled from the back state .NET pushes, so the main
