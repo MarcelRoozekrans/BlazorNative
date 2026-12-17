@@ -82,7 +82,7 @@ dependencies {
     // the transitive version. An explicit `implementation` wins Gradle's version
     // resolution over a lower transitive request. 1.19.1 requires compileSdk 37 and
     // AGP 9.1.0 or later. It must stay pinned to the same version the reference shell uses.
-    implementation("androidx.core:core:1.19.1")
+    implementation("androidx.core:core:1.20.0")
 
     // androidx.activity, pinned EXPLICITLY (Phase 16.2). The shell's back is an AndroidX
     // OnBackPressedCallback, and the version biometric/fragment pull in transitively,
