@@ -88,7 +88,7 @@ dependencies {
     // OnBackPressedCallback, and the version biometric/fragment pull in transitively,
     // 1.1.0, predates predictive back on API 33+ (added 1.6.0). 1.13.0 requires
     // compileSdk 36. It must stay pinned to the same version the reference shell uses.
-    implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.activity:activity:1.13.1")
 
     // androidx.lifecycle's lifecycle-viewmodel, pinned EXPLICITLY (Phase 19.5). The shell's
     // MainActivity uses ViewModel directly, to hand its bridge across a configuration

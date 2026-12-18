@@ -120,7 +120,7 @@ dependencies {
     // OnBackInvokedCallback at all. 1.13.0's AAR metadata requires compileSdk 36, which
     // the core pin above already exceeds. Its own androidx.core requirement, 1.18.0, is
     // met by the 1.19.1 pin above.
-    implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.activity:activity:1.13.1")
 
     // Phase 19.5 (#621): androidx.lifecycle's lifecycle-viewmodel, pinned EXPLICITLY.
     // MainActivity imports ViewModel and ViewModelProvider for its BridgeHandover, so the
