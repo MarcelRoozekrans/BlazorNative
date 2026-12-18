@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.24.1](https://github.com/MarcelRoozekrans/BlazorNative/compare/v0.24.0...v0.24.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **deps:** update dependency androidx.activity:activity to v1.13.1 ([#800](https://github.com/MarcelRoozekrans/BlazorNative/issues/800)) ([e8f9a4f](https://github.com/MarcelRoozekrans/BlazorNative/commit/e8f9a4fb9ca34248d69ca6301fea06e60f3273de))
+* **deps:** update dependency androidx.core:core to v1.20.0 ([#797](https://github.com/MarcelRoozekrans/BlazorNative/issues/797)) ([e7d6e57](https://github.com/MarcelRoozekrans/BlazorNative/commit/e7d6e57ad85fb1ac593bbba7c4df203429dde91b))
+
 ## [0.24.0](https://github.com/MarcelRoozekrans/BlazorNative/compare/v0.23.0...v0.24.0) (2026-12-11)
 
 
