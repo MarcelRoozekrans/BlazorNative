@@ -374,7 +374,7 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       # Its own step, so a tool build failure fails here and is never read as
       # check's exit 1, "would change".
@@ -493,7 +493,7 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       # ── The door's own logic, proven on every PR too ─────────────────────
       # The 9-row classifier table with NEGATIVE rows — the same self-test the
@@ -602,7 +602,7 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       - name: Build the release tag (Release)
         run: dotnet build BlazorNative.sln -c Release
